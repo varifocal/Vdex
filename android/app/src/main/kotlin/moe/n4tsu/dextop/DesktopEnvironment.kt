@@ -198,6 +198,8 @@ internal object DesktopEnvironmentRegistry {
         DesktopStartupMode.OEM_MANAGED, DisplayChromeMode.HIDDEN,
         autoResizeWithHostDisplay = autoResizeWithHostDisplay,
         defaultWindowManager = "system",
+        maxRateApplicationDisplays = true,
+        directPlasmaDisplay = false,
     )
 
     internal fun aospFreeform(identity: DeviceIdentity): DesktopEnvironment {

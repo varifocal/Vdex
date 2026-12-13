@@ -43,6 +43,7 @@ internal data class MirrorAttachRequest(
 
 internal interface MirrorAttachment {
     fun update(request: MirrorAttachRequest): Boolean = false
+    fun setDestinationSurface(surface: Surface?): Boolean = false
     fun release()
 }
 
@@ -60,7 +61,7 @@ internal class DisplayMirrorBackend(
         listOf(
             WindowManagerMirrorBackend(privilegedAccess),
             SurfaceControlMirrorBackend(),
-            VirtualDisplayMirrorBackend(context, privilegedAccess, environment.untrustedMirrorDisplay)
+            VirtualDisplayMirrorBackend(context, privilegedAccess, environment.untrustedMirrorDisplay, environment.maxRateApplicationDisplays)
         )
             .associateBy { it.id }
     }
@@ -320,6 +321,7 @@ private class VirtualDisplayMirrorBackend(
     private val context: Context,
     private val privilegedAccess: PrivilegedAccess,
     private val preferUntrusted: Boolean = false,
+    private val preferMaximumRefreshRate: Boolean = false,
 ) : MirrorAttachBackend {
     override val id = "virtual_display"
 
@@ -332,7 +334,8 @@ private class VirtualDisplayMirrorBackend(
         val surface = request.destinationSurface
         check(surface.isValid) { moe.n4tsu.dextop.localText("uiTheDestinationSurfaceIsUnavailable") }
         val service = privilegedAccess.service("display", VirtualDisplayPlatform.MANAGER_INTERFACE)
-        val requestMaximumRefreshRate = DisplayEnvironmentSettings(context).maximumMirrorRefreshRateEnabled()
+        val requestMaximumRefreshRate = preferMaximumRefreshRate ||
+            DisplayEnvironmentSettings(context).maximumMirrorRefreshRateEnabled()
         if (preferUntrusted) {
             val untrusted = runCatching {
                 platform.open(service, request, surface, requestMaximumRefreshRate, trusted = false)
@@ -367,7 +370,8 @@ private class VirtualDisplayMirrorBackend(
             val service = privilegedAccess.service("display", VirtualDisplayPlatform.MANAGER_INTERFACE)
             val whole = request.copy(destinationSurface = surface, hostWidth = request.contentWidth,
                 hostHeight = request.contentHeight, crop = null)
-            val maximumRate = DisplayEnvironmentSettings(context).maximumMirrorRefreshRateEnabled()
+            val maximumRate = preferMaximumRefreshRate ||
+                DisplayEnvironmentSettings(context).maximumMirrorRefreshRateEnabled()
             (if (preferUntrusted) runCatching { platform.open(service, whole, surface, maximumRate, trusted = false) }.getOrNull() else null)
                 ?: platform.open(service, whole, surface, maximumRate)
         }.getOrElse { error ->
@@ -409,6 +413,9 @@ internal data class OwnedVirtualDisplay(
                 contentDensity = density
             )
         )
+
+    /** Attaches or detaches (null) the destination surface to suspend/resume GPU rendering. */
+    fun setDestinationSurface(surface: Surface?): Boolean = attachment.setDestinationSurface(surface)
 }
 
 internal class VirtualDisplayPlatform private constructor(
@@ -864,6 +871,20 @@ private class ManagedVirtualDisplay(
             }.toTypedArray()
             operation.invoke(service, *args)
         }
+        true
+    }.getOrDefault(false)
+
+    override fun setDestinationSurface(surface: Surface?): Boolean = runCatching {
+        if (released) return@runCatching false
+        val operation = surfaceOperation ?: return@runCatching false
+        val args = operation.parameterTypes.mapIndexed { index, type ->
+            when {
+                index == 0 -> callback
+                Surface::class.java.isAssignableFrom(type) -> surface
+                else -> null
+            }
+        }.toTypedArray()
+        operation.invoke(service, *args)
         true
     }.getOrDefault(false)
 

@@ -60,11 +60,7 @@ internal object AutoVirtualDevice {
             }.toTypedArray()
             val raw = checkNotNull(create.invoke(manager, *arguments)) { "no virtual device" }
             val binder = raw.javaClass.getMethod("asBinder").invoke(raw) as IBinder
-            // The device's own binder is called as the shell too: through the bundled runtime
-            // where it serves Dextop, otherwise through Shizuku.
-            val runtime = moe.n4tsu.dextop.privilege.DistributionPrivilegeRuntime
-            val shellBinder = if (runtime.available) checkNotNull(runtime.wrap(binder)) { "runtime gone" }
-                else rikka.shizuku.ShizukuBinderWrapper(binder)
+            val shellBinder = rikka.shizuku.ShizukuBinderWrapper(binder)
             val device = Class.forName("android.companion.virtual.IVirtualDevice\$Stub")
                 .getMethod("asInterface", IBinder::class.java)
                 .invoke(null, shellBinder)

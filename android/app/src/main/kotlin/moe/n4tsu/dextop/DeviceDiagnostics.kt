@@ -12,50 +12,16 @@ import android.os.Build
 import android.provider.Settings
 import android.view.InputDevice
 import android.view.accessibility.AccessibilityManager
-import moe.n4tsu.dextop.privilege.DistributionPrivilegeBootstrap
-import moe.n4tsu.dextop.privilege.DistributionPrivilegeRuntime
 import rikka.shizuku.Shizuku
 
 internal class DeviceDiagnostics(private val context: Context) {
     fun report(): Map<String, Any> {
-        val stellarInstalled = runCatching {
-            context.packageManager.getPackageInfo("roro.stellar.manager", 0)
-        }.isSuccess
         val originalShizukuInstalled = runCatching {
             context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
         }.isSuccess || runCatching {
             context.packageManager.getPackageInfo("moe.shizuku.manager", 0)
         }.isSuccess
-        @Suppress("DEPRECATION")
-        val compatibleProviders = runCatching {
-            context.packageManager.getInstalledPackages(PackageManager.GET_PERMISSIONS)
-                .filter { info ->
-                    info.packageName != context.packageName && (
-                        info.packageName == "roro.stellar.manager" ||
-                            info.packageName == "com.hamondev.shevery" ||
-                            info.packageName == "moe.shizuku.privileged.api" ||
-                            info.packageName == "moe.shizuku.manager" ||
-                            info.permissions?.any {
-                                it.name == "moe.shizuku.manager.permission.API_V23"
-                            } == true
-                        )
-                }
-        }.getOrDefault(emptyList())
-        val suiAvailable = moe.n4tsu.dextop.privilege.SuiProvider.available(context.applicationContext)
-        val savedProvider = context.getSharedPreferences(
-            "dextop_privilege_provider",
-            Context.MODE_PRIVATE
-        ).getString("selected", null)
-        val embeddedSelected = DistributionPrivilegeBootstrap.included && DistributionPrivilegeRuntime.enabled
-        val selectedExternal = compatibleProviders.firstOrNull { it.packageName == savedProvider }
-            ?: compatibleProviders.firstOrNull()
-        val privilegeProvider = if (embeddedSelected) {
-            "embedded"
-        } else if (selectedExternal?.packageName == "roro.stellar.manager") {
-            "stellar"
-        } else {
-            "shizuku"
-        }
+        val privilegeProvider = "shizuku"
         val managerEnabled = context.getSystemService(AccessibilityManager::class.java)
             .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             .any { it.resolveInfo.serviceInfo.packageName == context.packageName }
@@ -71,8 +37,8 @@ internal class DeviceDiagnostics(private val context: Context) {
         }
         val secureSettings = context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
-        val embeddedRuntime = DistributionPrivilegeRuntime.available
-        val shizuku = !embeddedRuntime && runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        val embeddedRuntime = false
+        val shizuku = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         val shizukuGranted = shizuku && runCatching {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
@@ -105,29 +71,20 @@ internal class DeviceDiagnostics(private val context: Context) {
         }
         val externalDisplays = ExternalDisplayDetector(context).snapshot()
         val configuration = context.resources.configuration
-        val embeddedIncluded = DistributionPrivilegeBootstrap.included
-        val embeddedPaired = embeddedIncluded &&
-            DistributionPrivilegeBootstrap.hasStoredPairing(context)
-        val embeddedConnected = embeddedSelected && embeddedRuntime
+        val embeddedIncluded = false
+        val embeddedPaired = false
+        val embeddedConnected = false
         val embeddedNotificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
         return mapOf(
             "shizuku" to shizukuGranted,
             "privilegeProvider" to privilegeProvider,
-            "privilegeProviderName" to when (privilegeProvider) {
-                "embedded" -> "Dextop"
-                "stellar" -> "Stellar"
-                else -> selectedExternal?.applicationInfo?.let {
-                    context.packageManager.getApplicationLabel(it).toString()
-                }.orEmpty().ifBlank {
-                    if (suiAvailable) moe.n4tsu.dextop.privilege.SuiProvider.NAME else "Shizuku"
-                }
-            },
-            "suiAvailable" to suiAvailable,
-            "stellarInstalled" to stellarInstalled,
+            "privilegeProviderName" to "Shizuku",
+            "suiAvailable" to false,
+            "stellarInstalled" to false,
             "originalShizukuInstalled" to originalShizukuInstalled,
-            "compatiblePrivilegeProviders" to compatibleProviders.map { it.packageName },
+            "compatiblePrivilegeProviders" to if (originalShizukuInstalled) listOf("moe.shizuku.privileged.api") else emptyList<String>(),
             "secureSettings" to secureSettings,
             "accessibility" to accessibilityCapable,
             "accessibilityEnabled" to accessibility,
@@ -148,7 +105,7 @@ internal class DeviceDiagnostics(private val context: Context) {
             "quickSettingsTile" to (Build.VERSION.SDK_INT >= 24),
             "foldableLayout" to (configuration.smallestScreenWidthDp >= 600),
             "embeddedBinderIncluded" to embeddedIncluded,
-            "embeddedBinderSelected" to embeddedSelected,
+            "embeddedBinderSelected" to false,
             "embeddedBinderPaired" to embeddedPaired,
             "embeddedBinderConnected" to embeddedConnected,
             "embeddedBinderNotifications" to embeddedNotificationsGranted,

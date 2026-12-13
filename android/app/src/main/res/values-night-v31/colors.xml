@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (C) 2026 Varifocal. All rights reserved.
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Repository: https://github.com/varifocal/Vdex
+-->
+<resources>
+    <color name="vdex_launcher_bg">@android:color/system_accent1_800</color>
+    <color name="vdex_launcher_fg">@android:color/system_accent1_100</color>
+    <color name="vdex_splash_bg">@android:color/system_neutral1_900</color>
+</resources>

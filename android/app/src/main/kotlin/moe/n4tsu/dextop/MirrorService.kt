@@ -205,6 +205,12 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         private const val PHONE_NAVIGATION_DISABLE_FLAGS =
             0x00200000 or 0x00400000 or 0x01000000
         private var instance: MirrorService? = null
+
+        internal fun toggleGameMouseMode(): Boolean = instance?.toggleGameMouseModeInternal() ?: false
+
+        internal fun refreshSdexOverlays() {
+            instance?.refreshSdexOverlaysInternal()
+        }
         private var carCompanionInputActive = false
 
         /** Samsung's accessibility input filter cancels alternating phone/virtual touch streams. */
@@ -598,6 +604,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             Handler(Looper.getMainLooper()).post { service.applyWindowManagerSelection("settings_changed") }
         }
 
+        fun reloadWindowManager() = updateWindowManager()
+
         /** Re-reads the Dextop Plasma appearance settings written by Flutter. */
         fun reloadPlasmaSettings() {
             val service = instance ?: return
@@ -606,10 +614,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
         fun activeWindowManager(): String =
             when (instance?.plasmaShell) {
-                is moe.n4tsu.dextop.plasma.PlasmaV2Shell -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_PLASMA_V2
                 is moe.n4tsu.dextop.plasma.BookShell -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_BOOK
                 null -> moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
-                else -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_PLASMA
+                else -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_BOOK
             }
 
         fun activeDisplayGeometry(): IntArray? = instance?.let { service ->
@@ -717,12 +724,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
         fun topologyOverlayDisplayId(): Int = instance?.mirrorDisplayId ?: -1
 
-        /** Opens a Linux container's desktop in the running Plasma v2 shell; false without one. */
-        /**
-         * Opens a Linux application in the running Plasma v2 desktop; false when no Plasma
-         * desktop runs, so the caller shows it as Android windows instead.
-         */
-        /** The composited desktop (Plasma v2 or Book) Linux applications open in, if one runs. */
+        /** The active composited desktop shell (Vdex Book), if one is running. */
         private val compositedDesktop: moe.n4tsu.dextop.plasma.CompositedWindowShell?
             get() = (instance?.plasmaShell as? moe.n4tsu.dextop.plasma.CompositedWindowShell)
                 ?.takeIf { it !is moe.n4tsu.dextop.plasma.DextopAutoShell }
@@ -732,22 +734,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             instance?.let { service -> Handler(Looper.getMainLooper()).post { service.reapplyExternalScale() } }
         }
 
-        fun launchLinuxAppInPlasma(containerId: String, desktopId: String): Boolean {
-            val shell = compositedDesktop ?: return false
-            Handler(Looper.getMainLooper()).post {
-                shell.launch("${moe.n4tsu.dextop.plasma.LINUX_APP_PREFIX}$containerId:$desktopId")
-            }
-            return true
-        }
-
         val plasmaDesktopRunning: Boolean
             get() = compositedDesktop != null
-
-        fun openLinuxDesktop(containerId: String, name: String): Boolean {
-            val shell = compositedDesktop ?: return false
-            shell.openLinuxDesktop(containerId, name)
-            return true
-        }
 
         fun setPerformanceHud(enabled: Boolean) {
             instance?.performanceHud?.visibility = if (enabled) View.VISIBLE else View.GONE
@@ -1158,6 +1146,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private val launchedAppBounds = linkedMapOf<String, Rect>()
     private var workspaceSaveError: String? = null
     private var pausedForAndroid = false
+    private val serviceMainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val pauseLifecycleHandler by lazy { Handler(mainLooper) }
     private var pauseDisableSelfRunnable: Runnable? = null
     private var stopping = false
@@ -1382,7 +1371,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var scrollX = 0f
     private var scrollY = 0f
     private var dragHeld = false
-    private var directTouch = false
+    private var directTouch = true
     private var directTouchHeld = false
     /** Latches an IME direct-touch route from ACTION_DOWN through UP/CANCEL. */
     private var imeDirectTouchHeld = false
@@ -1920,7 +1909,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val coverState = coverDisplayController.state()
         if (!coverState.desktopActive && !coverState.backButtonsActive) return
         val generation = ++coverLifecycleCheckGeneration
-        Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             if (generation != coverLifecycleCheckGeneration) return@postDelayed
             refreshFoldingApiState("cover_lifecycle", force = true)
             coverDisplayController.reconcileLifecycle(reason, coverDisplayLifecycleToken())
@@ -1975,7 +1964,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (!active) return
         if (requireExternalDisplay && !externalDisplayDetector.snapshot().connected) return
         val generation = ++refreshRateReapplyGeneration
-        android.os.Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             if (generation != refreshRateReapplyGeneration || !active) return@postDelayed
             if (requireExternalDisplay && !externalDisplayDetector.snapshot().connected) {
                 return@postDelayed
@@ -1988,7 +1977,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private fun scheduleTopologyReapplyAfterReconnect() {
         if (!active) return
         val generation = ++topologyReapplyGeneration
-        android.os.Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             if (generation != topologyReapplyGeneration || !active) return@postDelayed
             activateTopologyForIndependentDisplays("display_reconnect")
         }, 750)
@@ -2004,7 +1993,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private fun scheduleExternalDisplayDisconnectTopologyReconcile(removedDisplayId: Int) {
         if (!active || stopping || removedDisplayId == mirrorDisplayId) return
         val generation = ++topologyReapplyGeneration
-        Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             if (generation != topologyReapplyGeneration || !active || stopping) return@postDelayed
             val manager = getSystemService(DisplayManager::class.java)
             if (manager.getDisplay(removedDisplayId) != null) return@postDelayed
@@ -2029,7 +2018,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private fun scheduleLaptopModeReevaluation(reason: String) {
         if (!active || suspendedForLockScreen || autoOnlySession) return
         val generation = ++laptopPostureReevaluationGeneration
-        android.os.Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             if (generation != laptopPostureReevaluationGeneration ||
                 !active || suspendedForLockScreen
             ) return@postDelayed
@@ -2051,6 +2040,112 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var screenReceiverRegistered = false
     private var suspendedForLockScreen = false
     private var suspendedConfig: Config? = null
+    private var lockScreenKeepAliveHidden = false
+    private var preLockRootFlags: Int? = null
+    private var savedSamsungTaskBar: Int? = null
+
+    private fun setSamsungTaskbarHidden(hidden: Boolean) {
+        if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return
+        runCatching {
+            if (hidden) {
+                if (savedSamsungTaskBar == null) {
+                    val current = Settings.Global.getInt(contentResolver, "task_bar", -1)
+                    if (current >= 0) savedSamsungTaskBar = current
+                }
+                if (savedSamsungTaskBar != null) {
+                    Settings.Global.putInt(contentResolver, "task_bar", 0)
+                }
+                Settings.Global.putInt(contentResolver, "desktop_windowing_force_hide_taskbar", 1)
+            } else {
+                savedSamsungTaskBar?.let { prev ->
+                    Settings.Global.putInt(contentResolver, "task_bar", prev)
+                    savedSamsungTaskBar = null
+                }
+            }
+        }
+    }
+
+    private fun setHostOverlaysHiddenForLockScreen(hidden: Boolean) {
+        val frame = root ?: return
+        val params = rootWindowParams ?: return
+        if (hidden) {
+            if (preLockRootFlags == null) preLockRootFlags = params.flags
+            params.alpha = 0f
+            params.flags = params.flags or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            frame.routeTouchesToSurface = false
+        } else {
+            params.alpha = 1f
+            params.flags = preLockRootFlags
+                ?: (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
+            preLockRootFlags = null
+            frame.routeTouchesToSurface = !laptopModeActive && menu?.visibility != View.VISIBLE
+        }
+        runCatching { windowManager?.updateViewLayout(frame, params) }
+        (plasmaShell as? moe.n4tsu.dextop.plasma.CompositedWindowShell)?.setLockScreenHidden(hidden)
+        if (hidden) {
+            setFloatingMenuButtonShown(false)
+            updateVirtualCursorVisibility()
+        } else {
+            updateVirtualCursorVisibility()
+        }
+    }
+    private var suspendedDesktopState: moe.n4tsu.dextop.plasma.SavedDesktopState? = null
+    private var hiddenForSystemDialog = false
+    private val restoreAfterSystemDialog = Runnable {
+        if (hiddenForSystemDialog && !suspendedForLockScreen) {
+            hiddenForSystemDialog = false
+            setHostOverlaysHiddenForLockScreen(false)
+        }
+    }
+
+    @Volatile private var crashGuardInstalled = false
+
+    private fun installCrashOverlayGuard() {
+        if (crashGuardInstalled) return
+        crashGuardInstalled = true
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching { instance?.hideOverlayForCrash() }
+            prev?.uncaughtException(thread, throwable)
+        }
+    }
+
+    internal fun hideOverlayForCrash() {
+        runCatching {
+            val frame = root
+            val params = rootWindowParams
+            if (frame != null && params != null) {
+                params.alpha = 0f
+                params.flags = params.flags or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                frame.visibility = View.INVISIBLE
+                frame.routeTouchesToSurface = false
+                runCatching { windowManager?.updateViewLayout(frame, params) }
+            }
+            setFloatingMenuButtonShown(false)
+            moe.n4tsu.dextop.plasma.OverlayLayer.hideAllOnCrash()
+        }
+    }
+
+    private fun isSystemPermissionDialog(pkg: String, cls: String): Boolean {
+        if (pkg == "com.android.permissioncontroller" || pkg == "com.google.android.permissioncontroller") return true
+        if (pkg == "com.android.vpndialogs") return true
+        if (pkg == SYSTEM_UI_PACKAGE) {
+            return cls.contains("Usb", ignoreCase = true) ||
+                cls.contains("MediaProjection", ignoreCase = true) ||
+                cls.contains("Permission", ignoreCase = true) ||
+                cls.contains("Confirm", ignoreCase = true) ||
+                cls.contains("Alert", ignoreCase = true) ||
+                cls.contains("Grant", ignoreCase = true)
+        }
+        if (pkg == "moe.shizuku.privileged.api" || pkg == "moe.shizuku.manager") {
+            return cls.contains("RequestPermission", ignoreCase = true)
+        }
+        return false
+    }
     private var screenLifecycleGeneration = 0
     private var keyguardLockObservedSinceScreenOff = false
     private var unlockCandidateSince = 0L
@@ -2082,7 +2177,85 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var mirrorHostWidth = 0
     private var mirrorHostHeight = 0
     private val desktopWallpaperController by lazy(LazyThreadSafetyMode.NONE) {
-        DesktopWallpaperController(applicationContext)
+        DesktopWallpaperController(applicationContext) { displayId ->
+            val keepNativeDecors = moe.n4tsu.dextop.plasma.WindowManagerSelection.isPlasma(this) ||
+                !desktopEnvironment.platformManaged
+            if (showSystemDecorations && keepNativeDecors) {
+                setDesktopSystemDecorationsVisible(displayId, true)
+            }
+        }
+    }
+    private val systemPerfOverlay by lazy(LazyThreadSafetyMode.NONE) {
+        SystemPerfOverlay(this, getSystemService(WINDOW_SERVICE) as WindowManager, privilegedAccess)
+    }
+    private val desktopShortcutRouter = DesktopShortcutRouter()
+    private val gameMouseController = GameMouseController()
+    private val mouseTransformMatrix = Matrix()
+    private val setActionButtonMethod by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching {
+            MotionEvent::class.java.getMethod("setActionButton", Int::class.javaPrimitiveType)
+        }.getOrNull()
+    }
+
+    private fun dispatchDisplayKeyCode(keyCode: Int) {
+        if (targetDisplayId < 0) return
+        val now = SystemClock.uptimeMillis()
+        listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).forEach { action ->
+            val ev = KeyEvent(now, now, action, keyCode, 0)
+            val sig = forwardedKeys.signature(ev)
+            forwardedKeys.record(sig)
+            if (!inputDispatcher.send(ev, targetDisplayId, waitForResult = false)) {
+                forwardedKeys.remove(sig)
+            }
+        }
+    }
+
+    internal fun toggleGameMouseModeInternal(): Boolean {
+        val nowEnabled = gameMouseController.toggle()
+        if (nowEnabled) {
+            startVirtualMouse()
+        } else {
+            stopVirtualMouse()
+        }
+        surfaceView?.post {
+            surfaceView?.let { surface ->
+                if (nowEnabled && !overlayTextInputActive) {
+                    setOverlayFocusable(true)
+                    surface.requestFocus()
+                    if (!surface.hasPointerCapture()) surface.requestPointerCapture()
+                } else if (surface.hasPointerCapture()) {
+                    surface.releasePointerCapture()
+                }
+            }
+        }
+        android.widget.Toast.makeText(
+            this,
+            if (nowEnabled) "Game Mouse ON (Ctrl+Alt+G to exit)" else "Game Mouse OFF",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+        return nowEnabled
+    }
+
+    internal fun refreshSdexOverlaysInternal() {
+        val visible = active && !suspendedForLockScreen
+        systemPerfOverlay.sync(visible)
+    }
+
+    private fun snapFocusedWindow(left: Int, top: Int, right: Int, bottom: Int) {
+        if (targetDisplayId < 0) return
+        val displayId = targetDisplayId
+        Thread {
+            runCatching {
+                val dump = privilegedAccess.execute("dumpsys", "activity", "activities").output
+                val taskId = Regex("""displayId=$displayId[\s\S]*?Task\{[^#]*#(\d+)""")
+                    .find(dump)?.groupValues?.getOrNull(1)
+                    ?: return@runCatching
+                privilegedAccess.execute(
+                    "am", "task", "resize", taskId,
+                    left.toString(), top.toString(), right.toString(), bottom.toString(),
+                )
+            }
+        }.start()
     }
     private var mirrorRefreshGeneration = 0
     private var hostReconfigurationGeneration = 0
@@ -2097,7 +2270,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             // during Samsung panel hand-off. Poll the posture while a session
             // is active so a flat/half-open transition is still observed even
             // when neither a display nor a hinge event is emitted.
-            if (isLaptopAutoDetectionEnabled()) {
+            if (isFoldableDevice() && isLaptopAutoDetectionEnabled()) {
                 refreshFoldingApiState("posture_monitor", force = true)
                 updateLaptopModeFromCurrentPosture("posture monitor")
             }
@@ -2149,6 +2322,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             return
         }
         HiddenApiBypass.addHiddenApiExemptions("")
+        installCrashOverlayGuard()
         // These preferences belonged to the removed DPI/acceleration
         // controls. Clear them here as well as in Flutter startup because the
         // accessibility service can be started directly by an overlay.
@@ -2157,7 +2331,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             .remove("flutter.virtual_mouse_acceleration")
             .apply()
         directTouch = getSharedPreferences(PREFS, MODE_PRIVATE)
-            .getBoolean(KEY_DIRECT_TOUCH, false)
+            .getBoolean(KEY_DIRECT_TOUCH, true)
         // The overlay routing controls were retired. Leave physical devices
         // under Android's normal display routing instead of changing them.
         routePhysicalMouseToDextop = false
@@ -2227,6 +2401,23 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val windowClass = event.className?.toString().orEmpty()
+            val pkg = event.packageName?.toString().orEmpty()
+            if (isSystemPermissionDialog(pkg, windowClass)) {
+                if (!suspendedForLockScreen && !hiddenForSystemDialog) {
+                    hiddenForSystemDialog = true
+                    serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
+                    setHostOverlaysHiddenForLockScreen(true)
+                    Log.i(logTag, "Temporarily hiding desktop overlay for system dialog: $pkg/$windowClass")
+                }
+            } else if (hiddenForSystemDialog &&
+                pkg.isNotEmpty() &&
+                pkg != SYSTEM_UI_PACKAGE &&
+                pkg != "com.android.permissioncontroller" &&
+                pkg != "com.google.android.permissioncontroller"
+            ) {
+                serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
+                serviceMainHandler.postDelayed(restoreAfterSystemDialog, 120L)
+            }
             if (windowClass.contains("RecentsActivity", ignoreCase = true) ||
                 windowClass.contains("recents", ignoreCase = true)
             ) {
@@ -2234,11 +2425,14 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             }
         }
         event.source?.let { source ->
-            if (event.displayId == targetDisplayId && source.isEditable && !source.isPassword) {
+            if (source.isEditable && !source.isPassword) {
                 val bounds = Rect().also(source::getBoundsInScreen)
                 if (!bounds.isEmpty) {
-                    laptopLastEditorBounds = bounds
-                    laptopLastEditorBoundsAt = SystemClock.uptimeMillis()
+                    if (event.displayId == targetDisplayId) {
+                        laptopLastEditorBounds = bounds
+                        laptopLastEditorBoundsAt = SystemClock.uptimeMillis()
+                    }
+                    plasmaShell?.onEditableFieldFocused(event.displayId, bounds, source.isFocused)
                 }
             }
         }
@@ -2865,6 +3059,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        serviceMainHandler.removeCallbacksAndMessages(null)
+        pauseLifecycleHandler.removeCallbacksAndMessages(null)
         clearPrivilegedInputRecovery()
         stopPlasmaShell(restoreWindows = false)
         runCatching { autoOwnedDisplay?.attachment?.release() }
@@ -2892,6 +3088,11 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         laptopSwipeExecutor.shutdownNow()
         laptopInputExecutor.shutdownNow()
         laptopKeyExecutor.shutdownNow()
+        systemKeyRepeater.cancel()
+        desktopShortcutRouter.clear()
+        gameMouseController.setEnabled(false)
+        systemPerfOverlay.close()
+        mouseForwarder.close()
         desktopWallpaperController.cancel()
         if (privilegedInputClientDelegate.isInitialized()) {
             privilegedInputClient.release("service_destroyed")
@@ -3091,7 +3292,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         Log.i(logTag, "start direct ${targetWidth}x$targetHeight/$density")
     }
 
-    private val plasmaHost = object : moe.n4tsu.dextop.plasma.PlasmaShell.Host {
+    private val plasmaHost = object : moe.n4tsu.dextop.plasma.DesktopShell.Host {
         override fun privilegedService(name: String, interfaceName: String): Any =
             privilegedAccess.service(name, interfaceName)
 
@@ -3102,38 +3303,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
         override fun privilegedCommand(vararg arguments: String): String? =
             privilegedAccess.execute(*arguments).takeIf { it.succeeded }?.output
-
-        override fun captureDisplay(callback: (moe.n4tsu.dextop.plasma.DesktopFrame?) -> Unit) {
-            val view = surfaceView
-            val surface = view?.holder?.surface
-            val width = targetWidth
-            val height = targetHeight
-            if (view == null || surface == null || !surface.isValid || view.width <= 0 || view.height <= 0 ||
-                width <= 0 || height <= 0
-            ) {
-                callback(null)
-                return
-            }
-            // Thumbnails and effects never need more than ~1600px; keep the copy cheap.
-            val scale = (1600f / maxOf(width, height)).coerceAtMost(1f)
-            val bitmap = android.graphics.Bitmap.createBitmap(
-                (width * scale).toInt().coerceAtLeast(1),
-                (height * scale).toInt().coerceAtLeast(1),
-                android.graphics.Bitmap.Config.ARGB_8888,
-            )
-            runCatching {
-                android.view.PixelCopy.request(view, bitmap, { result ->
-                    callback(
-                        if (result == android.view.PixelCopy.SUCCESS) {
-                            moe.n4tsu.dextop.plasma.DesktopFrame(bitmap, width, height)
-                        } else null
-                    )
-                }, Handler(mainLooper))
-            }.onFailure {
-                Log.w(logTag, "desktop capture failed", it)
-                callback(null)
-            }
-        }
 
         override fun launchDesktopHome(intent: Intent): Boolean {
             val displayId = targetDisplayId
@@ -3191,8 +3360,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (!active || (autoOnlySession && !carShell) || targetDisplayId < 0) return false
         val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
         val wantPlasma = carShell || selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
+        val perfMode = moe.n4tsu.dextop.plasma.PlasmaSettings.load(this).performanceMode
         val wantBook = !carShell
-        val wantV2 = true
         val existing = plasmaShell
         if (!wantPlasma) {
             if (existing != null) {
@@ -3204,13 +3373,14 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             return true
         }
         stopSystemFreeform()
-        val existingIsV2 = existing is moe.n4tsu.dextop.plasma.CompositedWindowShell
         val existingIsAuto = existing is moe.n4tsu.dextop.plasma.DextopAutoShell
         val existingIsBook = existing is moe.n4tsu.dextop.plasma.BookShell
-        if (existing != null && existing.displayId == targetDisplayId && existingIsV2 == wantV2 &&
-            existingIsAuto == carShell && existingIsBook == wantBook) return true
-        // Switching between v1, v2 and Book hands windows back to the display first.
-        if (existing != null) stopPlasmaShell(restoreWindows = existingIsV2 != wantV2 || existingIsBook != wantBook)
+        if (existing != null && existing.displayId == targetDisplayId &&
+            existingIsAuto == carShell && existingIsBook == wantBook) {
+            existing.reloadSettings()
+            return true
+        }
+        if (existing != null) stopPlasmaShell(restoreWindows = existingIsBook != wantBook)
         return runCatching {
             (if (carShell) {
                 moe.n4tsu.dextop.plasma.DextopAutoShell(
@@ -3231,12 +3401,22 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     privateAppDisplays = desktopEnvironment.privateApplicationDisplays,
                 )
             }).also {
-                    plasmaShell = it
-                    it.start()
-                    if (carShell) carVisibleArea?.let { r -> it.setAutoViewport(r[0],r[1],r[2],r[3]) }
+                plasmaShell = it
+                it.start()
+                if (carShell) carVisibleArea?.let { r -> it.setAutoViewport(r[0], r[1], r[2], r[3]) }
+                if (it is moe.n4tsu.dextop.plasma.CompositedWindowShell && it !is moe.n4tsu.dextop.plasma.DextopAutoShell) {
+                    val saved = suspendedDesktopState
+                    if (saved != null) {
+                        suspendedDesktopState = null
+                        serviceMainHandler.postDelayed({
+                            if (plasmaShell === it) it.restoreSessionState(saved)
+                        }, 220L)
+                    }
                 }
+            }
         }.onSuccess {
-            OperationLog.i(this, "PlasmaShell", "Dextop window manager active display=$targetDisplayId reason=$reason")
+            setSamsungTaskbarHidden(true)
+            OperationLog.i(this, "PlasmaShell", "Dextop window manager active display=$targetDisplayId mode=${perfMode.key} reason=$reason")
         }.onFailure {
             plasmaShell = null
             OperationLog.e(this, "PlasmaShell", "Dextop window manager failed to start reason=$reason", it)
@@ -3257,9 +3437,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         postMainDelayed((500L shl attempt.coerceAtMost(4)).coerceAtMost(8_000L)) {
             if (!active || !autoOnlySession || targetDisplayId != displayId ||
                 plasmaShell is moe.n4tsu.dextop.plasma.DextopAutoShell) return@postMainDelayed
-            if (!PrivilegedAccess(logTag).isAvailable()) {
-                moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.ensure(this, "dextop_auto_shell")
-            }
             if (!applyWindowManagerSelection("dextop_auto_retry_${attempt + 1}")) retryDextopAutoShell(displayId, attempt + 1)
             else OperationLog.i(this, "PlasmaShell", "Dextop Auto shell started on retry ${attempt + 1}")
         }
@@ -3316,8 +3493,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
      * Samsung DeX does not manage Dextop's display, so with the system window manager
      * its launcher opens every app fullscreen there (#21). Moves them into windows.
      */
-    private fun startSystemFreeform() {
-        if (desktopEnvironment.id != "samsung_dex" || targetDisplayId < 0) return
+    private fun startSystemFreeform(force: Boolean = false) {
+        if ((!force && desktopEnvironment.id != "samsung_dex") || targetDisplayId < 0) return
         val current = systemFreeform
         if (current != null && current.displayId == targetDisplayId) return
         current?.stop()
@@ -3333,6 +3510,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun stopPlasmaShell(restoreWindows: Boolean) {
+        setSamsungTaskbarHidden(false)
         val shell = plasmaShell ?: return
         plasmaShell = null
         runCatching { shell.stop(restoreWindows) }
@@ -3365,8 +3543,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             isFocusableInTouchMode = true
             setOnTouchListener { view, event ->
                 if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                    if (isVirtualMouseEvent(event)) return@setOnTouchListener true
                     if (event.actionMasked == MotionEvent.ACTION_MOVE ||
-                        event.actionMasked == MotionEvent.ACTION_HOVER_MOVE
+                        event.actionMasked == MotionEvent.ACTION_HOVER_MOVE ||
+                        event.actionMasked == MotionEvent.ACTION_DOWN
                     ) activatePhysicalMouse()
                     forwardMouseEvent(event, this)
                 } else {
@@ -4965,7 +5145,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // looper so startup ordering cannot leave the cursor permanently in a
         // half-initialized state.
         root?.postDelayed(check, if (attempt == 0) 120L else 100L)
-            ?: Handler(mainLooper).postDelayed(check, if (attempt == 0) 120L else 100L)
+            ?: serviceMainHandler.postDelayed(check, if (attempt == 0) 120L else 100L)
     }
 
     private fun findVirtualPointerDevice(profile: String): InputDevice? = InputDevice.getDeviceIds()
@@ -5706,7 +5886,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             pendingLaptopMode = shouldShow
             pendingLaptopModeSince = now
             val generation = ++laptopModeEvaluationGeneration
-            android.os.Handler(mainLooper).postDelayed({
+            serviceMainHandler.postDelayed({
                 if (generation != laptopModeEvaluationGeneration || !active ||
                     suspendedForLockScreen || pendingLaptopMode != shouldShow
                 ) return@postDelayed
@@ -8159,9 +8339,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             Log.w(logTag, "task query failed: ${result.error}")
             return emptyMap()
         }
-        val displayHeader = Regex("Display: mDisplayId=$targetDisplayId(?:\\s|\\()")
-        val packagePattern = Regex("(?:A=\\d+:|I=)([A-Za-z0-9._]+)")
-        val boundsPattern = Regex("bounds=\\[(-?\\d+),(-?\\d+)]\\[(-?\\d+),(-?\\d+)]")
+        val displayHeader = Regex("""Display: mDisplayId=$targetDisplayId(?:\\s|\\()""")
+        val packagePattern = Regex("""(?:A=\\d+:|I=)([A-Za-z0-9._]+)""")
+        val boundsPattern = Regex("""bounds=\\[(-?\\d+),(-?\\d+)]\\[(-?\\d+),(-?\\d+)]""")
         val found = linkedMapOf<String, Rect>()
         var inDisplay = false
         var pendingPackage: String? = null
@@ -8218,7 +8398,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             val packageName = apps.optString(index)
             val rawBounds = bounds.optJSONArray(packageName)
             val position = positions.optString(packageName).takeIf { it.isNotEmpty() }
-            android.os.Handler(mainLooper).postDelayed({
+            serviceMainHandler.postDelayed({
                 val requestedBounds = when {
                     rawBounds != null && rawBounds.length() == 4 -> workspaceLayoutEngine.fit(
                         targetDisplayId,
@@ -8516,6 +8696,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         pausedForAndroid = true
         active = false
         stopHostDisplayMonitor()
+        stopPlasmaShell(restoreWindows = false)
         sessionJournal.paused()
         getSharedPreferences("dextop_cleanup_state", MODE_PRIVATE).edit()
             .putBoolean("cleanup_pending", true)
@@ -8540,7 +8721,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // display. That WindowManager exception leaves Back and Circle to
         // Search broken until SystemUI is restarted.
         detachHostWindow()
-        android.os.Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             val autoSessionActive = AndroidAutoMirrorActivity.isAutoSessionActive()
             val coverSessionActive = coverDisplayController.state().desktopActive
             runCatching {
@@ -11139,9 +11320,22 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         )
     }
 
+    private fun isUnifiedDirectTouchMouseMode(): Boolean =
+        directTouch && !laptopModeActive && externalOutput?.mode != "external"
+
     private fun activateTouchInput() {
         if (overlayTextInputActive) return
         surfaceView?.releasePointerCapture()
+        if (isUnifiedDirectTouchMouseMode()) {
+            // Keep direct touch and physical mouse active side by side without
+            // toggling FLAG_NOT_FOCUSABLE via updateViewLayout on every tap.
+            if (virtualMouseInputActive()) {
+                cancelDesktopTouchStream()
+                stopVirtualMouse()
+            }
+            cursorView?.visibility = View.GONE
+            return
+        }
         setOverlayFocusable(false)
         physicalMouseActive = false
         if (directTouch) {
@@ -11433,16 +11627,18 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // Physical mice use Android's pointer only. Dextop's cursor is reserved
         // exclusively for touch-panel trackpad mode.
         cursorView?.visibility = View.GONE
-        setOverlayFocusable(true)
+        val wantCapture = gameMouseController.enabled
+        // Never steal window focus or pointer capture from desktop apps unless
+        // Dextop's own game-mouse controller is explicitly enabled.
+        setOverlayFocusable(wantCapture)
         surfaceView?.post {
-            val shell = plasmaShell
-            val capture = if (shell is moe.n4tsu.dextop.plasma.CompositedWindowShell) shell.hostPointerCaptureRequested()
-                else moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this) == moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
             surfaceView?.let { surface ->
-                if (capture && !overlayTextInputActive) {
+                if (wantCapture && !overlayTextInputActive) {
                     surface.requestFocus()
                     if (!surface.hasPointerCapture()) surface.requestPointerCapture()
-                } else if (surface.hasPointerCapture()) surface.releasePointerCapture()
+                } else if (surface.hasPointerCapture()) {
+                    surface.releasePointerCapture()
+                }
             }
         }
         if (!wasActive) {
@@ -11466,23 +11662,42 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
     private fun handleCapturedMouseEvent(event: MotionEvent): Boolean {
         if (isVirtualMouseEvent(event)) return true
-        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
-        val dx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
-        val dy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
-        if (dx != 0f || dy != 0f) {
+        val isMouse = event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+        if (!isMouse) return false
+        var totalDx = 0f
+        var totalDy = 0f
+        val useRelativeAxis = event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+            !event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+        for (h in 0 until event.historySize) {
+            totalDx += if (useRelativeAxis) event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, h) else event.getHistoricalX(h)
+            totalDy += if (useRelativeAxis) event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, h) else event.getHistoricalY(h)
+        }
+        totalDx += if (useRelativeAxis) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X) else event.x
+        totalDy += if (useRelativeAxis) event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y) else event.y
+
+        if (gameMouseController.enabled) {
+            val (ix, iy) = gameMouseController.accumulate(totalDx, totalDy)
+            if (ix != 0 || iy != 0) {
+                virtualMouseMove(ix.toFloat(), iy.toFloat(), allowDirectTouch = true)
+            }
+            return forwardCapturedMouseButtonsAndWheel(event)
+        }
+        if (totalDx != 0f || totalDy != 0f) {
             activatePhysicalMouse()
-            movePhysicalPointer(dx, dy)
+            movePhysicalPointer(totalDx, totalDy)
         }
         return forwardCapturedMouseButtonsAndWheel(event)
     }
 
     private fun forwardCapturedMouseButtonsAndWheel(source: MotionEvent): Boolean {
-        if (targetDisplayId < 0) return false
+        val activeDisplay = (plasmaShell as? moe.n4tsu.dextop.plasma.CompositedWindowShell)
+            ?.activeAppDisplayId?.takeIf { it >= 0 } ?: targetDisplayId
+        if (activeDisplay < 0) return false
         return runCatching {
             val event = MotionEvent.obtain(source)
             event.offsetLocation(cursorX - event.x, cursorY - event.y)
-            check(inputDispatcher.send(event, targetDisplayId))
-            event.recycle()
+            mouseForwarder.enqueue(event, activeDisplay, event.actionMasked)
             true
         }.onFailure { Log.e(logTag, "captured mouse forwarding failed", it) }
             .getOrDefault(false)
@@ -11513,6 +11728,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun beginOverlayTextInput(field: EditText) {
+        systemKeyRepeater.cancel()
         overlayTextInputActive = true
         surfaceView?.releasePointerCapture()
         setDextopImeLocal(false)
@@ -11591,6 +11807,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun suspendForLockScreen() {
+        systemKeyRepeater.cancel()
+        desktopShortcutRouter.clear()
+        gameMouseController.setEnabled(false)
+        systemPerfOverlay.hide()
         if (suspendedForLockScreen) {
             screenLifecycleGeneration += 1
             keyguardLockObservedSinceScreenOff = false
@@ -11614,6 +11834,20 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         setPhoneNavigationDisabled(false)
         releasePhoneRotation()
         MainActivity.restoreOrientation()
+        if (root != null && targetDisplayId >= 0) {
+            // Keep the desktop and all app virtual displays alive and compositing in the
+            // background, while making the overlay completely invisible and non-interactable
+            // on the lock screen (using LayoutParams.alpha = 0f so SurfaceView/TextureView
+            // surfaces are never destroyed).
+            lockScreenKeepAliveHidden = true
+            setHostOverlaysHiddenForLockScreen(true)
+            Log.i(
+                logTag,
+                "session hidden for lock screen (keep-alive compositing active) " +
+                        "screenGeneration=$screenLifecycleGeneration"
+            )
+            return
+        }
         runCatching { desktopModeConfigurator.restore() }
             .onFailure { Log.e(logTag, "lock-screen settings restoration failed", it) }
         removeWindow()
@@ -11629,6 +11863,21 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (!suspendedForLockScreen || unlockResumeScheduled) return
         // Never turn an Auto-only session into a phone desktop.
         if (autoOnlySession) { suspendedForLockScreen = false; return }
+        if (lockScreenKeepAliveHidden && root != null && targetDisplayId >= 0) {
+            lockScreenKeepAliveHidden = false
+            suspendedForLockScreen = false
+            unlockResumeScheduled = false
+            setHostOverlaysHiddenForLockScreen(false)
+            setPhoneNavigationDisabled(true)
+            startHostDisplayMonitor()
+            root?.invalidate()
+            Log.i(
+                logTag,
+                "unlock confirmed; instant keep-alive desktop restore reason=$reason " +
+                        "screenGeneration=$screenLifecycleGeneration"
+            )
+            return
+        }
         val previous = suspendedConfig ?: return
         val bounds = windowManager?.currentWindowMetrics?.bounds
         val config = if (shouldFollowHostDisplay() && bounds != null &&
@@ -11643,7 +11892,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         } else previous
         val generation = screenLifecycleGeneration
         unlockResumeScheduled = true
-        Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             if (!suspendedForLockScreen || !unlockResumeScheduled ||
                 generation != screenLifecycleGeneration
             ) return@postDelayed
@@ -11660,7 +11909,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun restoreKeyboardDeckAfterUnlock(style: KeyboardDeckStyle, attempt: Int = 0) {
-        Handler(mainLooper).postDelayed({
+        serviceMainHandler.postDelayed({
             if (!active || root == null || laptopContent == null) {
                 if (attempt < 30) restoreKeyboardDeckAfterUnlock(style, attempt + 1)
                 return@postDelayed
@@ -11727,7 +11976,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             }
         }
         if (attempt < 120) {
-            Handler(mainLooper).postDelayed(
+            serviceMainHandler.postDelayed(
                 { waitForConfirmedUnlock(generation, attempt + 1) },
                 250
             )
@@ -11891,8 +12140,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0
                 )
                 runCatching {
-                    MotionEvent::class.java.getMethod("setActionButton", Int::class.javaPrimitiveType)
-                        .invoke(event, MotionEvent.BUTTON_SECONDARY)
+                    setActionButtonMethod?.invoke(event, MotionEvent.BUTTON_SECONDARY)
                 }
                 check(inputDispatcher.send(event, targetDisplayId))
                 event.recycle()
@@ -12049,31 +12297,162 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }.getOrDefault(false)
     }
 
+    private val forwardedKeys = ForwardedKeyTracker()
+
+    private val getKeyEventDisplayId by lazy {
+        runCatching { android.view.InputEvent::class.java.getMethod("getDisplayId") }.getOrNull()
+    }
+
+    private var repeatedKeyDownTime = 0L
+    private var repeatedKeyMetaState = 0
+    private var repeatedKeyDeviceId = 0
+    private var repeatedKeyScanCode = 0
+    private var repeatedKeyFlags = 0
+    private var repeatedKeySource = 0
+
+    private val systemKeyRepeater by lazy(LazyThreadSafetyMode.NONE) {
+        moe.n4tsu.dextop.plasma.HardwareKeyRepeater(
+            initialDelayMs = android.view.ViewConfiguration.getKeyRepeatTimeout().toLong().coerceAtLeast(250L),
+            repeatIntervalMs = android.view.ViewConfiguration.getKeyRepeatDelay().toLong().coerceAtLeast(35L),
+            schedule = { delayMs, action -> inputGestureHandler.postDelayed(action, delayMs) },
+            cancelScheduled = { action -> inputGestureHandler.removeCallbacks(action) },
+            onRepeat = { keyCode, nextRepeatCount ->
+                if (!active || pausedForAndroid || overlayTextInputActive || targetDisplayId < 0) return@HardwareKeyRepeater
+                val repeatEvent = KeyEvent(
+                    repeatedKeyDownTime,
+                    SystemClock.uptimeMillis(),
+                    KeyEvent.ACTION_DOWN,
+                    keyCode,
+                    nextRepeatCount,
+                    repeatedKeyMetaState,
+                    repeatedKeyDeviceId,
+                    repeatedKeyScanCode,
+                    repeatedKeyFlags,
+                    repeatedKeySource,
+                )
+                val sig = forwardedKeys.signature(repeatEvent)
+                forwardedKeys.record(sig)
+                val sent = runCatching {
+                    inputDispatcher.send(repeatEvent, targetDisplayId, waitForResult = false)
+                }.getOrDefault(false)
+                if (!sent) forwardedKeys.remove(sig)
+            },
+        )
+    }
+
     /** Forwards physical-keyboard input while preserving modifiers and repeat state. */
     private fun forwardKeyEvent(source: KeyEvent): Boolean {
-        if (targetDisplayId < 0 || !routePhysicalKeyboardToDextop) return false
+        val sourceSig = forwardedKeys.signature(source)
+        if (forwardedKeys.consume(sourceSig)) return false
+        val eventDisplayId = runCatching { getKeyEventDisplayId?.invoke(source) as? Int }.getOrNull()
+        val shouldForward = HostPhysicalInputPolicy.shouldForwardKey(
+            active = active,
+            pausedForAndroid = pausedForAndroid,
+            overlayTextInputActive = overlayTextInputActive,
+            menuOverlayVisible = isMenuOverlayVisible(),
+            carCompanionInputActive = carCompanionInputActive,
+            plasmaShellActive = plasmaShell != null,
+            targetDisplayId = targetDisplayId,
+            eventDisplayId = eventDisplayId,
+            keyCode = source.keyCode,
+            explicitKeyboardRouting = routePhysicalKeyboardToDextop,
+            hasExternalDisplay = knownPhysicalExternalDisplayIds.isNotEmpty(),
+        )
+        if (!shouldForward) {
+            if (source.action == KeyEvent.ACTION_UP) systemKeyRepeater.onKeyUp(source.keyCode)
+            return false
+        }
+        if (desktopShortcutRouter.shouldSwallowKeyUp(source.keyCode, source.action)) {
+            return true
+        }
+        desktopShortcutRouter.match(source.keyCode, source.metaState, source.action, source.repeatCount)?.let { shortcut ->
+            when (shortcut) {
+                DesktopShortcutAction.TOGGLE_GAME_MOUSE -> toggleGameMouseModeInternal()
+                DesktopShortcutAction.RECENTS -> {
+                    if (gameMouseController.enabled) toggleGameMouseModeInternal()
+                    dispatchDisplayKeyCode(KeyEvent.KEYCODE_APP_SWITCH)
+                }
+                DesktopShortcutAction.HOME -> dispatchDisplayKeyCode(KeyEvent.KEYCODE_HOME)
+                DesktopShortcutAction.OPEN_FILES -> runCatching {
+                    val filesIntent = packageManager.getLaunchIntentForPackage("com.sec.android.app.myfiles")
+                        ?: Intent(Intent.ACTION_VIEW).setType("resource/folder")
+                    filesIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val opts = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId)
+                    startActivity(filesIntent, opts.toBundle())
+                }
+                DesktopShortcutAction.LOCK_SCREEN -> {
+                    if (gameMouseController.enabled) toggleGameMouseModeInternal()
+                    performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                }
+                DesktopShortcutAction.CLOSE_WINDOW -> runCatching {
+                    privilegedAccess.execute("input", "-d", targetDisplayId.toString(), "keyevent", "KEYCODE_BACK")
+                }
+                DesktopShortcutAction.SWITCH_IME -> dispatchDisplayKeyCode(KeyEvent.KEYCODE_LANGUAGE_SWITCH)
+                DesktopShortcutAction.SCREENSHOT -> dispatchDisplayKeyCode(KeyEvent.KEYCODE_SYSRQ)
+                DesktopShortcutAction.SNAP_LEFT -> snapFocusedWindow(0, 0, targetWidth / 2, targetHeight)
+                DesktopShortcutAction.SNAP_RIGHT -> snapFocusedWindow(targetWidth / 2, 0, targetWidth, targetHeight)
+                DesktopShortcutAction.MAXIMIZE_WINDOW -> snapFocusedWindow(0, 0, targetWidth, targetHeight)
+                DesktopShortcutAction.RESTORE_WINDOW -> snapFocusedWindow(
+                    targetWidth / 8, targetHeight / 8, (targetWidth * 7) / 8, (targetHeight * 7) / 8,
+                )
+            }
+            return true
+        }
         return runCatching {
             val event = KeyEvent(source)
-            inputDispatcher.send(event, targetDisplayId)
-        }.onFailure { Log.e(logTag, "keyboard forwarding failed", it) }
-            .getOrDefault(false)
+            val sig = forwardedKeys.signature(event)
+            forwardedKeys.record(sig)
+            val sent = inputDispatcher.send(event, targetDisplayId, waitForResult = false)
+            if (!sent) {
+                forwardedKeys.remove(sig)
+            } else if (source.action == KeyEvent.ACTION_DOWN) {
+                if (source.repeatCount == 0) {
+                    repeatedKeyDownTime = source.downTime
+                    repeatedKeyMetaState = source.metaState
+                    repeatedKeyDeviceId = source.deviceId
+                    repeatedKeyScanCode = source.scanCode
+                    repeatedKeyFlags = source.flags
+                    repeatedKeySource = source.source
+                }
+                systemKeyRepeater.onKeyDown(source.keyCode, source.repeatCount)
+            } else if (source.action == KeyEvent.ACTION_UP) {
+                systemKeyRepeater.onKeyUp(source.keyCode)
+            }
+            sent
+        }.onFailure {
+            forwardedKeys.remove(sourceSig)
+            Log.e(logTag, "keyboard forwarding failed", it)
+        }.getOrDefault(false)
     }
+
+    private val mouseForwarder = AsyncMouseForwarder<MotionEvent>(
+        send = { event, displayId -> inputDispatcher.send(event, displayId, waitForResult = false) },
+        recycle = { it.recycle() },
+    )
 
     /** Forwards physical mouse movement, buttons and wheel input to the desktop display. */
     private fun forwardMouseEvent(source: MotionEvent, view: View): Boolean {
-        if (!routePhysicalMouseToDextop || targetDisplayId < 0 || view.width <= 0 || view.height <= 0) return false
+        if (isVirtualMouseEvent(source)) return true
+        val shouldForward = HostPhysicalInputPolicy.shouldForwardMouse(
+            active = active,
+            pausedForAndroid = pausedForAndroid,
+            overlayTextInputActive = overlayTextInputActive,
+            menuOverlayVisible = isMenuOverlayVisible(),
+            targetDisplayId = targetDisplayId,
+            explicitMouseRouting = routePhysicalMouseToDextop,
+            hasExternalDisplay = knownPhysicalExternalDisplayIds.isNotEmpty(),
+        )
+        if (!shouldForward || view.width <= 0 || view.height <= 0) return false
         return runCatching {
             val event = MotionEvent.obtain(source)
             val region = regionFor(view)
-            event.transform(Matrix().apply {
-                setScale(region.width() / view.width, region.height() / view.height)
-                postTranslate(region.left, region.top)
-            })
-            check(inputDispatcher.send(event, targetDisplayId))
-
+            mouseTransformMatrix.reset()
+            mouseTransformMatrix.setScale(region.width() / view.width, region.height() / view.height)
+            mouseTransformMatrix.postTranslate(region.left, region.top)
+            event.transform(mouseTransformMatrix)
             cursorX = event.x.coerceIn(0f, targetWidth - 1f)
             cursorY = event.y.coerceIn(0f, targetHeight - 1f)
-            event.recycle()
+            mouseForwarder.enqueue(event, targetDisplayId, event.actionMasked)
             true
         }.onFailure { Log.e(logTag, "mouse forwarding failed", it) }
             .getOrDefault(false)
@@ -12609,7 +12988,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             }
             error(moe.n4tsu.dextop.localText("uiTheDesktopHOMEActivityCouldNotBeLaunched"))
         }
-        if (showSystemDecorations && desktopEnvironment.platformManaged && !forceFreeformSession) {
+        if (showSystemDecorations && desktopEnvironment.platformManaged && !forceFreeformSession &&
+            !moe.n4tsu.dextop.plasma.WindowManagerSelection.isPlasma(this)
+        ) {
             listOf(250L, 700L, 1_500L).forEach { delay ->
                 val decoratedDisplayId = targetDisplayId
                 postMainDelayed(delay) {
@@ -12621,6 +13002,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }
         displayCreationInProgress = false
         sessionJournal.running(targetDisplayId)
+        refreshSdexOverlaysInternal()
         runCatching {
             DisplayEnvironmentSettings(this).activateTopologyForOverlays(setOf(targetDisplayId))
         }.onFailure { OperationLog.w(this, "DisplayTopology", "Auto topology activation skipped", it) }
@@ -12674,7 +13056,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun postMainDelayed(delayMs: Long, action: () -> Unit) {
-        android.os.Handler(mainLooper).postDelayed(action, delayMs)
+        serviceMainHandler.postDelayed(action, delayMs)
     }
 
     /**
@@ -12727,12 +13109,16 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             return
         }
         runCatching {
+            // Samsung DeX on One UI 8 requires should_show_system_decorations at
+            // display creation so WallpaperManager binds ImageWallpaper on displayAdded.
+            val effectiveDecorations = decorations || desktopEnvironment.id == "samsung_dex"
+            if (effectiveDecorations) showSystemDecorations = true
             displayBackend.requestDisplay(
                 targetWidth,
                 targetHeight,
                 density,
                 secureDisplay,
-                decorations,
+                effectiveDecorations,
                 AndroidAutoMirrorActivity.autoOverlaySpecs() +
                     coverDisplayController.ownedSpecs(),
                 ownContentOnly = !autoOnlySession &&
@@ -12836,6 +13222,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 "display attached",
             )
             val externalDisplays = externalDisplayDetector.snapshot()
+            knownPhysicalExternalDisplayIds = externalDisplays.displayIds.toSet()
             physicalExternalDisplayConnected = physicalInputRoutingSupported && externalDisplays.connected
             val routedInputCount = if (!autoOnlySession && (physicalExternalDisplayConnected || routePhysicalMice)) runCatching {
                 physicalInputRouter.routeConnectedDevices(
@@ -12881,7 +13268,11 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             // taskbar and Android's regular NavigationBar. Once HOME has been
             // accepted, withdraw only the framework decorations so the DeX
             // taskbar remains as the sole bottom bar.
-            if (showSystemDecorations && desktopEnvironment.platformManaged && !forceFreeformSession) {
+            // Keep system decorations active on Samsung DeX (One UI 8 requires them for
+            // the taskbar, app launcher, and notification shade backdrop layer).
+            if (showSystemDecorations && desktopEnvironment.platformManaged && !forceFreeformSession &&
+                !moe.n4tsu.dextop.plasma.WindowManagerSelection.isPlasma(this)
+            ) {
                 listOf(250L, 700L, 1_500L).forEach { delay ->
                     val decoratedDisplayId = targetDisplayId
                     root?.postDelayed({
@@ -14236,7 +14627,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val stillPresent = displayId >= 0 &&
                 getSystemService(DisplayManager::class.java).getDisplay(displayId) != null
         if (stillPresent && attempt < 40) {
-            android.os.Handler(mainLooper).postDelayed({
+            serviceMainHandler.postDelayed({
                 awaitStoppedDisplay(displayId, wasActive, generation, attempt + 1)
             }, 50L)
             return

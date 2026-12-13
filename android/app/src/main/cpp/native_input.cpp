@@ -778,6 +778,17 @@ private:
     }
 
     void run() {
+        struct JniThreadDetacher {
+            JavaVM* vm;
+            ~JniThreadDetacher() {
+                if (vm == nullptr) return;
+                JNIEnv* env = nullptr;
+                if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) {
+                    vm->DetachCurrentThread();
+                }
+            }
+        } detacher{vm_};
+
         epollFd_ = epoll_create1(EPOLL_CLOEXEC);
         if (epollFd_ < 0) {
             state("native_error", errnoText("epoll_create1"));
@@ -1668,6 +1679,7 @@ private:
                     wheelFractionX_ -= hWheel;
                     wheelFractionY_ -= wheel;
                     std::vector<input_event> events;
+                    events.reserve(3);
                     if (hWheel != 0) events.push_back(makeEvent(EV_REL, REL_HWHEEL, hWheel));
                     if (wheel != 0) events.push_back(makeEvent(EV_REL, REL_WHEEL, wheel));
                     events.push_back(makeEvent(EV_SYN, SYN_REPORT, 0));
@@ -1682,6 +1694,7 @@ private:
         const int relY = static_cast<int>(moveFractionY_);
         if (relX != 0 || relY != 0) {
             std::vector<input_event> events;
+            events.reserve(3);
             if (relX != 0) events.push_back(makeEvent(EV_REL, REL_X, relX));
             if (relY != 0) events.push_back(makeEvent(EV_REL, REL_Y, relY));
             moveFractionX_ -= static_cast<float>(relX);

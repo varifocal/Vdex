@@ -25,8 +25,25 @@ internal class DesktopModeConfigurator(
         if (applied) return emptyList()
         applied = true
         if (environment.platformManaged) {
-            OperationLog.i(context, "DesktopMode", "platform-managed environment=${environment.id}")
-            return listOf(StrategyAttempt("platform_managed", true, environment.id))
+            val attempts = mutableListOf(StrategyAttempt("platform_managed", true, environment.id))
+            val opaquePanels = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .getBoolean("flutter.opaque_dex_panels", true)
+            if (environment.id == "samsung_dex" && opaquePanels) {
+                // One UI 8 disables hardware window blur on mid-range tablets (e.g. Tab A9+),
+                // leaving blur-backed DeX taskbar/launcher/notification panels transparent.
+                // Enabling reduce-transparency forces solid opaque panel surfaces and restores on exit.
+                listOf("accessibility_reduce_transparency" to "1", "disable_window_blurs" to "0").forEach { (key, value) ->
+                    runCatching {
+                        val previous = Settings.Global.getString(resolver, key)
+                        savedGlobals += SavedGlobal(key, previous)
+                        sessionJournal.rememberGlobal(key, previous)
+                        val res = privilegedAccess.execute("cmd", "settings", "put", "global", key, value)
+                        attempts += StrategyAttempt("global:$key", res.succeeded, "$previous -> $value")
+                    }
+                }
+            }
+            OperationLog.i(context, "DesktopMode", "platform-managed environment=${environment.id} opaquePanels=$opaquePanels")
+            return attempts
         }
         return environment.temporaryGlobalSettings.map { (key, value) ->
             runCatching {

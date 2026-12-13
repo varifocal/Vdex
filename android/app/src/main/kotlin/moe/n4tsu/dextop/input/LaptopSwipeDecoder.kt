@@ -168,17 +168,8 @@ internal class LaptopSwipeDecoder(context: Context) {
     private fun lexicon(language: Language): List<Lexeme> = synchronized(lexicons) {
         lexicons.getOrPut(language) {
         val pairs: List<Pair<String, String>> = when (language) {
-            Language.EN -> ENGLISH_CONTRACTIONS + assetLexicon(language, R.raw.swipe_en)
-            Language.FR -> assetLexicon(language, R.raw.swipe_fr)
-            Language.DE -> assetLexicon(language, R.raw.swipe_de)
-            Language.ES -> assetLexicon(language, R.raw.swipe_es)
-            Language.IT -> assetLexicon(language, R.raw.swipe_it)
-            Language.PT -> assetLexicon(language, R.raw.swipe_pt)
-            Language.RU -> assetLexicon(language, R.raw.swipe_ru)
-            Language.UK -> assetLexicon(language, R.raw.swipe_uk)
-            Language.KO -> assetLexicon(language, R.raw.swipe_ko)
-            Language.JA -> assetLexicon(language, R.raw.swipe_ja)
-            Language.ZH_PINYIN -> assetLexicon(language, R.raw.swipe_zh_pinyin)
+            Language.EN -> ENGLISH_CONTRACTIONS
+            else -> emptyList()
         }
         pairs.mapIndexed { index, pair -> Lexeme(pair.first, pair.second, pairs.size - index) }
         }

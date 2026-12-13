@@ -31,17 +31,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import moe.n4tsu.dextop.privilege.DistributionPrivilegeBootstrap
-import moe.n4tsu.dextop.privilege.DistributionPrivilegeRuntime
 import rikka.shizuku.Shizuku
 
 open class MainActivity : FlutterActivity() {
     companion object {
-        private const val STELLAR_PACKAGE = "roro.stellar.manager"
-        private const val SHEVERY_PACKAGE = "com.hamondev.shevery"
+        private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val CAR_COMPANION_PACKAGE = "moe.n4tsu.dextop.cardex"
         private const val SHIZUKU_PERMISSION = "moe.shizuku.manager.permission.API_V23"
-        private const val STELLAR_REQUEST_BINDER_ACTION = "roro.stellar.intent.action.REQUEST_BINDER"
         private const val EMBEDDED_NOTIFICATION_PERMISSION_REQUEST = 8104
 
         private var instance: MainActivity? = null
@@ -101,7 +97,6 @@ open class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingStartResult: MethodChannel.Result? = null
     private var shizukuBinderAvailable = false
-    private val stellarBinderRetryGate = StellarBinderRetryGate()
     private val permissionHandler = Handler(Looper.getMainLooper())
     private val permissionTimeout = Runnable {
         pendingPermissionResult?.error("permission_timeout", NativeStrings.text("nativeShizukuPermissionCheckTimedOut"), null)
@@ -118,14 +113,9 @@ open class MainActivity : FlutterActivity() {
         )
     }
     private var flutterChannel: MethodChannel? = null
-    private var linuxChannel: moe.n4tsu.dextop.linux.LinuxChannel? = null
     private var pendingWirelessDebuggingResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private val distributionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    // Embedded ADB restore must survive the launcher activity replacing its Flutter engine.
-    private val embeddedPrivilegeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var embeddedRestoreInProgress = false
-    @Volatile private var embeddedRestoreNeedsSetup = false
     private var sessionSystemBarsHidden = false
     private val legacyImmersiveFlags = 5894
 
@@ -170,7 +160,6 @@ open class MainActivity : FlutterActivity() {
             }
         }
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) moe.n4tsu.dextop.linux.LinuxBootReceiver.startConfigured(this, "app opened")
         // Flutter draws its own focus indicators. Android's legacy theme otherwise
         // outlines the focused, full-screen FlutterView in yellow-green.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -204,15 +193,13 @@ open class MainActivity : FlutterActivity() {
     }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        stellarBinderRetryGate.reset()
         refreshBinderAvailability()
         Log.i(logTag, "privilege binder received alive=$shizukuBinderAvailable")
         notifyFlutterPrivilegeStatus()
     }
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        val provider = selectedPrivilegeProvider(installedPrivilegeProviders())
-        refreshBinderAvailability(provider, requestIfMissing = true)
-        Log.w(logTag, "privilege binder death reported alive=$shizukuBinderAvailable provider=$provider")
+        refreshBinderAvailability()
+        Log.w(logTag, "privilege binder death reported alive=$shizukuBinderAvailable")
         notifyFlutterPrivilegeStatus()
     }
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -220,7 +207,7 @@ open class MainActivity : FlutterActivity() {
             permissionHandler.removeCallbacks(permissionTimeout)
             Log.i(logTag, "Shizuku permission result=$grantResult")
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                rememberPrivilegeMode("external")
+                
                 runCatching { grantSecureSettings() }
                     .onSuccess { pendingPermissionResult?.success(true) }
                     .onFailure { pendingPermissionResult?.error("grant", it.message, null) }
@@ -243,12 +230,6 @@ open class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         super.onStart()
-        DistributionPrivilegeRuntime.onRuntimeDied = {
-            currentActivity()?.runOnUiThread {
-                currentActivity()?.restoreEmbeddedPrivilegeIfPossible("runtime_died")
-            }
-        }
-        restoreEmbeddedPrivilegeIfPossible("activity_started")
         DextopShortcuts.publish(applicationContext)
         if (display?.displayId == android.view.Display.DEFAULT_DISPLAY) {
             instance = this
@@ -258,37 +239,6 @@ open class MainActivity : FlutterActivity() {
                 runCatching { DisplayEnvironmentSettings(this).prepareInactiveState() }
                     .onFailure { Log.w(logTag, "inactive topology cleanup deferred", it) }
             }
-        }
-    }
-
-    private fun restoreEmbeddedPrivilegeIfPossible(reason: String) {
-        updatePrivilegeRuntimePolicy()
-        val installedProviders = installedPrivilegeProviders()
-        val storedPairing = DistributionPrivilegeBootstrap.hasStoredPairing(applicationContext)
-        Log.i(
-            logTag,
-            "EmbeddedPrivilege restore check reason=$reason included=${DistributionPrivilegeBootstrap.included} " +
-                "providers=${installedProviders.map { it.packageName }} runtime=${DistributionPrivilegeRuntime.available} " +
-                "inProgress=$embeddedRestoreInProgress storedPairing=$storedPairing enabled=${DistributionPrivilegeRuntime.enabled}",
-        )
-        if (
-            !DistributionPrivilegeBootstrap.included ||
-            !DistributionPrivilegeRuntime.enabled ||
-            DistributionPrivilegeRuntime.available ||
-            embeddedRestoreInProgress ||
-            !storedPairing
-        ) return
-        // One reconnection for the app, Android Auto and a runtime that died in the background.
-        // It switches Wireless debugging back on and keeps retrying; only a rejected pairing
-        // asks the user to set the access up again.
-        embeddedRestoreInProgress = true
-        OperationLog.i(this, "EmbeddedPrivilege", "restoring stored pairing reason=$reason")
-        notifyFlutterPrivilegeStatus()
-        moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.ensure(this, reason) { outcome ->
-            embeddedRestoreInProgress = false
-            embeddedRestoreNeedsSetup = outcome == moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.Outcome.REJECTED
-            if (outcome == moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.Outcome.CONNECTED) rememberPrivilegeMode("embedded")
-            notifyFlutterPrivilegeStatus()
         }
     }
 
@@ -303,8 +253,6 @@ open class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        linuxChannel?.dispose()
-        linuxChannel = null
         if (instance === this) {
             instance = null
             phoneTaskId = -1
@@ -314,13 +262,11 @@ open class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        updatePrivilegeRuntimePolicy()
+        
         Shizuku.addRequestPermissionResultListener(permissionListener)
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
         flutterChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-        linuxChannel?.dispose()
-        linuxChannel = moe.n4tsu.dextop.linux.LinuxChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "status" -> result.success(status())
@@ -358,15 +304,9 @@ open class MainActivity : FlutterActivity() {
                 }
                 "requestShizuku" -> requestShizuku(result)
                 "openShizuku" -> openShizuku(result)
-                "embeddedPrivilegeInfo" -> result.success(
-                    mapOf("included" to DistributionPrivilegeBootstrap.included),
-                )
-                "pairEmbeddedPrivilege" -> pairEmbeddedPrivilege(
-                    call.argument<String>("code").orEmpty(),
-                    result,
-                )
-                "startEmbeddedPrivilege" -> startEmbeddedPrivilege(result)
-                "selectPrivilegeProvider" -> selectPrivilegeProvider(call.argument<String>("provider"), result)
+                "requestOverlayPermission" -> requestOverlayPermission(result)
+                "embeddedPrivilegeInfo" -> result.success(mapOf("included" to false))
+                "selectPrivilegeProvider" -> result.success(status())
                 "showOverlayDemo" -> {
                     MirrorService.showOverlayDemo(this)
                     result.success(true)
@@ -439,6 +379,7 @@ open class MainActivity : FlutterActivity() {
                 }
                 "plasmaSettingsChanged" -> {
                     MirrorService.reloadPlasmaSettings()
+                    MirrorService.reloadWindowManager()
                     result.success(null)
                 }
                 "bookSettings" -> result.success(moe.n4tsu.dextop.plasma.BookStore.appearance(this))
@@ -450,12 +391,32 @@ open class MainActivity : FlutterActivity() {
                         require(value in setOf(0, 100, 125, 150, 175, 200))
                         store.setDisplayScale(this, value)
                         MirrorService.displayScaleChanged()
+                    } else if (key == store.TASKBAR_ALIGNMENT) {
+                        val value = call.argument<String>("value") ?: "center"
+                        require(value in setOf("left", "center", "right"))
+                        store.setString(this, key, value)
+                    } else if (key == store.ICON_PACK) {
+                        val value = (call.argument<String>("value") ?: "").trim()
+                        store.setString(this, key, value)
+                    } else if (key == store.TRAY_IN_TASKBAR) {
+                        val enabled = call.argument<Boolean>("value") ?: error(moe.n4tsu.dextop.localText("uiABooleanIsRequired"))
+                        store.setFlag(this, store.TRAY_IN_TASKBAR, enabled)
+                        store.setFlag(this, store.SHOW_TOP_BAR, !enabled)
+                    } else if (key == store.SHOW_TOP_BAR) {
+                        val enabled = call.argument<Boolean>("value") ?: error(moe.n4tsu.dextop.localText("uiABooleanIsRequired"))
+                        store.setFlag(this, store.SHOW_TOP_BAR, enabled)
+                        store.setFlag(this, store.TRAY_IN_TASKBAR, !enabled)
                     } else {
                         require(key in store.appearanceFlags)
                         store.setFlag(this, key, call.argument<Boolean>("value") ?: error(moe.n4tsu.dextop.localText("uiABooleanIsRequired")))
                     }
                     store.appearance(this)
                 }.onSuccess(result::success).onFailure { result.error("BOOK_SETTING", it.message, null) }
+                "listIconPacks" -> runCatching {
+                    moe.n4tsu.dextop.plasma.IconPackManager.installedPacks(this).map {
+                        mapOf("packageName" to it.packageName, "label" to it.label)
+                    }
+                }.onSuccess(result::success).onFailure { result.error("ICON_PACKS", it.message, null) }
                 "activeWindowManager" -> result.success(MirrorService.activeWindowManager())
                 "start" -> startDisplay(call.arguments as? Map<*, *>, result)
                 "currentDeviceDisplayProfile" -> {
@@ -509,6 +470,24 @@ open class MainActivity : FlutterActivity() {
                 }.onSuccess(result::success).onFailure {
                     Log.e(logTag, "Samsung desktop settings read failed", it)
                     result.error("SAMSUNG_SETTINGS_READ", it.message, null)
+                }
+                "openWirelessDisplay" -> {
+                    result.success(WirelessDisplayManager.openWirelessDisplayPicker(this))
+                }
+                "wirelessDisplaySummary" -> {
+                    val summary = WirelessDisplayManager.querySummary(this)
+                    result.success(mapOf(
+                        "smartViewInstalled" to summary.smartViewInstalled,
+                        "presentationDisplays" to summary.presentationDisplays,
+                        "wifiDisplayActive" to summary.wifiDisplayActive,
+                    ))
+                }
+                "toggleGameMouseMode" -> {
+                    result.success(MirrorService.toggleGameMouseMode())
+                }
+                "refreshSdexOverlays" -> {
+                    MirrorService.refreshSdexOverlays()
+                    result.success(true)
                 }
                 "displayTopology" -> Thread {
                     // An extended Dextop desktop is arranged by Dextop itself, not Android's topology.
@@ -754,9 +733,22 @@ open class MainActivity : FlutterActivity() {
                 "openAccessibility" -> openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS, result)
                 "openWirelessDebugging" -> openWirelessDebuggingSettings(result)
                 "openWirelessDebuggingSettingsOnly" -> openSystemWirelessDebuggingSettings(result)
-                "requestEmbeddedNotificationPermission" -> requestEmbeddedNotificationPermission(result)
-                "requestStoreNotificationPermission" -> requestEmbeddedNotificationPermission(result, forStore = true)
-                "prepareEmbeddedPairingNotification" -> prepareEmbeddedPairingNotification(result)
+                "requestEmbeddedNotificationPermission" -> result.success(false)
+                "requestStoreNotificationPermission" -> result.success(false)
+                "prepareEmbeddedPairingNotification" -> result.success(null)
+                "startDisplayShare" -> {
+                    val mirror = call.argument<Boolean>("mirrorMode") == true
+                    val bitrate = call.argument<Int>("bitrateMbps") ?: 10
+                    val password = call.argument<String>("password")
+                    result.success(moe.n4tsu.dextop.display.VdexDisplayHost.start(this, mirrorMode = mirror, bitrateMbps = bitrate, password = password))
+                }
+                "stopDisplayShare" -> {
+                    moe.n4tsu.dextop.display.VdexDisplayHost.stop(this)
+                    result.success(moe.n4tsu.dextop.display.VdexDisplayHost.currentStatus(this))
+                }
+                "displayShareStatus" -> {
+                    result.success(moe.n4tsu.dextop.display.VdexDisplayHost.currentStatus(this))
+                }
                 "openUrl" -> {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url"))))
                     result.success(null)
@@ -780,94 +772,18 @@ open class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
-    private fun pairEmbeddedPrivilege(code: String, result: MethodChannel.Result) {
-        if (!DistributionPrivilegeBootstrap.included) {
-            result.error("embedded_unavailable", moe.n4tsu.dextop.localText("uiTheBuiltInAccessServiceIsUnavailable"), null)
-            return
-        }
-        distributionScope.launch {
-            runCatching { DistributionPrivilegeBootstrap.pair(applicationContext, code) }
-                .onSuccess { pairing ->
-                    result.success(
-                        mapOf(
-                            "paired" to pairing.paired,
-                            "endpoint" to pairing.endpoint,
-                            "detail" to pairing.detail,
-                        ),
-                    )
-                }
-                .onFailure { error ->
-                    result.error("embedded_pairing", error.message, null)
-                }
-        }
-    }
-
-    private fun startEmbeddedPrivilege(result: MethodChannel.Result) {
-        if (!DistributionPrivilegeBootstrap.included) {
-            result.error("embedded_unavailable", moe.n4tsu.dextop.localText("uiTheBuiltInAccessServiceIsUnavailable"), null)
-            return
-        }
-        distributionScope.launch {
-            runCatching { DistributionPrivilegeBootstrap.connectAndStart(applicationContext) }
-                .onSuccess { start ->
-                    result.success(
-                        mapOf(
-                            "started" to start.started,
-                            "endpoint" to start.endpoint,
-                            "detail" to start.detail,
-                        ),
-                    )
-                }
-                .onFailure { error ->
-                    result.error("embedded_start", error.message, null)
-                }
-        }
-    }
-
     private fun status(): Map<String, Any> {
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
-        val providers = installedPrivilegeProviders()
-        val stellarInstalled = providers.any { it.kind == "stellar" }
-        val shizukuInstalled = providers.any { it.kind == "shizuku" }
-        val savedProvider = getSharedPreferences("dextop_privilege_provider", MODE_PRIVATE)
-            .getString("selected", null)
-        val useEmbedded = shouldUseEmbeddedRuntime(providers)
-        DistributionPrivilegeRuntime.enabled = useEmbedded
-        val selected = if (useEmbedded) null else selectedPrivilegeProvider(providers)
-        val provider = if (useEmbedded) "embedded" else selected?.kind ?: "shizuku"
-        val installed = useEmbedded || selected != null
-        // A binder from an earlier Shizuku session can remain visible briefly even
-        // after the manager has been removed.  Installation is therefore a hard
-        // prerequisite for both the service and permission states.
+        val installed = isShizukuInstalled()
         val wirelessDebuggingEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             runCatching {
                 Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
             }.getOrDefault(false)
-        // Listener callbacks can be stale when Shizuku and Stellar have both
-        // supplied a binder in the same app process. Always verify the binder
-        // itself, and ask Stellar to resend it when the selected provider is
-        // still installed but the shared Shizuku API state has lost the binder.
-        val binderAlive = DistributionPrivilegeRuntime.available ||
-            (installed && !useEmbedded && refreshBinderAvailability(selected, requestIfMissing = true))
-        // The guided setup uses wireless debugging. A live/stale binder alone is
-        // not enough to mark that setup as completed.
-        // The service may be started through wireless debugging, wired ADB, or
-        // root. Binder liveness is the authoritative running-state signal.
+        val binderAlive = refreshBinderAvailability()
         val running = binderAlive
-        val granted = running && (DistributionPrivilegeRuntime.available || runCatching {
+        val granted = running && runCatching {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false))
-        if (granted) rememberPrivilegeMode(if (useEmbedded) "embedded" else "external")
-        val previousMode = getSharedPreferences("dextop_privilege_provider", MODE_PRIVATE)
-            .getString("last_mode", null)
-        // Installing a compatible manager must not tear down a live embedded
-        // session. Ask once before switching that session to an external one.
-        val externalAuthorizationRequired = DistributionPrivilegeBootstrap.included &&
-            useEmbedded && providers.isNotEmpty()
-        val embeddedPairingStored = DistributionPrivilegeBootstrap.included &&
-            DistributionPrivilegeBootstrap.hasStoredPairing(applicationContext)
-        val embeddedSetupRequired = DistributionPrivilegeBootstrap.included && useEmbedded && !granted &&
-            ((!embeddedPairingStored && previousMode == "external") || embeddedRestoreNeedsSetup)
+        }.getOrDefault(false)
         val notificationGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         val accessibilityComponent = ComponentName(this, MirrorService::class.java)
@@ -883,7 +799,7 @@ open class MainActivity : FlutterActivity() {
         val carCompanionInstalled = runCatching {
             packageManager.getPackageInfo(CAR_COMPANION_PACKAGE, 0)
         }.isSuccess
-        val status = mapOf(
+        return mapOf(
             "autoMode" to CardexRelayService.activeMode(),
             "active" to MirrorService.isActive(),
             "inputDegraded" to MirrorService.isInputDegraded(),
@@ -897,55 +813,42 @@ open class MainActivity : FlutterActivity() {
             "carCompanionInstalled" to carCompanionInstalled,
             "privileged" to hasSecureSettingsPermission(),
             "shizukuInstalled" to installed,
-            "stellarInstalled" to stellarInstalled,
-            "originalShizukuInstalled" to shizukuInstalled,
-            "bothPrivilegeProvidersInstalled" to (providers.size > 1),
-            "embeddedPrivilegeIncluded" to DistributionPrivilegeBootstrap.included,
-            "embeddedPrivilegeSelected" to useEmbedded,
-            "embeddedPrivilegePaired" to embeddedPairingStored,
-            // A stored pairing being restored: not a reason to ask the user to set it up.
-            "embeddedReconnecting" to (useEmbedded && !granted && embeddedPairingStored && !embeddedRestoreNeedsSetup &&
-                (embeddedRestoreInProgress || moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.reconnecting)),
-            "embeddedPairingState" to DistributionPrivilegeBootstrap.pairingState(),
-            "privilegeProviderSelectionRequired" to
-                (!useEmbedded && providers.size > 1 && providers.none { it.packageName == savedProvider }),
-            "privilegeProvider" to provider,
-            "privilegeProviderId" to (selected?.packageName ?: provider),
-            "privilegeProviderName" to if (useEmbedded) "Dextop" else selected?.displayName ?: "Shizuku",
-            "privilegeProviders" to providers.map {
-                mapOf("id" to it.packageName, "name" to it.displayName, "kind" to it.kind)
-            },
-            "externalPrivilegeAuthorizationRequired" to externalAuthorizationRequired,
-            "embeddedPrivilegeSetupRequired" to embeddedSetupRequired,
+            "stellarInstalled" to false,
+            "originalShizukuInstalled" to installed,
+            "bothPrivilegeProvidersInstalled" to false,
+            "embeddedPrivilegeIncluded" to false,
+            "embeddedPrivilegeSelected" to false,
+            "embeddedPrivilegePaired" to false,
+            "embeddedReconnecting" to false,
+            "embeddedPairingState" to "idle",
+            "privilegeProviderSelectionRequired" to false,
+            "privilegeProvider" to "shizuku",
+            "privilegeProviderId" to SHIZUKU_PACKAGE,
+            "privilegeProviderName" to "Shizuku",
+            "privilegeProviders" to if (installed) listOf(
+                mapOf("id" to SHIZUKU_PACKAGE, "name" to "Shizuku", "kind" to "shizuku")
+            ) else emptyList<Map<String, String>>(),
+            "externalPrivilegeAuthorizationRequired" to false,
+            "embeddedPrivilegeSetupRequired" to false,
             "embeddedNotificationGranted" to notificationGranted,
             "distributionChannel" to BuildConfig.DISTRIBUTION_CHANNEL,
             "accessibilityEnabled" to accessibilityEnabled,
+            "overlayGranted" to Settings.canDrawOverlays(this),
             "wirelessDebuggingEnabled" to wirelessDebuggingEnabled,
             "shizukuBinderAlive" to binderAlive,
             "shizukuRunning" to running,
-            "shizukuGranted" to granted
-            ,"manufacturer" to Build.MANUFACTURER
-            ,"model" to Build.MODEL
-            ,"androidVersion" to Build.VERSION.RELEASE
-            ,"sdk" to Build.VERSION.SDK_INT
-            ,"appVersion" to packageInfo.versionName.orEmpty()
-            ,"desktopMode" to DesktopEnvironmentRegistry.current().displayName
-            ,"defaultWindowManager" to DesktopEnvironmentRegistry.current().defaultWindowManager
+            "shizukuGranted" to granted,
+            "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL,
+            "androidVersion" to Build.VERSION.RELEASE,
+            "sdk" to Build.VERSION.SDK_INT,
+            "appVersion" to packageInfo.versionName.orEmpty(),
+            "desktopMode" to DesktopEnvironmentRegistry.current().displayName,
+            "defaultWindowManager" to DesktopEnvironmentRegistry.current().defaultWindowManager
         )
-        return status
     }
 
     private fun requestShizuku(result: MethodChannel.Result) {
-        updatePrivilegeRuntimePolicy()
-        if (DistributionPrivilegeRuntime.available) {
-            runCatching { grantSecureSettings() }
-                .onSuccess {
-                    rememberPrivilegeMode("embedded")
-                    result.success(true)
-                }
-                .onFailure { result.error("grant", it.message, null) }
-            return
-        }
         val current = status()
         val installed = current["shizukuInstalled"] == true
         if (!installed) {
@@ -959,15 +862,15 @@ open class MainActivity : FlutterActivity() {
         if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
             runCatching { grantSecureSettings() }
                 .onSuccess {
-                    rememberPrivilegeMode("external")
+                    
                     result.success(true)
                 }
                 .onFailure { result.error("grant", it.message, null) }
             return
         }
         if (pendingPermissionResult != null) {
-            result.error("permission_busy", NativeStrings.text("nativePermissionRequestInProgress"), null)
-            return
+            permissionHandler.removeCallbacks(permissionTimeout)
+            pendingPermissionResult = null
         }
         pendingPermissionResult = result
         permissionHandler.postDelayed(permissionTimeout, 15_000)
@@ -978,20 +881,34 @@ open class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestOverlayPermission(result: MethodChannel.Result) {
+        if (Settings.canDrawOverlays(this)) {
+            result.success(true)
+            return
+        }
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        }.onSuccess {
+            result.success(false)
+        }.onFailure { err ->
+            result.error("overlay_permission", err.message, null)
+        }
+    }
+
     private fun openShizuku(result: MethodChannel.Result) {
-        val current = status()
-        val provider = current["privilegeProvider"] as String
-        val providerId = current["privilegeProviderId"] as? String
-        val launch = providerId?.let(packageManager::getLaunchIntentForPackage)
+        val launch = packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+            ?: packageManager.getLaunchIntentForPackage("moe.shizuku.manager")
         if (launch != null) {
             startActivity(launch)
             result.success(null)
             return
         }
         runCatching {
-            val url = if (provider == "stellar") {
-                "https://github.com/roro2239/Stellar/releases"
-            } else if (Build.VERSION.SDK_INT >= 36) {
+            val url = if (Build.VERSION.SDK_INT >= 36) {
                 "https://github.com/RikkaApps/Shizuku/releases"
             } else {
                 "https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api"
@@ -1004,136 +921,16 @@ open class MainActivity : FlutterActivity() {
         }
     }
 
-    private data class PrivilegeProvider(
-        val packageName: String,
-        val displayName: String,
-        val kind: String,
-    )
-
-    private fun updatePrivilegeRuntimePolicy() {
-        DistributionPrivilegeRuntime.enabled = shouldUseEmbeddedRuntime(installedPrivilegeProviders())
-    }
-
-    /**
-     * An already selected bundled session remains active until the user picks an
-     * external provider. This prevents an app install from disconnecting input
-     * in the middle of a Dextop session.
-     */
-    private fun shouldUseEmbeddedRuntime(providers: List<PrivilegeProvider>): Boolean {
-        if (!DistributionPrivilegeBootstrap.included) return false
-        if (providers.isEmpty()) return true
-        val preferences = getSharedPreferences("dextop_privilege_provider", MODE_PRIVATE)
-        val lastMode = preferences.getString("last_mode", null)
-        val selected = preferences.getString("selected", null)
-        return lastMode == "embedded" && selected == null
-    }
-
-    private fun rememberPrivilegeMode(mode: String) {
-        getSharedPreferences("dextop_privilege_provider", MODE_PRIVATE)
-            .edit().putString("last_mode", mode).apply()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun installedPrivilegeProviders(): List<PrivilegeProvider> {
-        val flags = PackageManager.GET_PERMISSIONS
-        // Asked first: with Sui present its binder also serves a manager that is installed but not started.
-        val sui = moe.n4tsu.dextop.privilege.SuiProvider.available(applicationContext)
-        return runCatching { packageManager.getInstalledPackages(flags) }
-            .getOrDefault(emptyList())
-            .asSequence()
-            .filter { info ->
-                val packageName = info.packageName
-                packageName != this.packageName && (
-                    packageName == STELLAR_PACKAGE ||
-                        packageName == SHEVERY_PACKAGE ||
-                        packageName == "moe.shizuku.privileged.api" ||
-                        packageName == "moe.shizuku.manager" ||
-                        info.permissions?.any { it.name == SHIZUKU_PERMISSION } == true
-                    )
-            }
-            .map { info ->
-                PrivilegeProvider(
-                    packageName = info.packageName,
-                    displayName = runCatching {
-                        packageManager.getApplicationLabel(info.applicationInfo!!).toString()
-                    }.getOrDefault(
-                        if (info.packageName == STELLAR_PACKAGE) "Stellar" else "Shizuku",
-                    ),
-                    kind = if (info.packageName == STELLAR_PACKAGE) "stellar" else "shizuku",
-                )
-            }
-            .distinctBy { it.packageName }
-            .toList()
-            .let { installed ->
-                // Sui has no manager package; without this entry Dextop asks for Shizuku to be installed (#32).
-                if (sui && installed.none { it.kind == "shizuku" }) {
-                    installed + PrivilegeProvider(
-                        moe.n4tsu.dextop.privilege.SuiProvider.ID,
-                        moe.n4tsu.dextop.privilege.SuiProvider.NAME,
-                        "shizuku",
-                    )
-                } else installed
-            }
-            .sortedWith(compareBy<PrivilegeProvider> { it.kind == "stellar" }.thenBy { it.displayName })
-    }
-
-    private fun selectedPrivilegeProvider(providers: List<PrivilegeProvider>): PrivilegeProvider? {
-        val preferences = getSharedPreferences("dextop_privilege_provider", MODE_PRIVATE)
-        val saved = preferences.getString("selected", null)
-        val selected = providers.firstOrNull { it.packageName == saved }
-            ?: providers.firstOrNull { saved == "stellar" && it.kind == "stellar" }
-            ?: providers.firstOrNull { saved == "shizuku" && it.kind == "shizuku" }
-            ?: providers.singleOrNull()
-            ?: providers.firstOrNull { it.kind == "shizuku" }
-            ?: providers.firstOrNull()
-        if (saved != null && providers.none { it.packageName == saved } && saved !in setOf("stellar", "shizuku")) {
-            preferences.edit().remove("selected").apply()
-        }
-        return selected
-    }
-
-    private fun isStellarInstalled(): Boolean = runCatching {
-        packageManager.getPackageInfo(STELLAR_PACKAGE, 0)
+    private fun isShizukuInstalled(): Boolean = runCatching {
+        packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0)
+    }.isSuccess || runCatching {
+        packageManager.getPackageInfo("moe.shizuku.manager", 0)
     }.isSuccess
 
-    private fun refreshBinderAvailability(
-        provider: PrivilegeProvider? = null,
-        requestIfMissing: Boolean = false
-    ): Boolean {
+    private fun refreshBinderAvailability(): Boolean {
         val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         shizukuBinderAvailable = alive
-        if (!alive && requestIfMissing && provider?.kind == "stellar") {
-            requestStellarBinder()
-        }
         return alive
-    }
-
-    private fun requestStellarBinder() {
-        if (!isStellarInstalled()) return
-        val now = SystemClock.elapsedRealtime()
-        val retryAfterMs = stellarBinderRetryGate.acquire(now) ?: return
-        runCatching {
-            sendBroadcast(Intent(STELLAR_REQUEST_BINDER_ACTION).setPackage(STELLAR_PACKAGE))
-        }.onSuccess {
-            Log.i(logTag, "requested Stellar recovery retryAfterMs=$retryAfterMs")
-        }.onFailure { error ->
-            Log.w(logTag, "failed to request Stellar recovery retryAfterMs=$retryAfterMs", error)
-        }
-    }
-
-    private fun selectPrivilegeProvider(provider: String?, result: MethodChannel.Result) {
-        val providers = installedPrivilegeProviders()
-        val selected = providers.firstOrNull { it.packageName == provider }
-        if (selected == null) {
-            result.error("provider_unavailable", moe.n4tsu.dextop.localText("uiTheSelectedPrivilegeProviderIsNotInstalled"), null)
-            return
-        }
-        getSharedPreferences("dextop_privilege_provider", MODE_PRIVATE)
-            .edit().putString("selected", provider).putString("last_mode", "external").commit()
-        updatePrivilegeRuntimePolicy()
-        OperationLog.i(this, "MainActivity", "privilege provider selected=${selected.packageName}")
-        notifyFlutterPrivilegeStatus()
-        result.success(status())
     }
 
     private fun startDisplay(arguments: Map<*, *>?, result: MethodChannel.Result) {
@@ -1159,11 +956,9 @@ open class MainActivity : FlutterActivity() {
             result.error("profile", NativeStrings.text("nativeDisplayProfileIsOutOfRange"), null)
             return
         }
-        updatePrivilegeRuntimePolicy()
-        val provider = selectedPrivilegeProvider(installedPrivilegeProviders())
-        val binderReady = DistributionPrivilegeRuntime.available ||
-            refreshBinderAvailability(provider, requestIfMissing = true)
-        val permissionGranted = DistributionPrivilegeRuntime.available || binderReady && runCatching {
+        
+        val binderReady = refreshBinderAvailability()
+        val permissionGranted = binderReady && runCatching {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
         if (!permissionGranted) {
@@ -1408,83 +1203,6 @@ open class MainActivity : FlutterActivity() {
     }
 
     private fun openWirelessDebuggingSettings(result: MethodChannel.Result) {
-        if (
-            DistributionPrivilegeBootstrap.included &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            if (pendingWirelessDebuggingResult != null) {
-                result.error("notification_permission_busy", moe.n4tsu.dextop.localText("uiNotificationPermissionIsAlreadyBeingRequested"), null)
-                return
-            }
-            pendingWirelessDebuggingResult = result
-            requestPermissions(
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                EMBEDDED_NOTIFICATION_PERMISSION_REQUEST,
-            )
-            return
-        }
-        launchWirelessDebuggingSettings(result)
-    }
-
-    private fun requestEmbeddedNotificationPermission(result: MethodChannel.Result, forStore: Boolean = false) {
-        if (!forStore && !DistributionPrivilegeBootstrap.included) {
-            result.success(false)
-            return
-        }
-        if (
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        ) {
-            result.success(true)
-            return
-        }
-        if (pendingNotificationPermissionResult != null || pendingWirelessDebuggingResult != null) {
-            result.error("notification_permission_busy", moe.n4tsu.dextop.localText("uiNotificationPermissionIsAlreadyBeingRequested"), null)
-            return
-        }
-        pendingNotificationPermissionResult = result
-        requestPermissions(
-            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-            EMBEDDED_NOTIFICATION_PERMISSION_REQUEST,
-        )
-    }
-
-    /**
-     * Starts the embedded pairing flow before the user opens Wireless
-     * debugging. The Play bootstrap first discovers the pairing endpoint, then
-     * publishes the RemoteInput action only when Android exposes a usable
-     * pairing service.
-     */
-    private fun prepareEmbeddedPairingNotification(result: MethodChannel.Result) {
-        if (!DistributionPrivilegeBootstrap.included) {
-            result.success(false)
-            return
-        }
-        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            result.error("notification_permission_required", moe.n4tsu.dextop.localText("uiNotificationPermissionIsRequiredForPairing"), null)
-            return
-        }
-        DistributionPrivilegeBootstrap.showPairingNotification(applicationContext)
-        result.success(true)
-    }
-
-    private fun launchWirelessDebuggingSettings(result: MethodChannel.Result) {
-        val hasStoredPairing = DistributionPrivilegeBootstrap.included &&
-            DistributionPrivilegeBootstrap.hasStoredPairing(applicationContext)
-        if (DistributionPrivilegeBootstrap.included && !hasStoredPairing) {
-            DistributionPrivilegeBootstrap.showPairingNotification(applicationContext)
-            openSystemWirelessDebuggingSettings(result)
-            return
-        }
-        if (hasStoredPairing) {
-            // The settings open at once; the stored pairing reconnects in the background
-            // (switching Wireless debugging on, restarting it when it advertises nothing).
-            DistributionPrivilegeBootstrap.dismissPairingNotification(applicationContext)
-            restoreEmbeddedPrivilegeIfPossible("wireless_debugging_button")
-        }
         openSystemWirelessDebuggingSettings(result)
     }
 
@@ -1500,69 +1218,12 @@ open class MainActivity : FlutterActivity() {
         }
         if (launched != null) {
             OperationLog.i(this, "MainActivity", "opened wireless debugging settings action=$launched")
-            retryEmbeddedPrivilegeWhileSettingsVisible()
             result.success(null)
         } else {
             result.error(
                 "settings_unavailable",
                 moe.n4tsu.dextop.localText("uiWirelessDebuggingSettingsAreUnavailableOnThisDevice"),
                 null,
-            )
-        }
-    }
-
-    private fun retryEmbeddedPrivilegeWhileSettingsVisible() {
-        if (
-            !DistributionPrivilegeBootstrap.included ||
-            !DistributionPrivilegeBootstrap.hasStoredPairing(applicationContext) ||
-            installedPrivilegeProviders().isNotEmpty()
-        ) return
-        distributionScope.launch {
-            repeat(8) { attempt ->
-                if (DistributionPrivilegeRuntime.available) return@launch
-                val connected = runCatching {
-                    withTimeoutOrNull(3_500) {
-                        DistributionPrivilegeBootstrap.canConnect(applicationContext)
-                    }
-                }.getOrDefault(false) ?: false
-                if (!connected) {
-                    // The saved public key may have been removed from Android's
-                    // Wireless debugging screen.  This is the explicit
-                    // re-pairing path: keep the stored identity, but restart
-                    // pairing-service discovery so a newly shown device code
-                    // receives its RemoteInput notification just like first
-                    // setup.  Previously this branch dismissed the notification
-                    // and made re-pairing impossible.
-                    embeddedRestoreNeedsSetup = true
-                    DistributionPrivilegeBootstrap.showPairingNotification(applicationContext)
-                    OperationLog.i(
-                        this@MainActivity,
-                        "EmbeddedPrivilege",
-                        "stored pairing unavailable; started re-pairing discovery",
-                    )
-                    notifyFlutterPrivilegeStatus()
-                    return@launch
-                }
-                val started = runCatching {
-                    DistributionPrivilegeBootstrap.connectAndStart(applicationContext).started
-                }.getOrDefault(false)
-                if (started) {
-                    DistributionPrivilegeBootstrap.dismissPairingNotification(applicationContext)
-                    rememberPrivilegeMode("embedded")
-                    OperationLog.i(
-                        this@MainActivity,
-                        "EmbeddedPrivilege",
-                        "Binder restored while wireless settings visible attempt=${attempt + 1}",
-                    )
-                    notifyFlutterPrivilegeStatus()
-                    return@launch
-                }
-                delay(750)
-            }
-            OperationLog.w(
-                this@MainActivity,
-                "EmbeddedPrivilege",
-                "Binder was not restored while wireless settings were open",
             )
         }
     }
@@ -1577,18 +1238,13 @@ open class MainActivity : FlutterActivity() {
         val permissionGranted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         pendingNotificationPermissionResult?.let { result ->
             pendingNotificationPermissionResult = null
-            if (permissionGranted && DistributionPrivilegeBootstrap.included &&
-                !DistributionPrivilegeBootstrap.hasStoredPairing(applicationContext)
-            ) {
-                DistributionPrivilegeBootstrap.showPairingNotification(applicationContext)
-            }
             result.success(permissionGranted)
             return
         }
         val result = pendingWirelessDebuggingResult ?: return
         pendingWirelessDebuggingResult = null
         if (permissionGranted) {
-            launchWirelessDebuggingSettings(result)
+            openSystemWirelessDebuggingSettings(result)
         } else {
             result.error(
                 "notification_permission_denied",

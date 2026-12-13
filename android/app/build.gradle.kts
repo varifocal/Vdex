@@ -8,9 +8,6 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-if (file("google-services.json").exists()) {
-    apply(plugin = "com.google.gms.google-services")
-}
 
 val releaseEnvironment = mutableMapOf<String, String>()
 val environmentFile = rootProject.file("../.env")
@@ -53,7 +50,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "moe.n4tsu.dextop"
+        applicationId = "com.varifocal.vdex"
         // Desktop windows and task descriptions require Android 13 or later.
         minSdk = 33
         targetSdk = flutter.targetSdkVersion
@@ -78,7 +75,7 @@ android {
         }
         create("play") {
             dimension = "distribution"
-            applicationId = "moe.n4tsu.gpdextop"
+            applicationId = "com.varifocal.vdex.play"
             buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
             buildConfigField("boolean", "EMBEDDED_STELLAR", "true")
         }
@@ -90,18 +87,18 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty("vdex.ui.audit", System.getProperty("vdex.ui.audit") ?: "false")
+            }
+        }
+    }
+
     packaging {
         resources {
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
-            // Python caches left by running tool/tests against the bundled guest scripts.
-            excludes += "**/__pycache__/**"
-            excludes += "**/*.pyc"
-        }
-        // Extract native libraries at install time: the Linux container's
-        // proot executables (libproot.so, libproot_loader.so) are run from
-        // nativeLibraryDir by the privileged shell.
-        jniLibs {
-            useLegacyPackaging = true
         }
     }
 
@@ -185,8 +182,7 @@ androidComponents {
 }
 
 dependencies {
-    implementation("commons-codec:commons-codec:1.19.0")
-    implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("org.jmdns:jmdns:3.5.9")
     implementation("androidx.window:window:1.5.1")
     implementation("androidx.appcompat:appcompat:1.7.1")
     // Material 3 Expressive (MaterialExpressiveTheme, floating toolbar, MaterialShapes) for Dextop Book.
@@ -196,19 +192,12 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
-    // Decompresses Linux container root filesystems (rootfs.tar.xz).
-    implementation("org.tukaani:xz:1.10")
-    implementation("org.apache.commons:commons-compress:1.28.0")
-    // 2.1.1 is the newest Kadb line compatible with this project's compileSdk 36.
-    implementation("com.flyfishxu:kadb:2.1.1")
-    // Signs the generated home-screen launchers of Linux applications on the device.
-    implementation("com.android.tools.build:apksig:8.11.1")
-    // Reads winget package manifests (YAML) for the Store's Windows applications.
-    implementation("org.snakeyaml:snakeyaml-engine:2.10")
-    // USB serial adapters for Linux (CDC-ACM, FTDI, CP210x, CH34x, PL2303) without a kernel driver.
-    implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
     testImplementation(kotlin("test"))
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4:1.10.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.10.0")
 }
 
 tasks.configureEach {
@@ -227,53 +216,3 @@ tasks.configureEach {
         }
     }
 }
-
-// The home-screen launcher template for Linux applications (see :linuxshortcut), shipped as an asset.
-val linuxShortcutAssets = layout.buildDirectory.dir("generated/linuxshortcut/assets")
-val copyLinuxShortcutTemplate by tasks.registering(Copy::class) {
-    dependsOn(":linuxshortcut:assembleRelease")
-    from(project(":linuxshortcut").layout.buildDirectory.dir("outputs/apk/release")) {
-        include("*.apk")
-        rename { "linux-shortcut-template.apk" }
-    }
-    into(linuxShortcutAssets)
-}
-android.sourceSets.getByName("main").assets.srcDir(linuxShortcutAssets)
-tasks.named("preBuild") { dependsOn(copyLinuxShortcutTemplate) }
-
-// Share the tested launcher with the Android service instead of maintaining a
-// second embedded copy. Java resources are available in both service modes.
-val macosResources = layout.buildDirectory.dir("generated/macos/resources")
-val approvedMacosArchive = providers.gradleProperty("dextopMacosRuntimeArchive").orNull?.let { file(it) }
-val approvedMacosDigest = providers.gradleProperty("dextopMacosRuntimeSha256").orNull?.trim()?.lowercase()
-val macosSourceLock = rootProject.file("../tool/macos/darling.lock.json")
-val copyMacosLauncher by tasks.registering(Sync::class) {
-    from(rootProject.file("../tool/macos")) { include("launch_app.py", "runtime_archive.py", "asset_catalog_cache.py") }
-    into(macosResources.map { it.dir("moe/n4tsu/dextop/linux/macos") })
-    inputs.property("approvedArchive", approvedMacosArchive?.absolutePath ?: "")
-    inputs.property("approvedDigest", approvedMacosDigest ?: "")
-    inputs.file(macosSourceLock)
-    if (approvedMacosArchive != null) from(approvedMacosArchive) { rename { "runtime.tar.gz" } }
-    doFirst {
-        check((approvedMacosArchive == null) == (approvedMacosDigest == null)) { "Supply both macOS runtime archive and independently approved SHA-256" }
-        if (approvedMacosArchive != null) {
-            check(approvedMacosDigest!!.matches(Regex("[a-f0-9]{64}"))) { "Invalid approved macOS runtime SHA-256" }
-            val digest = MessageDigest.getInstance("SHA-256")
-            approvedMacosArchive.inputStream().use { input ->
-                val buffer = ByteArray(1024 * 1024)
-                while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
-            }
-            check(digest.digest().joinToString("") { "%02x".format(it) } == approvedMacosDigest) { "Approved macOS runtime archive digest mismatch" }
-        }
-    }
-    doLast {
-        if (approvedMacosArchive != null) {
-            val lock = groovy.json.JsonSlurper().parse(macosSourceLock) as Map<*, *>
-            File(destinationDir, "runtime-trust.json").writeText(groovy.json.JsonOutput.toJson(mapOf(
-                "sha256" to approvedMacosDigest, "sourceCommit" to lock["commit"], "architecture" to "aarch64"
-            )))
-        }
-    }
-}
-android.sourceSets.getByName("main").resources.srcDir(macosResources)
-tasks.named("preBuild") { dependsOn(copyMacosLauncher) }

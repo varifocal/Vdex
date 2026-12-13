@@ -8,7 +8,10 @@ import android.os.Handler
 import android.os.Looper
 
 /** Keeps the wallpaper buffer synchronized with a live Dextop display. */
-internal class DesktopWallpaperController(private val context: Context) {
+internal class DesktopWallpaperController(
+    private val context: Context,
+    private val ensureSystemDecors: ((Int) -> Unit)? = null,
+) {
     private val handler = Handler(Looper.getMainLooper())
     private var generation = 0
 
@@ -21,11 +24,14 @@ internal class DesktopWallpaperController(private val context: Context) {
     ) {
         if (displayId < 0 || width <= 0 || height <= 0) return
         val revision = ++generation
-        listOf(0L, 180L, 600L).forEachIndexed { attempt, delay ->
+        listOf(0L, 250L, 700L, 1_500L).forEachIndexed { attempt, delay ->
             handler.postDelayed({
                 if (revision != generation || !isCurrent()) return@postDelayed
                 val display = context.getSystemService(DisplayManager::class.java)
                     .getDisplay(displayId) ?: return@postDelayed
+                if (attempt <= 1) {
+                    runCatching { ensureSystemDecors?.invoke(displayId) }
+                }
                 val wallpaper = WallpaperManager.getInstance(context.createDisplayContext(display))
                 runCatching { wallpaper.setDisplayPadding(Rect()) }
                     .onFailure {

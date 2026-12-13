@@ -64,6 +64,9 @@ internal class XboxGamepadView(
         isFocusable = true
     }
 
+    private val bodyPath = Path()
+    private val topBevelPath = Path()
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val availableW = width - paddingLeft - paddingRight
@@ -79,7 +82,8 @@ internal class XboxGamepadView(
         center(Control.X, 73f, 27f); center(Control.B, 85f, 27f); center(Control.A, 79f, 34f)
         center(Control.HOME, 50f, 15f); center(Control.VIEW, 44f, 28f); center(Control.MENU, 56f, 28f)
 
-        val body = Path().apply {
+        bodyPath.reset()
+        bodyPath.apply {
             moveTo(x(18f), y(10f)); cubicTo(x(25f), y(5f), x(35f), y(10f), x(40f), y(12f))
             cubicTo(x(45f), y(13f), x(55f), y(13f), x(60f), y(12f))
             cubicTo(x(67f), y(7f), x(80f), y(7f), x(87f), y(14f))
@@ -91,13 +95,14 @@ internal class XboxGamepadView(
             cubicTo(x(11f), y(64f), x(6f), y(62f), x(4f), y(56f))
             cubicTo(x(0f), y(45f), x(7f), y(22f), x(13f), y(14f)); close()
         }
-        canvas.drawPath(body, bodyPaint); canvas.drawPath(body, edgePaint)
-        val topBevel = Path().apply {
+        canvas.drawPath(bodyPath, bodyPaint); canvas.drawPath(bodyPath, edgePaint)
+        topBevelPath.reset()
+        topBevelPath.apply {
             moveTo(x(18f), y(10f)); lineTo(x(39f), y(12f)); lineTo(x(44f), y(21f))
             cubicTo(x(47f), y(24f), x(53f), y(24f), x(56f), y(21f)); lineTo(x(61f), y(12f))
             lineTo(x(82f), y(10f)); lineTo(x(70f), y(16f)); lineTo(x(30f), y(16f)); close()
         }
-        canvas.drawPath(topBevel, bevelPaint)
+        canvas.drawPath(topBevelPath, bevelPaint)
 
         drawStick(canvas, Control.LEFT_STICK, leftStickX, leftStickY)
         drawDpad(canvas)
@@ -296,6 +301,10 @@ internal class GamepadDpadView(
         textPaint.color = textColor
     }
 
+    private val verticalRect = RectF()
+    private val horizontalRect = RectF()
+    private val armRect = RectF()
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val size = minOf(width, height).toFloat()
@@ -304,32 +313,32 @@ internal class GamepadDpadView(
         val armWidth = size * .29f
         val span = size * .82f
         val radius = resources.displayMetrics.density * 9f
-        val vertical = RectF(centerX - armWidth / 2f, centerY - span / 2f, centerX + armWidth / 2f, centerY + span / 2f)
-        val horizontal = RectF(centerX - span / 2f, centerY - armWidth / 2f, centerX + span / 2f, centerY + armWidth / 2f)
+        verticalRect.set(centerX - armWidth / 2f, centerY - span / 2f, centerX + armWidth / 2f, centerY + span / 2f)
+        horizontalRect.set(centerX - span / 2f, centerY - armWidth / 2f, centerX + span / 2f, centerY + armWidth / 2f)
 
-        canvas.drawRoundRect(vertical, radius, radius, basePaint)
-        canvas.drawRoundRect(horizontal, radius, radius, basePaint)
-        canvas.drawRoundRect(vertical, radius, radius, ringPaint)
-        canvas.drawRoundRect(horizontal, radius, radius, ringPaint)
+        canvas.drawRoundRect(verticalRect, radius, radius, basePaint)
+        canvas.drawRoundRect(horizontalRect, radius, radius, basePaint)
+        canvas.drawRoundRect(verticalRect, radius, radius, ringPaint)
+        canvas.drawRoundRect(horizontalRect, radius, radius, ringPaint)
 
         fun arm(bounds: RectF, code: Int, label: String, verticalArm: Boolean) {
-            val selectedBounds = if (verticalArm) {
-                if (code == upCode) RectF(bounds.left, bounds.top, bounds.right, centerY)
-                else RectF(bounds.left, centerY, bounds.right, bounds.bottom)
+            if (verticalArm) {
+                if (code == upCode) armRect.set(bounds.left, bounds.top, bounds.right, centerY)
+                else armRect.set(bounds.left, centerY, bounds.right, bounds.bottom)
             } else {
-                if (code == leftCode) RectF(bounds.left, bounds.top, centerX, bounds.bottom)
-                else RectF(centerX, bounds.top, bounds.right, bounds.bottom)
+                if (code == leftCode) armRect.set(bounds.left, bounds.top, centerX, bounds.bottom)
+                else armRect.set(centerX, bounds.top, bounds.right, bounds.bottom)
             }
             if (code in pressedDirections) {
-                canvas.drawRoundRect(selectedBounds, radius, radius, selectedPaint)
+                canvas.drawRoundRect(armRect, radius, radius, selectedPaint)
             }
-            val baseline = selectedBounds.centerY() - (textPaint.ascent() + textPaint.descent()) / 2f
-            canvas.drawText(label, selectedBounds.centerX(), baseline, textPaint)
+            val baseline = armRect.centerY() - (textPaint.ascent() + textPaint.descent()) / 2f
+            canvas.drawText(label, armRect.centerX(), baseline, textPaint)
         }
-        arm(vertical, upCode, "▲", true)
-        arm(horizontal, leftCode, "◀", false)
-        arm(horizontal, rightCode, "▶", false)
-        arm(vertical, downCode, "▼", true)
+        arm(verticalRect, upCode, "▲", true)
+        arm(horizontalRect, leftCode, "◀", false)
+        arm(horizontalRect, rightCode, "▶", false)
+        arm(verticalRect, downCode, "▼", true)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -558,29 +567,24 @@ internal class GamepadTriggerView(
         ringPaint.strokeWidth = resources.displayMetrics.density * 2f
     }
 
+    private val boundsRect = RectF()
+    private val fillRect = RectF()
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val inset = resources.displayMetrics.density * 2f
-        val bounds = RectF(inset, inset, width - inset, height - inset)
-        canvas.drawRoundRect(bounds, height / 2f, height / 2f, basePaint)
+        boundsRect.set(inset, inset, width - inset, height - inset)
+        canvas.drawRoundRect(boundsRect, height / 2f, height / 2f, basePaint)
         if (value > 0) {
             if (horizontal) {
-                canvas.drawRoundRect(
-                    RectF(bounds.left, bounds.top, bounds.left + bounds.width() * value / 1023f, bounds.bottom),
-                    height / 2f,
-                    height / 2f,
-                    fillPaint,
-                )
+                fillRect.set(boundsRect.left, boundsRect.top, boundsRect.left + boundsRect.width() * value / 1023f, boundsRect.bottom)
+                canvas.drawRoundRect(fillRect, height / 2f, height / 2f, fillPaint)
             } else {
-                canvas.drawRoundRect(
-                    RectF(bounds.left, bounds.bottom - bounds.height() * value / 1023f, bounds.right, bounds.bottom),
-                    width / 2f,
-                    width / 2f,
-                    fillPaint,
-                )
+                fillRect.set(boundsRect.left, boundsRect.bottom - boundsRect.height() * value / 1023f, boundsRect.right, boundsRect.bottom)
+                canvas.drawRoundRect(fillRect, width / 2f, width / 2f, fillPaint)
             }
         }
-        canvas.drawRoundRect(bounds, height / 2f, height / 2f, ringPaint)
+        canvas.drawRoundRect(boundsRect, height / 2f, height / 2f, ringPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

@@ -80,7 +80,7 @@ internal class CastCompatibilityStreamer(
         // The stream is the screen: only a receiver given this URL may play it, never someone on
         // the same network who finds the port.
         val url = "http://$address:${socket.localPort}/$streamToken/live.mp4"
-        OperationLog.i(context, "Cast", "compatibility video stream ready url=$url size=${width}x$height")
+        OperationLog.i(context, "Cast", "compatibility video stream ready url=http://$address:${socket.localPort}/<redacted>/live.mp4 size=${width}x$height")
         return url
     }
 
@@ -195,6 +195,7 @@ internal class CastCompatibilityStreamer(
     private fun serve(socket: Socket) = socket.use { client ->
         runCatching {
             client.tcpNoDelay = true
+            client.soTimeout = 10_000
             val input = client.getInputStream().bufferedReader()
             val request = input.readLine().orEmpty()
             while (!input.readLine().isNullOrEmpty()) Unit
@@ -203,6 +204,7 @@ internal class CastCompatibilityStreamer(
                 client.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
                 return@use
             }
+            client.soTimeout = 0
             val output = client.getOutputStream().buffered()
             output.write(
                 ("HTTP/1.1 200 OK\r\n" +

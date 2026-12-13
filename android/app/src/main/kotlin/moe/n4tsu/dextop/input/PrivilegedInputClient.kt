@@ -8,7 +8,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import moe.n4tsu.dextop.BuildConfig
-import moe.n4tsu.dextop.privilege.DistributionPrivilegeRuntime
 import rikka.shizuku.Shizuku
 
 /** Main-process controller for the privileged input UserService. */
@@ -48,8 +47,6 @@ internal class PrivilegedInputClient(
     private var pendingConfig: IntArray? = null
     private var keyboardVisible = false
     private var gamepadVisible = false
-    @Volatile
-    private var usingEmbeddedRuntime = false
 
     private val callback = object : IPrivilegedInputCallback.Stub() {
         override fun onInputState(category: String, message: String) {
@@ -249,22 +246,6 @@ internal class PrivilegedInputClient(
 
     private fun bind() {
         if (binding || released) return
-        DistributionPrivilegeRuntime.inputServiceBinder()?.let { binder ->
-            binding = true
-            usingEmbeddedRuntime = true
-            mainHandler.post {
-                if (released) {
-                    binding = false
-                } else {
-                    connection.onServiceConnected(
-                        ComponentName(appContext, PrivilegedInputService::class.java),
-                        binder
-                    )
-                }
-            }
-            return
-        }
-        usingEmbeddedRuntime = false
         if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
             listener.onInputState("client_error", "Shizuku-compatible binder unavailable")
             return
@@ -285,7 +266,6 @@ internal class PrivilegedInputClient(
     }
 
     private fun unbindExternalUserService(reason: String? = null) {
-        if (usingEmbeddedRuntime) return
         runCatching { Shizuku.unbindUserService(args, connection, true) }
             .onFailure { error ->
                 Log.w(TAG, "UserService unbind failed${reason?.let { " reason=$it" }.orEmpty()}", error)

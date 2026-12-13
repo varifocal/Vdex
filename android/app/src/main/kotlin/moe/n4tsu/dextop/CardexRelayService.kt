@@ -319,29 +319,13 @@ class CardexRelayService : Service() {
      * again until [deadline]; only a revoked pairing ends at once.
      */
     private fun reconnectAccess(deadline: Long) {
-        moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.ensure(this, "android_auto_start") { outcome ->
-            val start = privilegeStart ?: return@ensure
-            when {
-                PrivilegedAccess("CardexRelayService").isAvailable() -> {
-                    handler.removeCallbacks(privilegeStartupTimeout)
-                    privilegeStart = null
-                    if (start.surface.isValid) startRelay(start.surface, start.width, start.height, start.density, start.renderScale)
-                }
-                outcome == moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.Outcome.REJECTED -> {
-                    handler.removeCallbacks(privilegeStartupTimeout)
-                    privilegeStart = null
-                    sendError(IllegalStateException(
-                        moe.n4tsu.dextop.localText("uiDextopSAccessWasRevokedInWirelessDebuggingOpenDextopOnThePhoneAndSetItUpAgain")))
-                }
-                SystemClock.elapsedRealtime() < deadline -> handler.postDelayed({
-                    if (privilegeStart === start) reconnectAccess(deadline)
-                }, ACCESS_RECONNECT_RETRY_MS)
-                else -> {
-                    privilegeStart = null
-                    sendError(IllegalStateException(
-                        moe.n4tsu.dextop.localText("uiDextopCouldNotReconnectItsAccessCheckThatWiFiIsOnThenSelectRecoverAndRetry")))
-                }
-            }
+        val start = privilegeStart ?: return
+        if (PrivilegedAccess("CardexRelayService").isAvailable()) {
+            handler.removeCallbacks(privilegeStartupTimeout)
+            privilegeStart = null
+            if (start.surface.isValid) startRelay(start.surface, start.width, start.height, start.density, start.renderScale)
+        } else if (SystemClock.elapsedRealtime() < deadline) {
+            handler.postDelayed({ reconnectAccess(deadline) }, 1_000L)
         }
     }
 
@@ -609,12 +593,7 @@ class CardexRelayService : Service() {
         }
     }
 
-    private fun requestPrivilegedBinder() {
-        sendBroadcast(
-            Intent("roro.stellar.intent.action.REQUEST_BINDER")
-                .setPackage("roro.stellar.manager")
-        )
-    }
+    private fun requestPrivilegedBinder() {}
 
     private fun startLegacyOverlay(
         nextSurface: Surface,
@@ -757,7 +736,7 @@ class CardexRelayService : Service() {
         // would find no display yet and only report an error.
         privilegeStart?.let { pending ->
             sendStatus(STATUS_STARTING, moe.n4tsu.dextop.localText("uiReconnectingDextopSAccessOverWirelessDebugging"))
-            if (!moe.n4tsu.dextop.privilege.EmbeddedPrivilegeKeeper.reconnecting) {
+            if (PrivilegedAccess("CardexRelayService").isAvailable()) {
                 privilegeStart = null
                 startRelay(pending.surface, pending.width, pending.height, pending.density, pending.renderScale)
             }
