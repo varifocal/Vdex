@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.graphics.Rect
 import android.os.IBinder
 import android.util.Log
-import moe.n4tsu.dextop.privilege.DistributionPrivilegeRuntime
 import rikka.shizuku.ShizukuBinderWrapper
 import java.lang.reflect.Method
 
@@ -249,11 +248,6 @@ internal class TaskBridge(
         organizer?.let { return it }
         if (organizerUnavailable) return null
         val binder: IBinder? = runCatching {
-            // The embedded runtime resolves this pseudo service inside the
-            // shell process, so the controller Binder keeps shell identity.
-            DistributionPrivilegeRuntime.serviceBinder(EMBEDDED_ORGANIZER_SERVICE)
-                ?.takeIf { DistributionPrivilegeRuntime.available }
-        }.getOrNull() ?: runCatching {
             val controller = checkNotNull(method("getWindowOrganizerController")).invoke(atm())
             val raw = controller.javaClass.getMethod("asBinder").invoke(controller) as IBinder
             ShizukuBinderWrapper(raw)

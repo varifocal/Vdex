@@ -61,6 +61,102 @@ internal class PlasmaSystemControls(
         val carrierName: String? = null,
     )
 
+    data class BluetoothDeviceInfo(
+        val name: String,
+        val address: String,
+        val connected: Boolean,
+        val activeAudio: Boolean = false,
+        val batteryPercent: Int? = null,
+        val symbol: String = "bluetooth",
+    )
+
+    /** Lists connected and paired Bluetooth devices using AudioManager, BluetoothAdapter, and dumpsys fallback. */
+    @android.annotation.SuppressLint("MissingPermission")
+    fun bluetoothDevices(): List<BluetoothDeviceInfo> {
+        val byKey = LinkedHashMap<String, BluetoothDeviceInfo>()
+        runCatching {
+            audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.forEach { dev ->
+                val isBt = dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (dev.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            dev.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER))
+                if (isBt) {
+                    val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) dev.address.orEmpty() else ""
+                    val label = dev.productName?.toString()?.takeIf { it.isNotBlank() } ?: addr.ifBlank { "Bluetooth audio" }
+                    val key = addr.ifBlank { label.lowercase() }
+                    byKey[key] = BluetoothDeviceInfo(
+                        name = label,
+                        address = addr,
+                        connected = true,
+                        activeAudio = true,
+                        symbol = "headphones",
+                    )
+                }
+            }
+        }
+        runCatching {
+            val bm = context.getSystemService(android.bluetooth.BluetoothManager::class.java)
+            val adapter = bm?.adapter
+            val bonded = adapter?.bondedDevices.orEmpty()
+            for (device in bonded) {
+                val addr = device.address.orEmpty()
+                val label = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: addr
+                val connected = runCatching {
+                    device.javaClass.getMethod("isConnected").invoke(device) as? Boolean ?: false
+                }.getOrDefault(false)
+                val battery = runCatching {
+                    (device.javaClass.getMethod("getBatteryLevel").invoke(device) as? Int)?.takeIf { it in 0..100 }
+                }.getOrNull()
+                val major = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull()
+                val sym = when (major) {
+                    android.bluetooth.BluetoothClass.Device.Major.AUDIO_VIDEO -> "headphones"
+                    android.bluetooth.BluetoothClass.Device.Major.PERIPHERAL -> "keyboard"
+                    android.bluetooth.BluetoothClass.Device.Major.PHONE -> "smartphone"
+                    android.bluetooth.BluetoothClass.Device.Major.COMPUTER -> "computer"
+                    else -> "bluetooth"
+                }
+                val key = addr.ifBlank { label.lowercase() }
+                val existing = byKey[key] ?: byKey[label.lowercase()]
+                byKey.remove(label.lowercase())
+                byKey[key] = BluetoothDeviceInfo(
+                    name = label,
+                    address = addr,
+                    connected = connected || (existing?.connected == true),
+                    activeAudio = existing?.activeAudio == true,
+                    batteryPercent = battery ?: existing?.batteryPercent,
+                    symbol = if (existing?.activeAudio == true) "headphones" else sym,
+                )
+            }
+        }
+        if (byKey.values.none { !it.activeAudio }) {
+            runCatching {
+                val dump = run("dumpsys", "bluetooth_manager") ?: return@runCatching
+                val bondedRegex = Regex("([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\\s+\\[[^\\]]*\\]\\s+(.+)")
+                var inBonded = false
+                for (rawLine in dump.lineSequence()) {
+                    val line = rawLine.trim()
+                    if (line.startsWith("Bonded devices", ignoreCase = true)) { inBonded = true; continue }
+                    if (inBonded && line.isEmpty()) { inBonded = false; continue }
+                    if (inBonded) {
+                        val m = bondedRegex.find(line) ?: continue
+                        val addr = m.groupValues[1].uppercase()
+                        val name = m.groupValues[2].trim()
+                        val key = addr
+                        val existing = byKey[key] ?: byKey[name.lowercase()]
+                        if (existing != null) {
+                            byKey.remove(name.lowercase())
+                            byKey[key] = existing.copy(name = name, address = addr)
+                        } else {
+                            byKey[key] = BluetoothDeviceInfo(name = name, address = addr, connected = false)
+                        }
+                    }
+                }
+            }
+        }
+        return byKey.values.sortedWith(compareByDescending<BluetoothDeviceInfo> { it.connected }.thenBy { it.name.lowercase() })
+    }
+
     data class WifiNetwork(
         val ssid: String,
         val level: Float,
@@ -199,14 +295,28 @@ internal class PlasmaSystemControls(
 
     fun setWifiEnabled(enabled: Boolean) = run("cmd", "wifi", "set-wifi-enabled", if (enabled) "enabled" else "disabled") != null
     fun setAirplaneMode(enabled: Boolean) = run("cmd", "connectivity", "airplane-mode", if (enabled) "enable" else "disable") != null
-    fun setMobileData(enabled: Boolean) = run("svc", "data", if (enabled) "enable" else "disable") != null
-    fun setBluetooth(enabled: Boolean) = run("cmd", "bluetooth_manager", if (enabled) "enable" else "disable") != null
+    fun setMobileData(enabled: Boolean): Boolean {
+        val state = if (enabled) "enable" else "disable"
+        return run("cmd", "phone", "data", state) != null || run("svc", "data", state) != null
+    }
+    fun setBluetooth(enabled: Boolean): Boolean {
+        val state = if (enabled) "enable" else "disable"
+        return run("cmd", "bluetooth_manager", state) != null || run("svc", "bluetooth", state) != null
+    }
     // endregion
 
     // region audio
     data class StreamVolume(val stream: Int, val level: Float, val muted: Boolean, val adjustable: Boolean)
 
-    data class MediaInfo(val packageName: String, val title: String, val artist: String?, val playing: Boolean)
+    data class MediaInfo(
+        val packageName: String,
+        val title: String,
+        val artist: String?,
+        val playing: Boolean,
+        val positionMs: Long = 0L,
+        val durationMs: Long = 0L,
+        val outputName: String? = null,
+    )
 
     val streams = listOf(
         AudioManager.STREAM_MUSIC, AudioManager.STREAM_RING, AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_ALARM,
@@ -258,11 +368,23 @@ internal class PlasmaSystemControls(
             context.getSystemService(android.media.session.MediaSessionManager::class.java)
                 .getActiveSessions(DextopNotificationListener.component(context))
         }.getOrNull() ?: return nowPlayingFromDump()
+        val outName = mediaOutput()?.productName?.toString()?.takeIf { it.isNotBlank() }
         val playing = sessions.mapNotNull { controller ->
-            val description = controller.metadata?.description ?: return@mapNotNull null
+            val metadata = controller.metadata
+            val description = metadata?.description ?: return@mapNotNull null
             val title = description.title?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            MediaInfo(controller.packageName, title, description.subtitle?.toString()?.takeIf { it.isNotBlank() },
-                controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING)
+            val pb = controller.playbackState
+            val pos = pb?.position?.coerceAtLeast(0L) ?: 0L
+            val dur = metadata.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+            MediaInfo(
+                packageName = controller.packageName,
+                title = title,
+                artist = description.subtitle?.toString()?.takeIf { it.isNotBlank() },
+                playing = pb?.state == android.media.session.PlaybackState.STATE_PLAYING,
+                positionMs = pos,
+                durationMs = dur,
+                outputName = outName,
+            )
         }
         return playing.firstOrNull { it.playing } ?: playing.firstOrNull()
     }
@@ -288,6 +410,16 @@ internal class PlasmaSystemControls(
             audio.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
         }
     }
+
+    fun seekMedia(positionMs: Long): Boolean = runCatching {
+        val sessions = context.getSystemService(android.media.session.MediaSessionManager::class.java)
+            .getActiveSessions(DextopNotificationListener.component(context))
+        val target = sessions.firstOrNull {
+            it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+        } ?: sessions.firstOrNull() ?: return false
+        target.transportControls.seekTo(positionMs.coerceAtLeast(0L))
+        true
+    }.getOrDefault(false)
     // endregion
 
     // region power
@@ -349,16 +481,200 @@ internal class PlasmaSystemControls(
 
     // region Book quick settings
     fun doNotDisturb(): Boolean = globalInt("zen_mode") != 0
-    fun setDoNotDisturb(enabled: Boolean) = run("cmd", "notification", "set_dnd", if (enabled) "priority" else "off") != null
+    fun setDoNotDisturb(enabled: Boolean) = run("cmd", "notification", "set_dnd", if (enabled) "priority" else "all") != null
 
-    /** Night Light; ColorDisplayService follows the secure setting. */
-    fun nightLight(): Boolean =
-        runCatching { Settings.Secure.getInt(resolver, "night_display_activated") }.getOrDefault(0) == 1
-    fun setNightLight(enabled: Boolean) =
-        run("settings", "put", "secure", "night_display_activated", if (enabled) "1" else "0") != null
+    /** Night Light (AOSP) + Eye Comfort Shield (Samsung One UI). */
+    fun nightLight(): Boolean {
+        val aosp = runCatching { Settings.Secure.getInt(resolver, "night_display_activated") }.getOrDefault(0) == 1
+        val samsung = runCatching { Settings.System.getInt(resolver, "blue_light_filter") }.getOrDefault(0) == 1
+        return aosp || samsung
+    }
+
+    fun setNightLight(enabled: Boolean): Boolean {
+        val flag = if (enabled) "1" else "0"
+        val aospOk = run("settings", "put", "secure", "night_display_activated", flag) != null
+        val samOk = run("settings", "put", "system", "blue_light_filter", flag) != null
+        return aospOk || samOk
+    }
+
+    fun setSystemDarkMode(enabled: Boolean) =
+        run("cmd", "uimode", "night", if (enabled) "yes" else "no") != null
+
+    fun autoRotate(): Boolean =
+        runCatching { Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION) }.getOrDefault(0) == 1
+
+    fun setAutoRotate(enabled: Boolean) =
+        run("settings", "put", "system", Settings.System.ACCELEROMETER_ROTATION, if (enabled) "1" else "0") != null
+
+    /** Reads whether microphone ("microphone") or camera ("camera") privacy block is active. */
+    fun isSensorBlocked(sensor: String): Boolean {
+        val dump = run("dumpsys", "sensor_privacy") ?: return false
+        val token = if (sensor == "camera") "camera" else "microphone"
+        return dump.lineSequence().any { line ->
+            line.contains(token, ignoreCase = true) &&
+                (line.contains("is_enabled=true", ignoreCase = true) || line.contains("enabled=true", ignoreCase = true))
+        }
+    }
 
     /** Blocks or allows every app's access to the microphone or camera ("microphone" / "camera"). */
     fun setSensorBlocked(sensor: String, blocked: Boolean) =
         run("cmd", "sensor_privacy", if (blocked) "enable" else "disable", "0", sensor) != null
+
+    fun takeScreenshot(): Boolean =
+        run("input", "keyevent", "KEYCODE_SYSRQ") != null
+
+    fun lockScreen(): Boolean =
+        run("input", "keyevent", "KEYCODE_SLEEP") != null
+
+    @Volatile private var torchEnabledState = false
+
+    private val hasTorchCamera: Boolean by lazy {
+        runCatching {
+            val cm = context.getSystemService(android.hardware.camera2.CameraManager::class.java) ?: return@runCatching false
+            cm.cameraIdList.any { id ->
+                cm.getCameraCharacteristics(id)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun hasTorch(): Boolean = hasTorchCamera
+
+    private val hasTelephonyHardware: Boolean by lazy {
+        runCatching {
+            context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY)
+        }.getOrDefault(true)
+    }
+
+    private val hasBluetoothHardware: Boolean by lazy {
+        runCatching {
+            context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_BLUETOOTH)
+        }.getOrDefault(true)
+    }
+
+    fun hasTelephony(): Boolean = hasTelephonyHardware
+    fun hasBluetooth(): Boolean = hasBluetoothHardware
+
+    /**
+     * Dynamically reads the device's stock Android / Samsung One UI `sysui_qs_tiles` list
+     * and maps every supported built-in and `custom(...)` OEM tile in the exact stock order.
+     */
+    fun discoverStockQsTileSpecs(): List<QsTileSpec> {
+        val raw = runCatching { Settings.Secure.getString(resolver, "sysui_qs_tiles") }.getOrNull()
+            ?.takeIf { it.isNotBlank() && it != "null" }
+            ?: run("settings", "get", "secure", "sysui_qs_tiles")?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+            ?: ""
+        if (raw.isBlank()) {
+            return QuickSettingsLayout.defaultTiles.filter { spec ->
+                when (spec.id) {
+                    "mobile_data" -> hasTelephony()
+                    "bluetooth" -> hasBluetooth()
+                    "torch" -> hasTorch()
+                    else -> true
+                }
+            }
+        }
+        val parsed = raw.split(',').mapNotNull { token ->
+            QuickSettingsLayout.resolveStockToken(
+                rawToken = token,
+                hasTelephony = hasTelephony(),
+                hasBluetooth = hasBluetooth(),
+                hasTorch = hasTorch(),
+            )
+        }.distinctBy { it.id }
+        return if (parsed.isNotEmpty()) parsed else QuickSettingsLayout.defaultTiles
+    }
+
+    fun torchEnabled(): Boolean = torchEnabledState
+
+    fun setTorch(enabled: Boolean): Boolean = runCatching {
+        val cm = context.getSystemService(android.hardware.camera2.CameraManager::class.java) ?: return false
+        val camId = cm.cameraIdList.firstOrNull { id ->
+            val chars = cm.getCameraCharacteristics(id)
+            chars.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } ?: return false
+        cm.setTorchMode(camId, enabled)
+        torchEnabledState = enabled
+        true
+    }.getOrDefault(false)
+
+    fun locationEnabled(): Boolean = runCatching {
+        val lm = context.getSystemService(android.location.LocationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) lm?.isLocationEnabled == true
+        else Settings.Secure.getInt(resolver, Settings.Secure.LOCATION_MODE, 0) != 0
+    }.getOrDefault(false)
+
+    fun setLocationEnabled(enabled: Boolean): Boolean =
+        run("settings", "put", "secure", "location_mode", if (enabled) "3" else "0") != null
+
+    data class OemQsTile(
+        val id: String,
+        val component: String,
+        val label: String,
+        val symbol: String,
+        val inActivePanel: Boolean,
+    )
+
+    /**
+     * Discovers every real Quick Settings TileService installed on this device (Samsung One UI,
+     * AOSP, and third-party apps), including tiles not currently added to the OEM QS panel.
+     */
+    fun discoverOemQsTiles(): List<OemQsTile> {
+        val activeRaw = runCatching { Settings.Secure.getString(resolver, "sysui_qs_tiles") }.getOrNull().orEmpty()
+        val activeComponents = Regex("custom\\(([^)]+)\\)").findAll(activeRaw).map { it.groupValues[1] }.toSet()
+        val pm = context.packageManager
+        val intent = Intent("android.service.quicksettings.action.QS_TILE")
+        val services = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentServices(intent, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentServices(intent, 0)
+            }
+        }.getOrDefault(emptyList())
+
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<OemQsTile>()
+        for (ri in services) {
+            val si = ri.serviceInfo ?: continue
+            if (!si.enabled) continue
+            val comp = "${si.packageName}/${si.name}"
+            if (!seen.add(comp)) continue
+            val shortComp = if (si.name.startsWith(si.packageName)) {
+                "${si.packageName}/${si.name.removePrefix(si.packageName)}"
+            } else comp
+            val label = runCatching { ri.loadLabel(pm)?.toString()?.trim() }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: si.name.substringAfterLast('.')
+            val lower = "${si.name} $label".lowercase()
+            val symbol = when {
+                "record" in lower || "capture" in lower -> "videocam"
+                "battery" in lower || "power" in lower -> "battery_saver"
+                "dolby" in lower || "sound" in lower || "audio" in lower -> "volume_up"
+                "share" in lower || "visibility" in lower -> "share"
+                "qr" in lower || "scan" in lower -> "qr_code_scanner"
+                "secure" in lower || "knox" in lower || "lock" in lower -> "lock"
+                "dex" in lower || "desktop" in lower -> "desktop_windows"
+                "caption" in lower -> "closed_caption"
+                "routine" in lower || "mode" in lower -> "auto_awesome"
+                "wifi" in lower || "wfc" in lower -> "wifi"
+                "camera" in lower -> "photo_camera"
+                "mic" in lower -> "mic"
+                else -> "tune"
+            }
+            val inActive = comp in activeComponents || shortComp in activeComponents
+            result += OemQsTile(
+                id = "oem:$comp",
+                component = comp,
+                label = label,
+                symbol = symbol,
+                inActivePanel = inActive,
+            )
+        }
+        return result.sortedWith(compareByDescending<OemQsTile> { it.inActivePanel }.thenBy { it.label.lowercase() })
+    }
+
+    /** Triggers any installed OEM or third-party TileService via privileged `cmd statusbar click-tile`. */
+    fun clickOemTile(component: String): Boolean =
+        run("cmd", "statusbar", "click-tile", component) != null
     // endregion
 }

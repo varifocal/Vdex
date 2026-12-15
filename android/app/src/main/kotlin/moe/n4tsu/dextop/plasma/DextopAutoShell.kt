@@ -9,7 +9,7 @@ internal class DextopAutoShell(
     displayWidth: Int,
     displayHeight: Int,
     densityDpi: Int,
-    host: PlasmaShell.Host,
+    host: DesktopShell.Host,
     fullscreenAppDisplays: Boolean = false,
     passiveShellFocus: Boolean = false,
     maxRateAppDisplays: Boolean = false,

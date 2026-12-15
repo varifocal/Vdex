@@ -53,6 +53,7 @@ internal interface BookHost {
     fun settings(): PlasmaSettings
     fun applySettings(next: PlasmaSettings)
     fun refreshTray()
+    fun reloadIconPack() {}
     fun apps(): List<PlasmaApp>
     fun appInfo(packageName: String)
     fun pinnedApps(): List<PanelTask>
@@ -90,54 +91,86 @@ internal object BookStore {
 
     fun flag(context: Context, key: String, default: Boolean) = prefs(context).getBoolean(key, default)
     fun setFlag(context: Context, key: String, value: Boolean) = prefs(context).edit().putBoolean(key, value).apply()
+    fun string(context: Context, key: String, default: String) = prefs(context).getString(key, default) ?: default
+    fun setString(context: Context, key: String, value: String) = prefs(context).edit().putString(key, value).apply()
+    fun intVal(context: Context, key: String, default: Int) = prefs(context).getInt(key, default)
+    fun setInt(context: Context, key: String, value: Int) = prefs(context).edit().putInt(key, value).apply()
 
     const val ALWAYS_SHOW_TASKBAR = "always_show_taskbar"
     const val DESKTOP_ICONS = "desktop_icons"
     const val LIVE_ACTIVITY = "live_activity"
     const val NOTIFICATION_ICONS = "notification_icons"
     const val LAUNCHER_EXPANDED = "launcher_expanded"
+    const val TASKBAR_ALIGNMENT = "taskbar_alignment"
+    const val TRAY_IN_TASKBAR = "tray_in_taskbar"
+    const val SHOW_TOP_BAR = "show_top_bar"
+    const val TASKBAR_SHOW_PINNED = "taskbar_show_pinned"
+    const val TASKBAR_COMPACT = "taskbar_compact"
+    const val DOCK_FLOATING = "dock_floating"
+    const val CLOCK_SHOW_DATE = "clock_show_date"
+    const val CLOCK_SHOW_SECONDS = "clock_show_seconds"
+    const val DOCK_AUTO_EXPAND = "dock_auto_expand"
+    const val WINDOW_CORNER_DP = "window_corner_dp"
+    const val WALLPAPER_DIM = "wallpaper_dim"
+    const val DESKTOP_ICON_SIZE = "desktop_icon_size"
+    const val DOCK_OPACITY = "dock_opacity"
+    const val QS_TILES = "qs_tiles"
+    const val ICON_PACK = "icon_pack"
+    const val TASKBAR_SHOW_LABELS = "taskbar_show_labels"
+    const val TASKBAR_SHOW_DESKTOP_BTN = "taskbar_show_desktop_btn"
+    const val TITLEBAR_BUTTONS_LEFT = "titlebar_buttons_left"
+    const val DOUBLE_CLICK_TITLEBAR = "double_click_titlebar"
+    const val FOCUS_FOLLOWS_MOUSE = "focus_follows_mouse"
+    const val INACTIVE_WINDOW_OPACITY = "inactive_window_opacity"
+    const val GAMING_DISABLE_ANIMATIONS = "gaming_disable_animations"
+    const val GAMING_CLEAR_RAM = "gaming_clear_ram"
+    const val GAMING_BOOST_CLOCKS = "gaming_boost_clocks"
+    const val GAMING_AUTO_CAPTURE = "gaming_auto_capture"
 
-    val appearanceFlags = mapOf(ALWAYS_SHOW_TASKBAR to true, DESKTOP_ICONS to true,
-        LIVE_ACTIVITY to true, NOTIFICATION_ICONS to true, LAUNCHER_EXPANDED to false)
+    fun hasCustomQsTiles(context: Context): Boolean =
+        !prefs(context).getString(QS_TILES, null).isNullOrBlank()
+
+    fun clearCustomQsTiles(context: Context) =
+        prefs(context).edit().remove(QS_TILES).apply()
+
+    fun qsTiles(context: Context): List<QsTileSpec> =
+        QuickSettingsLayout.decode(prefs(context).getString(QS_TILES, null))
+
+    fun setQsTiles(context: Context, tiles: List<QsTileSpec>) =
+        prefs(context).edit().putString(QS_TILES, QuickSettingsLayout.encode(tiles)).apply()
+
+    val appearanceFlags = mapOf(
+        ALWAYS_SHOW_TASKBAR to true,
+        DESKTOP_ICONS to true,
+        LIVE_ACTIVITY to true,
+        NOTIFICATION_ICONS to true,
+        LAUNCHER_EXPANDED to false,
+        TRAY_IN_TASKBAR to false,
+        SHOW_TOP_BAR to true,
+        TASKBAR_SHOW_PINNED to true,
+        TASKBAR_COMPACT to false,
+        DOCK_FLOATING to false,
+        CLOCK_SHOW_DATE to true,
+        CLOCK_SHOW_SECONDS to false,
+        DOCK_AUTO_EXPAND to true,
+        TASKBAR_SHOW_LABELS to false,
+        TASKBAR_SHOW_DESKTOP_BTN to true,
+        TITLEBAR_BUTTONS_LEFT to false,
+        FOCUS_FOLLOWS_MOUSE to false,
+    )
     fun appearance(context: Context): Map<String, Any> = appearanceFlags.mapValues { (key, default) ->
         flag(context, key, default)
-    } + ("display_scale" to displayScale(context))
-    /** Experimental: the Linux container's ~/Desktop on the desktop. */
-    const val LINUX_DESKTOP_FOLDER = "linux_desktop_folder"
-
-    private fun desktopCache(context: Context) = context.getSharedPreferences("book_desktop_cache", Context.MODE_PRIVATE)
-    private fun desktopCacheMode(context: Context) = moe.n4tsu.dextop.linux.LinuxExecutionMode.read(context)
-
-    /** Names and types only; contents stay in Linux. Grid positions live in grid_shortcuts. */
-    fun cachedLinuxDesktop(context: Context, container: String? = null): Pair<String, List<Pair<String, Boolean>>>? {
-        val prefs = desktopCache(context)
-        val mode = desktopCacheMode(context)
-        val id = container ?: prefs.getString("$mode.active", null) ?: return null
-        val files = prefs.getString("$mode.$id", null)?.let(BookDesktopFiles::parse) ?: return null
-        return id to files
-    }
-
-    fun cacheLinuxDesktop(context: Context, container: String, files: List<Pair<String, Boolean>>) {
-        val prefs = desktopCache(context)
-        val mode = desktopCacheMode(context)
-        val encoded = BookDesktopFiles.encode(files)
-        if (prefs.getString("$mode.$container", null) == encoded && prefs.getString("$mode.active", null) == container) return
-        prefs.edit().putString("$mode.$container", encoded).putString("$mode.active", container).apply()
-    }
-
-    /** Called only after an authoritative container listing, never on connection failure. */
-    fun pruneLinuxDesktopCache(context: Context, containers: Set<String>) {
-        val prefs = desktopCache(context)
-        val prefix = "${desktopCacheMode(context)}."
-        val obsolete = prefs.all.keys.filter { it.startsWith(prefix) && it != "${prefix}active" && it.removePrefix(prefix) !in containers }
-        val active = prefs.getString("${prefix}active", null)
-        if (obsolete.isEmpty() && (active == null || active in containers)) return
-        val edit = prefs.edit()
-        obsolete.forEach(edit::remove)
-        if (active !in containers) edit.remove("${prefix}active")
-        edit.apply()
-    }
-
+    } + mapOf(
+        "display_scale" to displayScale(context),
+        TASKBAR_ALIGNMENT to string(context, TASKBAR_ALIGNMENT, "center"),
+        ICON_PACK to string(context, ICON_PACK, ""),
+        WINDOW_CORNER_DP to intVal(context, WINDOW_CORNER_DP, 16),
+        WALLPAPER_DIM to intVal(context, WALLPAPER_DIM, 0),
+        DESKTOP_ICON_SIZE to string(context, DESKTOP_ICON_SIZE, "medium"),
+        DOCK_OPACITY to intVal(context, DOCK_OPACITY, 100),
+        DOUBLE_CLICK_TITLEBAR to string(context, DOUBLE_CLICK_TITLEBAR, "maximize"),
+        INACTIVE_WINDOW_OPACITY to intVal(context, INACTIVE_WINDOW_OPACITY, 100),
+    )
     /** The external screen's scale in percent; 0 follows its physical size. */
     fun displayScale(context: Context): Int = prefs(context).getInt("display_scale", 0)
     fun setDisplayScale(context: Context, percent: Int) = prefs(context).edit().putInt("display_scale", percent).commit()

@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import moe.n4tsu.dextop.InlineStrings
 import moe.n4tsu.dextop.localText
 
@@ -81,10 +82,12 @@ internal fun Sym(name: String, tint: Color, size: Dp = 24.dp, filled: Boolean = 
 /** A Material Symbol on a tinted circle, as a Drawable (desktop files and folders). */
 internal class SymbolDrawable(private val name: String, private val tint: Int, private val container: Int) : android.graphics.drawable.Drawable() {
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val rect = android.graphics.RectF()
     override fun draw(canvas: android.graphics.Canvas) {
         val b = bounds
         paint.color = container
-        canvas.drawRoundRect(android.graphics.RectF(b), b.width() * .28f, b.height() * .28f, paint)
+        rect.set(b)
+        canvas.drawRoundRect(rect, b.width() * .28f, b.height() * .28f, paint)
         val path = GlyphPainter.symbolPath(name, true) ?: return
         val size = b.width() * .62f
         canvas.save()
@@ -128,9 +131,11 @@ internal fun DrawableIcon(drawable: Drawable?, size: Dp, alpha: Int = 255, modif
 @Composable
 internal fun Modifier.onScreen(update: (RectF) -> Unit): Modifier {
     val view = LocalView.current
+    val screen = remember { IntArray(2) }
+    val window = remember { IntArray(2) }
     return this.onGloballyPositioned { coordinates ->
-        val screen = IntArray(2).also(view::getLocationOnScreen)
-        val window = IntArray(2).also(view::getLocationInWindow)
+        view.getLocationOnScreen(screen)
+        view.getLocationInWindow(window)
         val b = coordinates.boundsInWindow()
         update(RectF(b.left + screen[0] - window[0], b.top + screen[1] - window[1],
             b.right + screen[0] - window[0], b.bottom + screen[1] - window[1]))
@@ -201,7 +206,7 @@ internal fun BookSlider(
     val latestChange by androidx.compose.runtime.rememberUpdatedState(onChange)
     val latestCommit by androidx.compose.runtime.rememberUpdatedState(onCommit)
     BoxWithConstraints(
-        modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(colors.surfaceContainerHighest)
+        modifier.height(52.dp)
             .onGloballyPositioned { widthPx = it.size.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -223,11 +228,40 @@ internal fun BookSlider(
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        // The filled part never gets narrower than its round end around the icon.
-        val filled = maxWidth * shown
-        Box(Modifier.height(48.dp).width(if (filled < 48.dp) 48.dp else filled).clip(RoundedCornerShape(24.dp))
-            .background(colors.primary))
-        Sym(symbol, colors.onPrimary, 20.dp, filled = true, modifier = Modifier.padding(start = 14.dp))
+        val handleW = 4.dp
+        val gap = 4.dp
+        val usable = (maxWidth - handleW - gap * 2).coerceAtLeast(0.dp)
+        val fillW = (usable * shown).coerceIn(0.dp, usable)
+        val inactiveW = (usable - fillW).coerceAtLeast(0.dp)
+        Row(
+            Modifier.fillMaxWidth().height(44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            if (fillW > 1.dp) {
+                Box(
+                    Modifier.width(fillW).height(44.dp)
+                        .clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp, topEnd = 6.dp, bottomEnd = 6.dp))
+                        .background(colors.primary),
+                )
+            }
+            Box(
+                Modifier.width(handleW).height(52.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary),
+            )
+            if (inactiveW > 1.dp) {
+                Box(
+                    Modifier.width(inactiveW).height(44.dp)
+                        .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp))
+                        .background(colors.surfaceContainerHighest),
+                )
+            }
+        }
+        val iconCovered = shown > 0.86f
+        Box(Modifier.fillMaxWidth().padding(end = 14.dp), contentAlignment = Alignment.CenterEnd) {
+            Sym(symbol, if (iconCovered) colors.onPrimary else colors.onSurfaceVariant, 20.dp, filled = true)
+        }
     }
 }
 
@@ -268,12 +302,12 @@ internal fun BookListItem(
 @Composable
 internal fun BookGroup(title: String? = null, rows: List<@Composable (Shape) -> Unit>) {
     if (rows.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (title != null) Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 16.dp, bottom = 8.dp))
         rows.forEachIndexed { index, row ->
-            val top = if (index == 0) 20.dp else 4.dp
-            val bottom = if (index == rows.lastIndex) 20.dp else 4.dp
+            val top = if (index == 0) 24.dp else 4.dp
+            val bottom = if (index == rows.lastIndex) 24.dp else 4.dp
             row(RoundedCornerShape(top, top, bottom, bottom))
         }
     }
@@ -290,7 +324,19 @@ internal fun BookSwitchItem(
     symbol: String? = null,
     enabled: Boolean = true,
 ) = BookListItem(title, summary, symbol, shape, enabled, onClick = { onChange(!checked) }) {
-    Switch(checked = checked, onCheckedChange = if (enabled) onChange else null, enabled = enabled)
+    val colors = MaterialTheme.colorScheme
+    Switch(
+        checked = checked,
+        onCheckedChange = if (enabled) onChange else null,
+        enabled = enabled,
+        thumbContent = {
+            Sym(
+                if (checked) "check" else "close",
+                if (checked) colors.primary else colors.surfaceContainerHighest,
+                14.dp,
+            )
+        },
+    )
 }
 
 /** A small label over the wallpaper (desktop icons, widget captions). */
@@ -298,14 +344,16 @@ internal fun BookSwitchItem(
 internal fun WallpaperText(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge.copy(
+        style = MaterialTheme.typography.labelMedium.copy(
             color = Color.White,
-            shadow = androidx.compose.ui.graphics.Shadow(Color(0xA0000000), androidx.compose.ui.geometry.Offset(0f, 1f), 6f),
+            lineHeight = 14.sp,
+            shadow = androidx.compose.ui.graphics.Shadow(Color(0xB0000000), androidx.compose.ui.geometry.Offset(0f, 1f), 6f),
         ),
         maxLines = 2,
+        softWrap = true,
         overflow = TextOverflow.Ellipsis,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        modifier = modifier.width(96.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp),
     )
 }
 

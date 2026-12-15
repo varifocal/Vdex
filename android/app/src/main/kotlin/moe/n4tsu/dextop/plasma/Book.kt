@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class, androidx.compose.ui.text.ExperimentalTextApi::class)
 
 package moe.n4tsu.dextop.plasma
 
@@ -46,7 +46,7 @@ internal class BookShell(
     displayWidth: Int,
     displayHeight: Int,
     densityDpi: Int,
-    host: PlasmaShell.Host,
+    host: DesktopShell.Host,
     fullscreenAppDisplays: Boolean = false,
     passiveShellFocus: Boolean = false,
     maxRateAppDisplays: Boolean = false,
@@ -71,6 +71,55 @@ internal object BookTheme {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         } else if (dark) darkColorScheme() else lightColorScheme()
+
+    /** Google Sans Flex variable typography across all Vdex Plasma Compose surfaces. */
+    fun flexFamily(wght: Int = 500, wdth: Float = 100f, rond: Float = 45f, grad: Float = 0f, opsz: Float = 16f): androidx.compose.ui.text.font.FontFamily =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            androidx.compose.ui.text.font.FontFamily(
+                androidx.compose.ui.text.font.Font(
+                    resId = moe.n4tsu.dextop.R.font.google_sans_flex,
+                    variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
+                        androidx.compose.ui.text.font.FontVariation.weight(wght.coerceIn(1, 1000)),
+                        androidx.compose.ui.text.font.FontVariation.Setting("wdth", wdth.coerceIn(25f, 151f)),
+                        androidx.compose.ui.text.font.FontVariation.Setting("ROND", rond.coerceIn(0f, 100f)),
+                        androidx.compose.ui.text.font.FontVariation.Setting("GRAD", grad.coerceIn(0f, 100f)),
+                        androidx.compose.ui.text.font.FontVariation.Setting("opsz", opsz.coerceIn(6f, 144f)),
+                    ),
+                )
+            )
+        } else {
+            androidx.compose.ui.text.font.FontFamily(
+                androidx.compose.ui.text.font.Font(resId = moe.n4tsu.dextop.R.font.google_sans_flex)
+            )
+        }
+
+    private val cachedTypography by lazy {
+        val base = androidx.compose.material3.Typography()
+        val display = flexFamily(wght = 740, wdth = 106f, rond = 75f, opsz = 36f)
+        val headline = flexFamily(wght = 680, wdth = 104f, rond = 65f, opsz = 26f)
+        val title = flexFamily(wght = 620, wdth = 102f, rond = 55f, opsz = 18f)
+        val body = flexFamily(wght = 440, wdth = 100f, rond = 25f, opsz = 14f)
+        val label = flexFamily(wght = 600, wdth = 104f, rond = 60f, opsz = 13f)
+        base.copy(
+            displayLarge = base.displayLarge.copy(fontFamily = display),
+            displayMedium = base.displayMedium.copy(fontFamily = display),
+            displaySmall = base.displaySmall.copy(fontFamily = display),
+            headlineLarge = base.headlineLarge.copy(fontFamily = headline),
+            headlineMedium = base.headlineMedium.copy(fontFamily = headline),
+            headlineSmall = base.headlineSmall.copy(fontFamily = headline),
+            titleLarge = base.titleLarge.copy(fontFamily = title),
+            titleMedium = base.titleMedium.copy(fontFamily = title),
+            titleSmall = base.titleSmall.copy(fontFamily = title),
+            bodyLarge = base.bodyLarge.copy(fontFamily = body),
+            bodyMedium = base.bodyMedium.copy(fontFamily = body),
+            bodySmall = base.bodySmall.copy(fontFamily = body),
+            labelLarge = base.labelLarge.copy(fontFamily = label),
+            labelMedium = base.labelMedium.copy(fontFamily = label),
+            labelSmall = base.labelSmall.copy(fontFamily = label),
+        )
+    }
+
+    fun typography(): androidx.compose.material3.Typography = cachedTypography
 
     /** The same scheme in the roles the compositor's own views (windows, menus, applets) draw with. */
     fun palette(context: Context, settings: PlasmaSettings): PlasmaPalette {
@@ -104,7 +153,7 @@ internal object BookTheme {
 
     /** Deep navy with a prism of light sweeping across, after the Pixel laptop wallpaper. */
     fun wallpaper(width: Int, height: Int, dark: Boolean): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
         val canvas = Canvas(bitmap)
         val w = width.toFloat()
         val h = height.toFloat()

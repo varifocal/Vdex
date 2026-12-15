@@ -5,7 +5,11 @@ import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
 
-internal enum class TileZone { NONE, MAXIMIZE, LEFT, RIGHT, TOP, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
+internal enum class TileZone {
+    NONE, MAXIMIZE, LEFT, RIGHT, TOP, BOTTOM,
+    TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT,
+    LEFT_TWO_THIRDS, RIGHT_ONE_THIRD, LEFT_ONE_THIRD, RIGHT_TWO_THIRDS, CENTER_LARGE,
+}
 
 /** Shell-side state of one platform freeform window. */
 internal class ManagedWindow(var task: TaskSnapshot) {

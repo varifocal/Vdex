@@ -10,16 +10,45 @@ import android.text.format.DateFormat
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
@@ -28,8 +57,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -42,14 +73,25 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,14 +100,16 @@ import androidx.compose.ui.unit.dp
 import java.util.Calendar
 import java.util.Date
 
-/** A floating panel's surface: Material 3 container, extra-large corners and elevation. */
+/** A floating panel's surface: Material 3 container, extra-large corners, shadow, and hairline border. */
 @Composable
 internal fun BookPanelSurface(width: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Surface(
         modifier.width(width).blockPointer(),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 2.dp,
+        tonalElevation = 4.dp,
+        shadowElevation = 18.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
     ) { content() }
 }
 
@@ -207,15 +251,24 @@ internal class BookPanels(private val context: Context, private val host: BookHo
 
     // region quick settings
     private var page by mutableStateOf("main")
+    private var qsPageIndex by mutableIntStateOf(0)
     private var network by mutableStateOf<PlasmaSystemControls.NetworkStatus?>(null)
     private var power by mutableStateOf<PlasmaSystemControls.PowerStatus?>(null)
     private var ssid by mutableStateOf<String?>(null)
     private var dnd by mutableStateOf(false)
     private var nightLight by mutableStateOf(false)
+    private var autoRotate by mutableStateOf(false)
+    private var torchOn by mutableStateOf(false)
     private var volume by mutableStateOf(.5f)
     private var micBlocked by mutableStateOf(false)
     private var cameraBlocked by mutableStateOf(false)
-    private var powerMenu by mutableStateOf(false)
+    private var locationOn by mutableStateOf(false)
+    private var oemTiles by mutableStateOf<List<PlasmaSystemControls.OemQsTile>>(emptyList())
+    private var dismissedNotifKeys by mutableStateOf(setOf<String>())
+    private var selectedEditTileId by mutableStateOf<String?>(null)
+    private var qsTiles by mutableStateOf(BookStore.qsTiles(context))
+    private var editUndoStack by mutableStateOf<List<List<QsTileSpec>>>(emptyList())
+    private var bluetoothDevices by mutableStateOf<List<PlasmaSystemControls.BluetoothDeviceInfo>>(emptyList())
     private var streams by mutableStateOf<List<PlasmaSystemControls.StreamVolume>>(emptyList())
     private var output by mutableStateOf<String?>(null)
     private val wifi = WifiState(host)
@@ -223,7 +276,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     /** Reads the switches' state; the panel shows the last known one meanwhile. */
     fun loadQuickSettings(startPage: String = "main") {
         page = startPage
-        powerMenu = false
+        dismissedNotifKeys = emptySet()
+        if (startPage == "main") {
+            selectedEditTileId = null
+            qsTiles = BookStore.qsTiles(context)
+        }
         volume = host.controls.streamVolume(AudioManager.STREAM_MUSIC).level
         host.background {
             val n = runCatching { host.controls.networkStatus() }.getOrNull()
@@ -231,8 +288,22 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             val name = if (n?.transport == PlasmaSystemControls.Transport.WIFI) runCatching { host.controls.wifiConnection()?.ssid }.getOrNull() else null
             val d = runCatching { host.controls.doNotDisturb() }.getOrDefault(false)
             val night = runCatching { host.controls.nightLight() }.getOrDefault(false)
+            val rotate = runCatching { host.controls.autoRotate() }.getOrDefault(false)
+            val torch = runCatching { host.controls.torchEnabled() }.getOrDefault(false)
+            val micOff = runCatching { host.controls.isSensorBlocked("microphone") }.getOrDefault(false)
+            val camOff = runCatching { host.controls.isSensorBlocked("camera") }.getOrDefault(false)
+            val locOn = runCatching { host.controls.locationEnabled() }.getOrDefault(false)
+            val btDevs = runCatching { host.controls.bluetoothDevices() }.getOrDefault(emptyList())
+            val outName = runCatching { host.controls.mediaOutput()?.productName?.toString() }.getOrNull()
+            val discoveredOem = if (oemTiles.isEmpty()) runCatching { host.controls.discoverOemQsTiles() }.getOrDefault(emptyList()) else oemTiles
+            val dynamicStock = if (!BookStore.hasCustomQsTiles(context)) {
+                runCatching { host.controls.discoverStockQsTileSpecs() }.getOrNull()
+            } else null
             main.post {
                 network = n; power = p; ssid = name?.trim('"'); dnd = d; nightLight = night
+                autoRotate = rotate; torchOn = torch; micBlocked = micOff; cameraBlocked = camOff
+                locationOn = locOn; bluetoothDevices = btDevs; output = outName; oemTiles = discoveredOem
+                if (!dynamicStock.isNullOrEmpty()) qsTiles = dynamicStock
             }
         }
         if (startPage == "internet") { wifi.networks = null; wifi.scan() }
@@ -243,139 +314,1163 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         main.post { host.refreshTray(); loadQuickSettings(page) }
     }
 
+    private fun updateQsTiles(next: List<QsTileSpec>) {
+        editUndoStack = (editUndoStack + listOf(qsTiles)).takeLast(12)
+        qsTiles = next
+        BookStore.setQsTiles(context, next)
+    }
+
     @Composable
-    fun QuickSettings() {
-        BookPanelSurface(420.dp) {
-            AnimatedContent(page, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "qs") { current ->
+    private fun buildTileCatalog(dark: Boolean, settings: PlasmaSettings): Map<String, QsTileData> {
+        val n = network
+        val wifiOn = n?.wifiEnabled ?: true
+        val btOn = n?.bluetoothEnabled ?: false
+        val btConnected = bluetoothDevices.firstOrNull { it.connected }
+        return buildMap {
+            put("wifi", QsTileData(
+                symbol = if (wifiOn) "wifi" else "wifi_off",
+                title = "Wi-Fi",
+                subtitle = when {
+                    !wifiOn -> tr("uiOffb5dc78ef")
+                    ssid != null -> ssid!!
+                    n?.transport == PlasmaSystemControls.Transport.CELLULAR -> n.carrierName ?: tr("uiMobileData")
+                    else -> tr("uiNotConnected")
+                },
+                on = wifiOn,
+                dualTarget = true,
+                onIcon = { toggle { host.controls.setWifiEnabled(!wifiOn) } },
+                onClick = { page = "internet"; wifi.networks = null; wifi.scan() },
+            ))
+            if (host.controls.hasTelephony()) {
+                put("mobile_data", QsTileData(
+                    symbol = "signal_cellular_alt",
+                    title = tr("uiMobileData"),
+                    subtitle = if (n?.mobileDataEnabled == true) (n.carrierName ?: tr("uiOn")) else tr("uiOffb5dc78ef"),
+                    on = n?.mobileDataEnabled == true,
+                    onClick = {
+                        val next = n?.mobileDataEnabled != true
+                        toggle { host.controls.setMobileData(next) }
+                    },
+                ))
+            }
+            if (host.controls.hasBluetooth()) {
+                put("bluetooth", QsTileData(
+                    symbol = if (btOn) (if (btConnected != null) "bluetooth_connected" else "bluetooth") else "bluetooth_disabled",
+                    title = "Bluetooth",
+                    subtitle = when {
+                        !btOn -> tr("uiOffb5dc78ef")
+                        btConnected != null -> btConnected.name
+                        else -> tr("uiOn")
+                    },
+                    on = btOn,
+                    dualTarget = true,
+                    onIcon = { toggle { host.controls.setBluetooth(!btOn) } },
+                    onClick = { page = "bluetooth" },
+                ))
+            }
+            if (host.controls.hasTorch()) {
+                put("torch", QsTileData(
+                    symbol = "bolt",
+                    title = "Torch",
+                    subtitle = if (torchOn) tr("uiOn") else tr("uiOffb5dc78ef"),
+                    on = torchOn,
+                    dualTarget = true,
+                    onClick = {
+                        val next = !torchOn
+                        torchOn = next
+                        toggle { host.controls.setTorch(next) }
+                    },
+                ))
+            }
+            put("cast", QsTileData(
+                symbol = "devices",
+                title = "Cast",
+                subtitle = "Wireless display",
+                on = false,
+                onClick = {
+                    host.closePanel()
+                    host.openSystemSettings(Intent(Settings.ACTION_CAST_SETTINGS))
+                },
+            ))
+            put("dnd", QsTileData("do_not_disturb_on", tr("uiDoNotDisturb"), if (dnd) tr("uiOn") else tr("uiOffb5dc78ef"), dnd) {
+                dnd = !dnd; toggle { host.controls.setDoNotDisturb(!host.controls.doNotDisturb()) }
+            })
+            put("battery_saver", QsTileData("battery_saver", tr("uiBatterySaver"), if (power?.batterySaver == true) tr("uiOn") else tr("uiOffb5dc78ef"), power?.batterySaver == true) {
+                val next = power?.batterySaver != true
+                power = power?.copy(batterySaver = next)
+                toggle { host.controls.setBatterySaver(next) }
+            })
+            put("airplane", QsTileData("airplanemode_active", tr("uiAirplaneMode"), if (n?.airplaneMode == true) tr("uiOn") else tr("uiOffb5dc78ef"), n?.airplaneMode == true) {
+                val next = n?.airplaneMode != true
+                toggle { host.controls.setAirplaneMode(next) }
+            })
+            put("night_light", QsTileData("nightlight", tr("uiNightLight"), if (nightLight) tr("uiOn") else tr("uiOffb5dc78ef"), nightLight) {
+                val next = !nightLight
+                nightLight = next
+                toggle { host.controls.setNightLight(next) }
+            })
+            put("dark_mode", QsTileData("dark_mode", "Dark theme", if (dark) tr("uiOn") else tr("uiOffb5dc78ef"), dark) {
+                val nextDark = !dark
+                host.applySettings(settings.copy(colorScheme = if (nextDark) "dark" else "light"))
+                host.background { host.controls.setSystemDarkMode(nextDark) }
+            })
+            put("auto_rotate", QsTileData("screen_rotation", "Auto-rotate", if (autoRotate) tr("uiOn") else tr("uiOffb5dc78ef"), autoRotate) {
+                val next = !autoRotate
+                autoRotate = next
+                toggle { host.controls.setAutoRotate(next) }
+            })
+            put("mic", QsTileData(if (micBlocked) "mic_off" else "mic", tr("uiMicrophoneAccess"), if (micBlocked) "Blocked" else "Allowed", !micBlocked) {
+                val blocked = !micBlocked
+                micBlocked = blocked
+                toggle { host.controls.setSensorBlocked("microphone", blocked) }
+            })
+            put("camera", QsTileData(if (cameraBlocked) "videocam_off" else "videocam", tr("uiCameraAccess"), if (cameraBlocked) "Blocked" else "Allowed", !cameraBlocked) {
+                val blocked = !cameraBlocked
+                cameraBlocked = blocked
+                toggle { host.controls.setSensorBlocked("camera", blocked) }
+            })
+            put("screenshot", QsTileData("crop_square", "Screenshot", "Capture", false) {
+                host.closePanel()
+                host.background {
+                    Thread.sleep(160)
+                    host.controls.takeScreenshot()
+                }
+            })
+            put("lock", QsTileData("lock", "Lock screen", "Sleep", false) {
+                host.closePanel()
+                host.background { host.controls.lockScreen() }
+            })
+            put("calculator", QsTileData("calculate", tr("uiCalculator"), "Open", false) { openCalculator() })
+            put("accessibility", QsTileData("accessibility_new", tr("uiAccessibility"), "Settings", false) {
+                host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            })
+            put("notifications", QsTileData("edit_notifications", tr("uiNotificationSettings"), "Settings", false) {
+                host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
+            })
+            put("location", QsTileData("location_on", "Location", if (locationOn) tr("uiOn") else tr("uiOffb5dc78ef"), locationOn) {
+                val next = !locationOn
+                locationOn = next
+                toggle { host.controls.setLocationEnabled(next) }
+            })
+            put("hotspot", QsTileData("wifi_tethering", "Hotspot", "Settings", false) {
+                host.closePanel()
+                host.openSystemSettings(Intent("android.settings.TETHER_SETTINGS"))
+            })
+            put("display", QsTileData("desktop_windows", tr("uiDisplaySettings"), "Settings", false) {
+                host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+            })
+            oemTiles.forEach { oem ->
+                put(oem.id, QsTileData(
+                    symbol = oem.symbol,
+                    title = oem.label,
+                    subtitle = if (oem.inActivePanel) "Phone tile" else "Available",
+                    on = false,
+                    onClick = {
+                        host.background { host.controls.clickOemTile(oem.component) }
+                    },
+                ))
+            }
+        }
+    }
+
+    @Composable
+    fun QuickSettings(notifications: List<DextopNotification> = emptyList()) {
+        val panelWidth by animateDpAsState(
+            if (page == "main") 764.dp else 432.dp,
+            spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS),
+            label = "qs-panel-width",
+        )
+        BookPanelSurface(panelWidth.coerceAtLeast(380.dp)) {
+            AnimatedContent(
+                page,
+                transitionSpec = {
+                    val toMain = targetState == "main"
+                    val spatial = spring<androidx.compose.ui.unit.IntOffset>(
+                        dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
+                        stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
+                    )
+                    val enter = fadeIn(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_EFFECTS_STIFFNESS)) +
+                        slideInHorizontally(spatial) { if (toMain) -it / 14 else it / 14 } +
+                        scaleIn(spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS), initialScale = 0.97f)
+                    val exit = fadeOut(spring(dampingRatio = M3ExpressiveMotion.FAST_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.FAST_EFFECTS_STIFFNESS)) +
+                        slideOutHorizontally(spatial) { if (toMain) it / 18 else -it / 18 }
+                    (enter togetherWith exit).using(SizeTransform(clip = false))
+                },
+                label = "qs",
+            ) { current ->
                 when (current) {
                     "internet" -> InternetPage()
                     "bluetooth" -> BluetoothPage()
                     "sound" -> SoundPage()
-                    else -> MainPage()
+                    "edit" -> EditTilesPage()
+                    "power" -> PowerMenuPage()
+                    else -> MainPage(notifications)
                 }
             }
         }
     }
 
     @Composable
-    private fun MainPage() {
+    private fun PowerMenuPage() {
+        val colors = MaterialTheme.colorScheme
+        Column(
+            Modifier.heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BookIconButton("arrow_back", { page = "main" }, tint = colors.onSurface)
+                Text("Power & session", style = MaterialTheme.typography.titleLarge, color = colors.onSurface, modifier = Modifier.weight(1f))
+                BookIconButton("close", { host.closePanel() }, tint = colors.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(4.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PowerActionCard("bedtime", tr("uiSleep"), "Turn off the display and lock device", colors.surfaceContainerHigh, colors.onSurface) {
+                    host.leave(LeaveAction.SLEEP)
+                }
+                PowerActionCard("restart_alt", "Restart Vdex Book", "Reload the Vdex Book desktop shell", colors.surfaceContainerHigh, colors.onSurface) {
+                    host.leave(LeaveAction.RESTART)
+                }
+                PowerActionCard("desktop_windows", "Switch to Samsung DeX", "Hand off display to system desktop mode", colors.secondaryContainer, colors.onSecondaryContainer) {
+                    host.leave(LeaveAction.LOGOUT)
+                }
+                PowerActionCard("logout", tr("uiEndSession"), "Stop Vdex desktop and return to Android", colors.errorContainer, colors.onErrorContainer) {
+                    host.leave(LeaveAction.SHUTDOWN)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PowerActionCard(symbol: String, title: String, subtitle: String, bg: Color, fg: Color, onClick: () -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(bg)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(fg.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Sym(symbol, fg, 22.dp, filled = true)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = fg)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = fg.copy(alpha = 0.78f))
+            }
+            Sym("chevron_right", fg.copy(alpha = 0.7f), 20.dp)
+        }
+    }
+
+    @Composable
+    private fun MainPage(notifications: List<DextopNotification>) {
         val colors = MaterialTheme.colorScheme
         val settings = host.settings()
         val dark = BookTheme.dark(context, settings)
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BookIconButton("widgets", { host.closePanel(); host.openWidgetGallery() }, tint = colors.onSurface)
-                BookIconButton("settings", { host.closePanel(); host.openBookSettings() }, tint = colors.onSurface)
-                Spacer(Modifier.weight(1f))
-                Row(Modifier.clip(CircleShape).clickable { powerMenu = !powerMenu }.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Sym("power_settings_new", colors.onSurface, 22.dp)
-                    Sym(if (powerMenu) "expand_less" else "expand_more", colors.onSurface, 20.dp)
+        val tileCatalog = buildTileCatalog(dark, settings)
+        val now = rememberNow()
+        val timeFmt = remember(context) { DateFormat.getTimeFormat(context) }
+        val dateFmt = remember { java.text.SimpleDateFormat("EEE, d MMM", java.util.Locale.getDefault()) }
+        val availableTiles = remember(qsTiles, tileCatalog) { qsTiles.filter { it.id in tileCatalog } }
+        val packedRows = remember(availableTiles) { QuickSettingsLayout.packRows(availableTiles) }
+        val tilePages = remember(packedRows) {
+            packedRows.chunked(QuickSettingsLayout.ROWS_PER_PAGE).ifEmpty { listOf(emptyList()) }
+        }
+        val safePage = qsPageIndex.coerceIn(0, tilePages.lastIndex)
+        if (safePage != qsPageIndex) qsPageIndex = safePage
+        val visibleNotifs = remember(notifications, dismissedNotifKeys) {
+            notifications.filter { it.key !in dismissedNotifKeys }
+        }
+        var pressedCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min).heightIn(max = 700.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            // Left Pane: Notifications inside the same unified panel
+            Column(
+                Modifier.width(336.dp).heightIn(max = 700.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                EmbeddedNotificationsSection(visibleNotifs)
+            }
+
+            // Subtle vertical divider between Notifications (left) and Quick Settings (right)
+            Box(
+                Modifier.fillMaxHeight().padding(vertical = 18.dp).width(1.dp)
+                    .background(colors.outlineVariant.copy(alpha = 0.28f)),
+            )
+
+            // Right Pane: Quick Settings (scrollable body + pinned controls/power footer)
+            Column(
+                Modifier.weight(1f).heightIn(max = 700.dp)
+                    .padding(start = 16.dp, end = 18.dp, top = 16.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+            // Live Media Player Card ABOVE Date/Time header; clicking opens the playing app
+            BookLive.media?.let { media ->
+                QsLiveMediaCard(media)
+            }
+
+            // AOSP M3E Header: time + date on left, carrier + live status + battery pill on right
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(timeFmt.format(now), style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
+                    Text(dateFmt.format(now), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    network?.carrierName?.takeIf { it.isNotBlank() }?.let { carrier ->
+                        Text(carrier, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (network?.simPresent == true) {
+                            Sym(if (network?.mobileDataEnabled == true) "signal_cellular_alt" else "signal_cellular_off", colors.onSurfaceVariant, 16.dp)
+                        }
+                        Sym(if (network?.wifiEnabled == true) "wifi" else "wifi_off", colors.onSurfaceVariant, 16.dp)
+                        power?.let { p ->
+                            Row(
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .background(if (p.charging) colors.primaryContainer else colors.surfaceContainerHighest)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    "${(p.level * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (p.charging) colors.onPrimaryContainer else colors.onSurface,
+                                )
+                                if (p.charging) Sym("bolt", colors.onPrimaryContainer, 12.dp, filled = true)
+                            }
+                        }
+                    }
                 }
             }
-            AnimatedVisibility(powerMenu) {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh)) {
-                    PowerRow("bedtime", tr("uiSleep")) { host.leave(LeaveAction.SLEEP) }
-                    PowerRow("restart_alt", tr("uiRestartDextopBook")) { host.leave(LeaveAction.RESTART) }
-                    PowerRow("desktop_windows", tr("uiSwitchToTheAndroidDesktop")) { host.leave(LeaveAction.LOGOUT) }
-                    PowerRow("logout", tr("uiEndSession")) { host.leave(LeaveAction.SHUTDOWN) }
-                }
-            }
+
+            // Expressive Brightness & Volume sliders
             val brightness = power?.brightness ?: .5f
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BookSlider(brightness, "brightness_high", onChange = { level ->
-                    power = power?.copy(brightness = level)
-                }, onCommit = { level -> host.background { host.controls.setBrightness(level) } }, modifier = Modifier.weight(1f))
-                BookIconButton("dark_mode", {
-                    host.applySettings(settings.copy(colorScheme = if (dark) "light" else "dark"))
-                }, size = 48.dp, selected = dark, container = if (dark) colors.primary else colors.surfaceContainerHighest)
+                BookSlider(
+                    value = brightness,
+                    symbol = if (power?.autoBrightness == true) "brightness_auto" else "brightness_high",
+                    onChange = { level -> power = power?.copy(brightness = level) },
+                    onCommit = { level -> host.background { host.controls.setBrightness(level) } },
+                    modifier = Modifier.weight(1f),
+                )
+                BookIconButton(
+                    "dark_mode",
+                    onClick = {
+                        val nextDark = !dark
+                        host.applySettings(settings.copy(colorScheme = if (nextDark) "dark" else "light"))
+                        host.background { host.controls.setSystemDarkMode(nextDark) }
+                    },
+                    size = 44.dp,
+                    selected = dark,
+                    container = if (dark) colors.primary else colors.surfaceContainerHighest,
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BookSlider(volume, if (volume <= 0f) "volume_off" else "volume_up", onChange = { level ->
-                    volume = level
-                    host.controls.setStreamVolume(AudioManager.STREAM_MUSIC, level)
-                }, onCommit = { host.refreshTray() }, modifier = Modifier.weight(1f))
-                BookIconButton("tune", { openSound() }, size = 48.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
+                BookSlider(
+                    value = volume,
+                    symbol = if (volume <= 0f) "volume_off" else "volume_up",
+                    onChange = { level -> volume = level },
+                    onCommit = { level ->
+                        host.background {
+                            host.controls.setStreamVolume(AudioManager.STREAM_MUSIC, level)
+                            host.refreshTray()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                BookIconButton("tune", { openSound() }, size = 44.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
             }
-            val n = network
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val wifiOn = n?.wifiEnabled ?: true
-                BigTile(Modifier.weight(1f), if (wifiOn) "wifi" else "wifi_off", "Wi-Fi",
-                    when {
-                        !wifiOn -> tr("uiOffb5dc78ef")
-                        ssid != null -> ssid!!
-                        n?.transport == PlasmaSystemControls.Transport.CELLULAR -> n.carrierName ?: tr("uiMobileData")
-                        else -> tr("uiNotConnected")
-                    }, wifiOn,
-                    onIcon = { toggle { host.controls.setWifiEnabled(!wifiOn) } },
-                    onClick = { page = "internet"; wifi.networks = null; wifi.scan() })
-                val btOn = n?.bluetoothEnabled ?: false
-                BigTile(Modifier.weight(1f), if (btOn) "bluetooth" else "bluetooth_disabled", "Bluetooth",
-                    if (btOn) tr("uiOn") else tr("uiOffb5dc78ef"), btOn,
-                    onIcon = { toggle { host.controls.setBluetooth(!btOn) } },
-                    onClick = { page = "bluetooth" })
-            }
-            val tiles = buildList {
-                add(Tile("do_not_disturb_on", tr("uiDoNotDisturb"), dnd) { dnd = !dnd; toggle { host.controls.setDoNotDisturb(!host.controls.doNotDisturb()) } })
-                add(Tile("battery_saver", tr("uiBatterySaver"), power?.batterySaver == true) {
-                    val next = power?.batterySaver != true
-                    power = power?.copy(batterySaver = next)
-                    toggle { host.controls.setBatterySaver(next) }
-                })
-                add(Tile("airplanemode_active", tr("uiAirplaneMode"), n?.airplaneMode == true) {
-                    val next = n?.airplaneMode != true
-                    toggle { host.controls.setAirplaneMode(next) }
-                })
-                if (n?.simPresent == true) add(Tile("signal_cellular_alt", tr("uiMobileData"), n.mobileDataEnabled) {
-                    val next = !n.mobileDataEnabled
-                    toggle { host.controls.setMobileData(next) }
-                })
-                add(Tile("nightlight", tr("uiNightLight"), nightLight) {
-                    val next = !nightLight
-                    nightLight = next
-                    toggle { host.controls.setNightLight(next) }
-                })
-                add(Tile(if (micBlocked) "mic_off" else "mic", tr("uiMicrophoneAccess"), !micBlocked) {
-                    micBlocked = !micBlocked
-                    val blocked = micBlocked
-                    host.background { host.controls.setSensorBlocked("microphone", blocked) }
-                })
-                add(Tile(if (cameraBlocked) "videocam_off" else "videocam", tr("uiCameraAccess"), !cameraBlocked) {
-                    cameraBlocked = !cameraBlocked
-                    val blocked = cameraBlocked
-                    host.background { host.controls.setSensorBlocked("camera", blocked) }
-                })
-                add(Tile("calculate", tr("uiCalculator"), false) { openCalculator() })
-                add(Tile("accessibility_new", tr("uiAccessibility"), false) {
-                    host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                })
-                add(Tile("edit_notifications", tr("uiNotificationSettings"), false) {
-                    host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
-                })
-                add(Tile("screen_rotation", tr("uiDisplaySettings"), false) {
-                    host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_DISPLAY_SETTINGS))
-                })
-            }
-            tiles.chunked(4).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { tile -> SmallTile(tile, Modifier.weight(1f)) }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+
+            // Paged QS Tile Grid (4 rows per page)
+            val tileSpring = spring<androidx.compose.ui.unit.IntSize>(
+                dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
+                stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
+            )
+            AnimatedContent(
+                targetState = safePage,
+                transitionSpec = {
+                    fadeIn(spring(dampingRatio = 1.0f, stiffness = 1600f)) togetherWith
+                        fadeOut(spring(dampingRatio = 1.0f, stiffness = 3200f))
+                },
+                label = "qs-tile-page",
+            ) { pIdx ->
+                val pageRows = tilePages.getOrElse(pIdx) { emptyList() }
+                Column(
+                    Modifier.fillMaxWidth().animateContentSize(tileSpring),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pageRows.forEachIndexed { rowIdx, row ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            var used = 0
+                            row.forEach { spec ->
+                                val data = tileCatalog[spec.id] ?: return@forEach
+                                val colIdx = used
+                                used += spec.clampedSpan
+                                val p = pressedCell
+                                val isNeighbor = p != null && (p.first != rowIdx || p.second != colIdx) &&
+                                    kotlin.math.abs(rowIdx - p.first) <= 1 && kotlin.math.abs(colIdx - p.second) <= 2
+                                val nudgeX = if (isNeighbor && p != null) {
+                                    when {
+                                        colIdx < p.second -> -4.dp
+                                        colIdx > p.second -> 4.dp
+                                        else -> 0.dp
+                                    }
+                                } else 0.dp
+                                val nudgeY = if (isNeighbor && p != null) {
+                                    when {
+                                        rowIdx < p.first -> -3.dp
+                                        rowIdx > p.first -> 3.dp
+                                        else -> 0.dp
+                                    }
+                                } else 0.dp
+                                if (spec.clampedSpan >= 2) {
+                                    BigTile(
+                                        Modifier.weight(2f),
+                                        data.symbol,
+                                        data.title,
+                                        data.subtitle,
+                                        data.on,
+                                        dualTarget = data.dualTarget,
+                                        nudgeX = nudgeX,
+                                        nudgeY = nudgeY,
+                                        onPressChange = { down ->
+                                            pressedCell = if (down) rowIdx to colIdx else if (pressedCell == rowIdx to colIdx) null else pressedCell
+                                        },
+                                        onIcon = data.onIcon ?: data.onClick,
+                                        onClick = data.onClick,
+                                    )
+                                } else {
+                                    SmallTile(
+                                        Tile(data.symbol, data.title, data.on, data.onIcon ?: data.onClick),
+                                        Modifier.weight(1f),
+                                        nudgeX = nudgeX,
+                                        nudgeY = nudgeY,
+                                        onPressChange = { down ->
+                                            pressedCell = if (down) rowIdx to colIdx else if (pressedCell == rowIdx to colIdx) null else pressedCell
+                                        },
+                                    )
+                                }
+                            }
+                            if (used < QuickSettingsLayout.COLUMNS) {
+                                Spacer(Modifier.weight((QuickSettingsLayout.COLUMNS - used).toFloat()))
+                            }
+                        }
+                    }
                 }
             }
-            power?.let { p ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Sym("smartphone", colors.onSurfaceVariant, 18.dp)
-                    Text(android.os.Build.MODEL, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
-                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Sym(if (p.charging) "battery_charging_full" else "battery_full", colors.onSurfaceVariant, 18.dp)
-                    Text(percentText(p.level), style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+            }
+
+            // Pinned Controls Row: Page Dots (left) + Widgets, Settings & Edit Buttons (right)
+            Row(
+                Modifier.fillMaxWidth().height(36.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (tilePages.size > 1) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        tilePages.indices.forEach { idx ->
+                            val active = idx == safePage
+                            val w by animateDpAsState(if (active) 18.dp else 6.dp, label = "qs-dot-w")
+                            Box(
+                                Modifier.width(w.coerceAtLeast(0.dp)).height(6.dp).clip(CircleShape)
+                                    .background(if (active) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.35f))
+                                    .clickable { qsPageIndex = idx },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                BookIconButton("widgets", { host.closePanel(); host.openWidgetGallery() }, size = 34.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
+                BookIconButton("settings", { host.closePanel(); host.openBookSettings() }, size = 34.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
+                BookIconButton(
+                    "edit",
+                    onClick = {
+                        editUndoStack = emptyList()
+                        selectedEditTileId = null
+                        qsTiles = BookStore.qsTiles(context)
+                        page = "edit"
+                    },
+                    size = 34.dp,
+                    container = colors.surfaceContainerHighest,
+                    tint = colors.onSurface,
+                )
+            }
+
+            // AOSP Footer Row: Device chip on left + Full-Panel Power Button on right
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    Modifier.weight(1f).clip(CircleShape).background(colors.surfaceContainerHigh)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Sym("smartphone", colors.onSurfaceVariant, 16.dp)
+                    Text(
+                        android.os.Build.MODEL,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BookIconButton(
+                    "power_settings_new",
+                    onClick = { page = "power" },
+                    size = 42.dp,
+                    selected = false,
+                    container = colors.primaryContainer,
+                    tint = colors.onPrimaryContainer,
+                )
+            }
+            }
+        }
+    }
+
+    @Composable
+    private fun EmbeddedNotificationsSection(items: List<DextopNotification>) {
+        val colors = MaterialTheme.colorScheme
+        val listenerConnected = DextopNotificationListener.isConnected()
+        val activeItems = remember(items) { items.filter { !it.isSilent } }
+        val silentItems = remember(items) { items.filter { it.isSilent } }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (dnd) tr("uiSilent") else tr("uiNotifications"),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (items.any { it.clearable }) {
+                    Text(
+                        tr("uiClearAll"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                        modifier = Modifier.clip(CircleShape)
+                            .clickable {
+                                val clearable = items.filter { it.clearable }
+                                dismissedNotifKeys = dismissedNotifKeys + clearable.map { it.key }
+                                clearable.forEach(host::dismissNotification)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            if (items.isEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Sym("notifications_off", colors.onSurfaceVariant, 20.dp)
+                    Text(tr("uiNoNotifications"), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    if (!listenerConnected) {
+                        Text(
+                            "Enable",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onPrimaryContainer,
+                            modifier = Modifier.clip(CircleShape).background(colors.primaryContainer)
+                                .clickable {
+                                    DextopNotificationListener.requestRebindIfNeeded(context)
+                                    host.closePanel()
+                                    host.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            } else {
+                activeItems.forEach { item ->
+                    androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                }
+                if (silentItems.isNotEmpty()) {
+                    Text(
+                        tr("uiSilent"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+                    )
+                    silentItems.forEach { item ->
+                        androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun QsLiveMediaCard(media: PlasmaSystemControls.MediaInfo) {
+        val colors = MaterialTheme.colorScheme
+        val art = BookLive.mediaArt
+        val appIcon = BookLive.mediaIcon
+        val outputLabel = media.outputName ?: output ?: "This device"
+        val progress = if (media.durationMs > 0L) (media.positionMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f) else 0.35f
+        val playCorner by animateDpAsState(if (media.playing) 16.dp else 26.dp, label = "media-play-corner")
+
+        Box(
+            Modifier.fillMaxWidth().height(128.dp).clip(RoundedCornerShape(22.dp))
+                .background(colors.surfaceContainerHigh)
+                .clickable(enabled = media.packageName.isNotEmpty()) {
+                    host.closePanel()
+                    host.launch(media.packageName)
+                },
+        ) {
+            if (art != null) {
+                Image(
+                    remember(art) { art.asImageBitmap() },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().height(128.dp),
+                )
+                Box(
+                    Modifier.fillMaxWidth().height(128.dp).background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0x99000000), Color(0xCC000000)),
+                        ),
+                    ),
+                )
+            }
+            val fg = if (art != null) Color.White else colors.onSurface
+            val fgSub = if (art != null) Color.White.copy(alpha = 0.78f) else colors.onSurfaceVariant
+
+            Column(
+                Modifier.fillMaxWidth().height(128.dp).padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // Top row: app icon + output switcher chip
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(26.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                        if (appIcon != null) DrawableIcon(appIcon, 18.dp) else Sym("music_note", fg, 16.dp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier.clip(CircleShape).background(colors.primaryContainer.copy(alpha = 0.92f))
+                            .clickable { openSound() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Sym("speaker", colors.onPrimaryContainer, 14.dp)
+                        Text(outputLabel, style = MaterialTheme.typography.labelSmall, color = colors.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                // Middle row: track title/artist + expressive play/pause pill
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(media.title, style = MaterialTheme.typography.titleMedium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        media.artist?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = fgSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Box(
+                        Modifier.size(width = 52.dp, height = 42.dp).clip(RoundedCornerShape(playCorner.coerceAtLeast(0.dp)))
+                            .background(colors.primaryContainer)
+                            .clickable { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Sym(if (media.playing) "pause" else "play_arrow", colors.onPrimaryContainer, 24.dp, filled = true)
+                    }
+                }
+
+                // Bottom row: prev + wavy seek bar + next + open app
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BookIconButton("skip_previous", { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, size = 32.dp, tint = fg)
+                    SquigglyProgressBar(
+                        progress = progress,
+                        playing = media.playing,
+                        activeColor = fg,
+                        inactiveColor = fg.copy(alpha = 0.28f),
+                        onSeek = { frac ->
+                            if (media.durationMs > 0L) {
+                                host.background { host.controls.seekMedia((media.durationMs * frac).toLong()) }
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(24.dp),
+                    )
+                    BookIconButton("skip_next", { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) }, size = 32.dp, tint = fg)
+                    if (media.packageName.isNotEmpty()) {
+                        BookIconButton("open_in_new", { host.closePanel(); host.launch(media.packageName) }, size = 30.dp, tint = fgSub)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SquigglyProgressBar(
+        progress: Float,
+        playing: Boolean,
+        activeColor: Color,
+        inactiveColor: Color,
+        onSeek: (Float) -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
+        val phase by if (playing) {
+            rememberInfiniteTransition(label = "wave").animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * kotlin.math.PI).toFloat(),
+                animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+                label = "wave-phase",
+            )
+        } else {
+            remember { mutableFloatStateOf(0f) }
+        }
+        var widthPx by remember { mutableFloatStateOf(1f) }
+        val latestSeek by androidx.compose.runtime.rememberUpdatedState(onSeek)
+        val path = remember { Path() }
+
+        Canvas(
+            modifier.onGloballyPositioned { widthPx = it.size.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        latestSeek((down.position.x / widthPx).coerceIn(0f, 1f))
+                    }
+                },
+        ) {
+            val midY = size.height / 2f
+            val thumbX = (size.width * progress.coerceIn(0f, 1f)).coerceIn(4f, size.width - 4f)
+            // Inactive straight track
+            drawLine(
+                color = inactiveColor,
+                start = Offset(thumbX + 6f, midY),
+                end = Offset(size.width, midY),
+                strokeWidth = 3.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            // Active wavy (when playing) or flat (when paused) track
+            val activeEnd = (thumbX - 6f).coerceAtLeast(0f)
+            if (activeEnd > 2f) {
+                if (playing) {
+                    path.reset()
+                    val amp = 2.6.dp.toPx()
+                    val waveLen = 16.dp.toPx()
+                    val step = 3f
+                    var x = 0f
+                    path.moveTo(0f, midY + amp * kotlin.math.sin(phase).toFloat())
+                    while (x <= activeEnd) {
+                        val y = midY + amp * kotlin.math.sin((x / waveLen) * 2.0 * kotlin.math.PI + phase).toFloat()
+                        path.lineTo(x, y)
+                        x += step
+                    }
+                    drawPath(path, color = activeColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+                } else {
+                    drawLine(
+                        color = activeColor,
+                        start = Offset(0f, midY),
+                        end = Offset(activeEnd, midY),
+                        strokeWidth = 3.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+            // Vertical pill thumb
+            drawLine(
+                color = activeColor,
+                start = Offset(thumbX, midY - 7.dp.toPx()),
+                end = Offset(thumbX, midY + 7.dp.toPx()),
+                strokeWidth = 3.5.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+
+    @Composable
+    private fun EditTilesPage() {
+        val colors = MaterialTheme.colorScheme
+        val settings = host.settings()
+        val dark = BookTheme.dark(context, settings)
+        val tileCatalog = buildTileCatalog(dark, settings)
+        val activeIds = remember(qsTiles) { qsTiles.map { it.id }.toSet() }
+        val activeSpec = qsTiles.firstOrNull { it.id == selectedEditTileId }
+        val activeData = activeSpec?.let { tileCatalog[it.id] }
+        val packedRows = remember(qsTiles) { QuickSettingsLayout.packRows(qsTiles) }
+        val categories = remember { QuickSettingsLayout.tilesByCategory() }
+
+        Column(
+            Modifier.heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // AOSP Edit Top Bar: Back arrow, Undo, Reset, filled Remove pill
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BookIconButton("arrow_back", {
+                    selectedEditTileId = null
+                    page = "main"
+                }, tint = colors.onSurface)
+                Spacer(Modifier.weight(1f))
+                if (editUndoStack.isNotEmpty()) {
+                    BookIconButton("restart_alt", {
+                        val prev = editUndoStack.last()
+                        editUndoStack = editUndoStack.dropLast(1)
+                        qsTiles = prev
+                        BookStore.setQsTiles(context, prev)
+                    }, size = 36.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
+                }
+                Text(
+                    "Sync stock",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.clip(CircleShape)
+                        .background(colors.surfaceContainerHighest)
+                        .clickable {
+                            BookStore.clearCustomQsTiles(context)
+                            selectedEditTileId = null
+                            host.background {
+                                val stock = runCatching { host.controls.discoverStockQsTileSpecs() }.getOrDefault(QuickSettingsLayout.defaultTiles)
+                                main.post { qsTiles = stock }
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+                val canRemove = activeSpec != null && qsTiles.size > 1
+                Text(
+                    "Remove",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (canRemove) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.clip(CircleShape)
+                        .background(if (canRemove) colors.primary else colors.surfaceContainerHighest)
+                        .clickable(enabled = canRemove) {
+                            activeSpec?.let {
+                                updateQsTiles(QuickSettingsLayout.removeTile(qsTiles, it.id))
+                                selectedEditTileId = null
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Edit tiles", style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
+                Text("Select tiles to rearrange and resize", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+
+            // AOSP Bordered Active-Tiles Container
+            val tileSpring = spring<androidx.compose.ui.unit.IntSize>(
+                dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
+                stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
+            )
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(28.dp))
+                    .border(BorderStroke(1.5.dp, colors.primary.copy(alpha = 0.65f)), RoundedCornerShape(28.dp))
+                    .background(colors.surfaceContainerLow)
+                    .padding(10.dp)
+                    .animateContentSize(tileSpring),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                packedRows.forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        var used = 0
+                        row.forEach { spec ->
+                            val data = tileCatalog[spec.id] ?: return@forEach
+                            used += spec.clampedSpan
+                            val selected = selectedEditTileId == spec.id
+                            EditableQsTile(
+                                spec = spec,
+                                data = data,
+                                selected = selected,
+                                modifier = Modifier.weight(spec.clampedSpan.toFloat()),
+                                onClick = { selectedEditTileId = if (selected) null else spec.id },
+                                onToggleSize = { updateQsTiles(QuickSettingsLayout.toggleSize(qsTiles, spec.id)) },
+                            )
+                        }
+                        if (used < QuickSettingsLayout.COLUMNS) {
+                            Spacer(Modifier.weight((QuickSettingsLayout.COLUMNS - used).toFloat()))
+                        }
+                    }
+                }
+            }
+
+            // Selected Tile Reorder & Resize Bar
+            AnimatedVisibility(
+                visible = activeSpec != null && activeData != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                if (activeSpec != null && activeData != null) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(colors.primaryContainer.copy(alpha = 0.78f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Sym(activeData.symbol, colors.onPrimaryContainer, 18.dp)
+                        Text(
+                            activeData.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            if (activeSpec.clampedSpan >= 2) "1×1" else "2×1",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onPrimary,
+                            modifier = Modifier.clip(CircleShape)
+                                .background(colors.primary)
+                                .clickable { updateQsTiles(QuickSettingsLayout.toggleSize(qsTiles, activeSpec.id)) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                        BookIconButton("chevron_left", {
+                            updateQsTiles(QuickSettingsLayout.moveTile(qsTiles, activeSpec.id, -1))
+                        }, size = 30.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
+                        BookIconButton("chevron_right", {
+                            updateQsTiles(QuickSettingsLayout.moveTile(qsTiles, activeSpec.id, 1))
+                        }, size = 30.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
+                    }
+                }
+            }
+
+            // AOSP Categorized Available Tiles Cards (Connectivity, Display, Privacy, Accessibility, Utilities)
+            categories.forEach { (category, ids) ->
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(colors.surfaceContainerHigh)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Sym(category.symbol, colors.onSurface, 18.dp)
+                        Text(category.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                    }
+                    ids.chunked(4).forEach { chunk ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            chunk.forEach { id ->
+                                val data = tileCatalog[id] ?: return@forEach
+                                val alreadyActive = id in activeIds
+                                Column(
+                                    Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = !alreadyActive) {
+                                            updateQsTiles(QuickSettingsLayout.addTile(qsTiles, id, span = 1))
+                                            selectedEditTileId = id
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                                        Box(
+                                            Modifier.size(54.dp).clip(CircleShape)
+                                                .background(
+                                                    if (alreadyActive) colors.surfaceContainer.copy(alpha = 0.6f)
+                                                    else colors.surfaceContainerHighest,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Sym(
+                                                data.symbol,
+                                                if (alreadyActive) colors.onSurfaceVariant.copy(alpha = 0.35f) else colors.onSurface,
+                                                22.dp,
+                                            )
+                                        }
+                                        if (!alreadyActive) {
+                                            Box(
+                                                Modifier.align(Alignment.TopEnd).size(20.dp)
+                                                    .clip(CircleShape).background(colors.primaryContainer),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Sym("add", colors.onPrimaryContainer, 14.dp)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        data.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (alreadyActive) colors.onSurfaceVariant.copy(alpha = 0.45f) else colors.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                            repeat(4 - chunk.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+            if (oemTiles.isNotEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(colors.surfaceContainerHigh)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Sym("smartphone", colors.onSurface, 18.dp)
+                        Text("Device & OEM tiles (${oemTiles.size})", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                    }
+                    oemTiles.chunked(4).forEach { chunk ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            chunk.forEach { oem ->
+                                val alreadyActive = oem.id in activeIds
+                                Column(
+                                    Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(enabled = !alreadyActive) {
+                                            updateQsTiles(QuickSettingsLayout.addTile(qsTiles, oem.id, span = 1))
+                                            selectedEditTileId = oem.id
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                                        Box(
+                                            Modifier.size(54.dp).clip(CircleShape)
+                                                .background(
+                                                    if (alreadyActive) colors.surfaceContainer.copy(alpha = 0.6f)
+                                                    else colors.surfaceContainerHighest,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Sym(
+                                                oem.symbol,
+                                                if (alreadyActive) colors.onSurfaceVariant.copy(alpha = 0.35f) else colors.onSurface,
+                                                22.dp,
+                                            )
+                                        }
+                                        if (!alreadyActive) {
+                                            Box(
+                                                Modifier.align(Alignment.TopEnd).size(20.dp)
+                                                    .clip(CircleShape).background(colors.primaryContainer),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Sym("add", colors.onPrimaryContainer, 14.dp)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        oem.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (alreadyActive) colors.onSurfaceVariant.copy(alpha = 0.45f) else colors.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                            repeat(4 - chunk.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
             }
         }
     }
 
     private class Tile(val symbol: String, val label: String, val on: Boolean, val action: () -> Unit)
+
+    private class QsTileData(
+        val symbol: String,
+        val title: String,
+        val subtitle: String,
+        val on: Boolean,
+        val dualTarget: Boolean = false,
+        val onIcon: (() -> Unit)? = null,
+        val onClick: () -> Unit,
+    )
+
+    @Composable
+    private fun EditableQsTile(
+        spec: QsTileSpec,
+        data: QsTileData,
+        selected: Boolean,
+        modifier: Modifier,
+        onClick: () -> Unit,
+        onToggleSize: () -> Unit,
+    ) {
+        val colors = MaterialTheme.colorScheme
+        val wide = spec.clampedSpan >= 2
+        val corner by animateDpAsState(
+            if (wide) 22.dp else 32.dp,
+            spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
+            label = "qs-edit-corner",
+        )
+        val bg by animateColorAsState(
+            if (selected) colors.surfaceContainerHighest else colors.surfaceContainerHigh,
+            label = "qs-edit-bg",
+        )
+        val borderCol by animateColorAsState(
+            if (selected) colors.primary else Color.Transparent,
+            label = "qs-edit-border",
+        )
+        Box(
+            modifier.height(64.dp)
+                .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
+                .background(bg)
+                .border(BorderStroke(if (selected) 2.dp else 0.dp, borderCol), RoundedCornerShape(corner.coerceAtLeast(0.dp)))
+                .clickable(onClick = onClick),
+        ) {
+            Row(
+                Modifier.align(if (wide) Alignment.CenterStart else Alignment.Center)
+                    .padding(horizontal = if (wide) 12.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape)
+                        .background(if (wide && data.dualTarget) colors.surfaceContainerHighest else Color.Transparent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Sym(data.symbol, colors.onSurface, 22.dp)
+                }
+                if (wide) {
+                    Column(Modifier.weight(1f, fill = false)) {
+                        Text(data.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(data.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            // Right-edge pill resize handle when selected (matches AOSP Android 16 Edit Tiles)
+            if (selected) {
+                Box(
+                    Modifier.align(Alignment.CenterEnd)
+                        .padding(end = 3.dp)
+                        .width(6.dp).height(22.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                        .clickable(onClick = onToggleSize),
+                )
+            }
+        }
+    }
 
     @Composable
     private fun PowerRow(symbol: String, label: String, action: () -> Unit) {
@@ -387,34 +1482,166 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
 
     @Composable
-    private fun BigTile(modifier: Modifier, symbol: String, title: String, subtitle: String, on: Boolean,
-                        onIcon: () -> Unit, onClick: () -> Unit) {
+    private fun BigTile(
+        modifier: Modifier,
+        symbol: String,
+        title: String,
+        subtitle: String,
+        on: Boolean,
+        dualTarget: Boolean = false,
+        nudgeX: Dp = 0.dp,
+        nudgeY: Dp = 0.dp,
+        onPressChange: (Boolean) -> Unit = {},
+        onIcon: () -> Unit,
+        onClick: () -> Unit,
+    ) {
         val colors = MaterialTheme.colorScheme
-        Row(modifier.height(72.dp).clip(RoundedCornerShape(24.dp)).background(colors.surfaceContainerHigh).clickable(onClick = onClick)
-            .padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(if (on) colors.primary else colors.surfaceContainerHighest)
-                .clickable(onClick = onIcon), contentAlignment = Alignment.Center) {
-                Sym(symbol, if (on) colors.onPrimary else colors.onSurfaceVariant, 24.dp, filled = on)
+        var hovered by remember { mutableStateOf(false) }
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        LaunchedEffect(pressed) { onPressChange(pressed) }
+        val tileScale by animateFloatAsState(
+            if (pressed) 0.94f else 1f,
+            spring(dampingRatio = 0.55f, stiffness = 750f),
+            label = "big-tile-scale",
+        )
+        val tileCorner by animateDpAsState(
+            if (pressed) 15.dp else 24.dp,
+            spring(dampingRatio = 0.55f, stiffness = 750f),
+            label = "big-tile-corner",
+        )
+        val tx by animateDpAsState(nudgeX, spring(dampingRatio = 0.52f, stiffness = 700f), label = "big-tile-nx")
+        val ty by animateDpAsState(nudgeY, spring(dampingRatio = 0.52f, stiffness = 700f), label = "big-tile-ny")
+        val iconBounce = remember { Animatable(1f) }
+        LaunchedEffect(on) {
+            iconBounce.snapTo(0.76f)
+            iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
+        }
+        val badgeCorner by animateDpAsState(
+            if (on) 14.dp else 24.dp,
+            spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
+            label = "big-tile-badge-corner",
+        )
+        val tileBg by animateColorAsState(
+            when {
+                !dualTarget && on -> colors.primary
+                hovered -> colors.surfaceContainerHighest
+                else -> colors.surfaceContainerHigh
+            },
+            spring(dampingRatio = 1.0f, stiffness = 1600f),
+            label = "big-tile-bg",
+        )
+        val badgeBg by animateColorAsState(
+            when {
+                !dualTarget -> Color.Transparent
+                on -> colors.primary
+                else -> colors.surfaceContainerHighest
+            },
+            spring(dampingRatio = 1.0f, stiffness = 1600f),
+            label = "big-tile-badge-bg",
+        )
+        val badgeFg by animateColorAsState(
+            if (on) colors.onPrimary else colors.onSurfaceVariant,
+            spring(dampingRatio = 1.0f, stiffness = 1600f),
+            label = "big-tile-badge-fg",
+        )
+        val titleFg = if (!dualTarget && on) colors.onPrimary else colors.onSurface
+        val subFg = if (!dualTarget && on) colors.onPrimary.copy(alpha = 0.8f) else colors.onSurfaceVariant
+        Row(
+            modifier
+                .graphicsLayer {
+                    scaleX = tileScale
+                    scaleY = tileScale
+                    translationX = tx.toPx()
+                    translationY = ty.toPx()
+                }
+                .height(56.dp).clip(RoundedCornerShape(tileCorner.coerceAtLeast(8.dp))).background(tileBg)
+                .pointerButtons(onHover = { hovered = it })
+                .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(44.dp).clip(RoundedCornerShape(badgeCorner.coerceAtLeast(0.dp))).background(badgeBg)
+                    .clickable(onClick = onIcon),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.graphicsLayer { scaleX = iconBounce.value; scaleY = iconBounce.value }) {
+                    Sym(symbol, badgeFg, 22.dp, filled = on)
+                }
             }
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 1)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = titleFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
 
     @Composable
-    private fun SmallTile(tile: Tile, modifier: Modifier) {
+    private fun SmallTile(
+        tile: Tile,
+        modifier: Modifier,
+        nudgeX: Dp = 0.dp,
+        nudgeY: Dp = 0.dp,
+        onPressChange: (Boolean) -> Unit = {},
+    ) {
         val colors = MaterialTheme.colorScheme
         var hovered by remember { mutableStateOf(false) }
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        LaunchedEffect(pressed) { onPressChange(pressed) }
+        val tileScale by animateFloatAsState(
+            if (pressed) 0.91f else 1f,
+            spring(dampingRatio = 0.55f, stiffness = 750f),
+            label = "qs-tile-scale",
+        )
+        val tx by animateDpAsState(nudgeX, spring(dampingRatio = 0.52f, stiffness = 700f), label = "qs-tile-nx")
+        val ty by animateDpAsState(nudgeY, spring(dampingRatio = 0.52f, stiffness = 700f), label = "qs-tile-ny")
+        val iconBounce = remember { Animatable(1f) }
+        LaunchedEffect(tile.on) {
+            iconBounce.snapTo(0.74f)
+            iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
+        }
+        val corner by animateDpAsState(
+            when {
+                pressed -> 12.dp
+                tile.on -> 18.dp
+                else -> 32.dp
+            },
+            spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
+            label = "qs-tile-corner",
+        )
+        val bg by animateColorAsState(
+            if (tile.on) colors.primary else if (hovered) colors.surfaceContainerHighest else colors.surfaceContainerHigh,
+            spring(dampingRatio = 1.0f, stiffness = 1600f),
+            label = "qs-tile-bg",
+        )
+        val fg by animateColorAsState(
+            if (tile.on) colors.onPrimary else colors.onSurface,
+            spring(dampingRatio = 1.0f, stiffness = 1600f),
+            label = "qs-tile-fg",
+        )
         Box(
-            modifier.height(64.dp).clip(RoundedCornerShape(if (tile.on) 20.dp else 32.dp))
-                .background(if (tile.on) colors.primary else if (hovered) colors.surfaceContainerHighest else colors.surfaceContainerHigh)
+            modifier
+                .graphicsLayer {
+                    scaleX = tileScale
+                    scaleY = tileScale
+                    translationX = tx.toPx()
+                    translationY = ty.toPx()
+                }
+                .height(56.dp).clip(RoundedCornerShape(corner.coerceAtLeast(8.dp)))
+                .background(bg)
                 .pointerButtons(onHover = { hovered = it })
-                .clickable(onClick = tile.action),
+                .clickable(interactionSource = interaction, indication = null, onClick = tile.action),
             contentAlignment = Alignment.Center,
-        ) { Sym(tile.symbol, if (tile.on) colors.onPrimary else colors.onSurface, 24.dp, filled = tile.on) }
+        ) {
+            Box(Modifier.graphicsLayer { scaleX = iconBounce.value; scaleY = iconBounce.value }) {
+                Sym(tile.symbol, fg, 24.dp, filled = tile.on)
+            }
+        }
     }
 
     @Composable
@@ -435,15 +1662,36 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private fun InternetPage() {
         val colors = MaterialTheme.colorScheme
         LaunchedEffect(Unit) { wifi.enabled = network?.wifiEnabled ?: true }
-        Column(Modifier.padding(20.dp).heightIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PageHeader(tr("uiInternet"), tr("uiTapANetworkToConnect"),
-                Intent(Settings.ACTION_WIFI_SETTINGS))
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable { wifi.switchWifi(!wifi.enabled) }
+        val n = network
+        Column(Modifier.padding(20.dp).heightIn(max = 580.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PageHeader(tr("uiInternet"), tr("uiTapANetworkToConnect"), Intent(Settings.ACTION_WIFI_SETTINGS))
+            if (n?.simPresent == true) {
+                val mobileOn = n.mobileDataEnabled
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        .background(if (mobileOn) colors.primaryContainer else colors.surfaceContainerHigh)
+                        .clickable { toggle { host.controls.setMobileData(!mobileOn) } }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Sym("signal_cellular_alt", if (mobileOn) colors.onPrimaryContainer else colors.onSurfaceVariant, 22.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(n.carrierName ?: tr("uiMobileData"), style = MaterialTheme.typography.titleMedium,
+                            color = if (mobileOn) colors.onPrimaryContainer else colors.onSurface)
+                        Text(if (mobileOn) tr("uiConnected") else tr("uiOffb5dc78ef"), style = MaterialTheme.typography.bodySmall,
+                            color = if (mobileOn) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant)
+                    }
+                    Switch(checked = mobileOn, onCheckedChange = { toggle { host.controls.setMobileData(it) } })
+                }
+            }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh)
+                .clickable { wifi.switchWifi(!wifi.enabled) }
                 .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("uiWiFi"), style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
                 Switch(checked = wifi.enabled, onCheckedChange = { wifi.switchWifi(it) })
             }
-            WifiList(wifi, Modifier.weight(1f, fill = false).heightIn(min = 120.dp, max = 380.dp))
+            WifiList(wifi, Modifier.weight(1f, fill = false).heightIn(min = 120.dp, max = 340.dp))
             Row(Modifier.fillMaxWidth().clip(CircleShape).background(colors.surfaceContainerHighest)
                 .clickable { host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }.padding(14.dp),
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -457,14 +1705,74 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     @Composable
     private fun BluetoothPage() {
         val colors = MaterialTheme.colorScheme
+        LaunchedEffect(Unit) { loadQuickSettings("bluetooth") }
         val on = network?.bluetoothEnabled ?: false
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PageHeader("Bluetooth", null, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable { toggle { host.controls.setBluetooth(!on) } }
-                .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val connected = bluetoothDevices.filter { it.connected }
+        val paired = bluetoothDevices.filter { !it.connected }
+        Column(
+            Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHeader(
+                "Bluetooth",
+                connected.firstOrNull()?.name,
+                Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+            )
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh)
+                .clickable {
+                    val next = !on
+                    network = network?.copy(bluetoothEnabled = next)
+                    toggle { host.controls.setBluetooth(next) }
+                }
+                .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("uiUseBluetooth"), style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
                     modifier = Modifier.weight(1f))
                 Switch(checked = on, onCheckedChange = { value -> network = network?.copy(bluetoothEnabled = value); toggle { host.controls.setBluetooth(value) } })
+            }
+            if (on && connected.isNotEmpty()) {
+                Text("Connected", style = MaterialTheme.typography.labelLarge, color = colors.primary, modifier = Modifier.padding(start = 6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    connected.forEachIndexed { idx, dev ->
+                        val shape = RoundedCornerShape(if (idx == 0) 20.dp else 4.dp, if (idx == 0) 20.dp else 4.dp, if (idx == connected.lastIndex) 20.dp else 4.dp, if (idx == connected.lastIndex) 20.dp else 4.dp)
+                        val sub = buildList {
+                            add(if (dev.activeAudio) "Active audio" else "Connected")
+                            dev.batteryPercent?.let { add("$it% battery") }
+                        }.joinToString(" · ")
+                        Row(
+                            Modifier.fillMaxWidth().clip(shape).background(colors.primaryContainer)
+                                .clickable { host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                Modifier.size(38.dp).clip(CircleShape).background(colors.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Sym(dev.symbol, colors.onPrimary, 20.dp, filled = true)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(dev.name, style = MaterialTheme.typography.titleSmall, color = colors.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sub, style = MaterialTheme.typography.bodySmall, color = colors.onPrimaryContainer.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Sym("bluetooth_connected", colors.onPrimaryContainer, 18.dp)
+                        }
+                    }
+                }
+            }
+            if (on && paired.isNotEmpty()) {
+                Text("Paired devices", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    paired.forEachIndexed { idx, dev ->
+                        BookListItem(
+                            dev.name,
+                            dev.address.ifBlank { "Saved device" },
+                            dev.symbol,
+                            RoundedCornerShape(if (idx == 0) 20.dp else 4.dp, if (idx == 0) 20.dp else 4.dp, if (idx == paired.lastIndex) 20.dp else 4.dp, if (idx == paired.lastIndex) 20.dp else 4.dp),
+                            onClick = { host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
+                        )
+                    }
+                }
             }
             BookListItem(tr("uiPairNewDevice"), null, "add", RoundedCornerShape(20.dp),
                 onClick = { host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })
@@ -483,7 +1791,10 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     @Composable
     private fun SoundPage() {
         val colors = MaterialTheme.colorScheme
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             PageHeader(tr("uiSound"), output?.let { trf("uiOutput0", it) }, Intent(Settings.ACTION_SOUND_SETTINGS))
             streams.forEach { stream ->
                 val (symbol, label) = when (stream.stream) {
@@ -495,9 +1806,13 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 Text(label, style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
                 BookSlider(stream.level, symbol, onChange = { level ->
                     streams = streams.map { if (it.stream == stream.stream) it.copy(level = level) else it }
-                    host.controls.setStreamVolume(stream.stream, level)
                     if (stream.stream == AudioManager.STREAM_MUSIC) volume = level
-                }, onCommit = { host.refreshTray() }, modifier = Modifier.fillMaxWidth())
+                }, onCommit = { level ->
+                    host.background {
+                        host.controls.setStreamVolume(stream.stream, level)
+                        host.refreshTray()
+                    }
+                }, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -517,6 +1832,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     @Composable
     fun Notifications(items: List<DextopNotification>) {
         val colors = MaterialTheme.colorScheme
+        val listenerConnected = DextopNotificationListener.isConnected()
+        val activeItems = remember(items) { items.filter { !it.isSilent } }
+        val silentItems = remember(items) { items.filter { it.isSilent } }
         BookPanelSurface(420.dp) {
             Column(Modifier.padding(16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -525,14 +1843,39 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     BookIconButton("close", { host.closePanel() }, tint = colors.onSurface)
                 }
                 if (items.isEmpty()) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Sym("notifications_off", colors.onSurfaceVariant, 40.dp)
                         Text(tr("uiNoNotifications"), style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+                        if (!listenerConnected) {
+                            Spacer(Modifier.height(10.dp))
+                            Box(
+                                Modifier.clip(CircleShape).background(colors.primaryContainer)
+                                    .clickable {
+                                        DextopNotificationListener.requestRebindIfNeeded(context)
+                                        host.closePanel()
+                                        host.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Text("Enable notification access", style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer)
+                            }
+                        }
                     }
                 } else {
-                    LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(items, key = { it.key }) { item -> NotificationCard(item) }
+                    LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(activeItems, key = { it.key }) { item -> NotificationCard(item) }
+                        if (silentItems.isNotEmpty()) {
+                            item(key = "silent-header") {
+                                Text(
+                                    tr("uiSilent"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp),
+                                )
+                            }
+                            items(silentItems, key = { it.key }) { item -> NotificationCard(item) }
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
@@ -545,12 +1888,10 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         contentAlignment = Alignment.Center) {
                         Text(tr("uiClearAll"), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                     }
-                    BookIconButton(if (dnd) "notifications_off" else "edit_notifications", {
-                        dnd = !dnd
-                        val next = dnd
-                        host.background { host.controls.setDoNotDisturb(next) }
-                    }, size = 48.dp, selected = dnd, container = if (dnd) colors.primary else colors.surfaceContainerHighest,
-                        tint = colors.onSurface)
+                    BookIconButton("edit_notifications", {
+                        host.closePanel()
+                        host.openSystemSettings(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
+                    }, size = 48.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
                 }
             }
         }
@@ -560,27 +1901,117 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private fun NotificationCard(item: DextopNotification) {
         val colors = MaterialTheme.colorScheme
         val open = item.key in expanded
-        var hovered by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.surfaceContainerHigh)
-            .pointerButtons(onHover = { hovered = it })
-            .clickable { host.openNotification(item) }.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(40.dp).clip(CircleShape).background(colors.primaryContainer), contentAlignment = Alignment.Center) {
-                if (item.icon != null) DrawableIcon(item.icon, 26.dp) else Sym("notifications", colors.onPrimaryContainer, 22.dp)
-            }
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${item.app} • ${DateUtils.getRelativeTimeSpanString(item.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
-                        DateUtils.FORMAT_ABBREV_RELATIVE)}", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
-                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (hovered && item.clearable) BookIconButton("close", { host.dismissNotification(item) }, size = 28.dp)
-                    BookIconButton(if (open) "expand_less" else "expand_more",
-                        { expanded = if (open) expanded - item.key else expanded + item.key }, size = 28.dp,
-                        container = colors.surfaceContainerHighest)
+        var replyAction by remember(item.key) { mutableStateOf<DextopNotificationAction?>(null) }
+        var replyDraft by remember(item.key) { mutableStateOf("") }
+        val cardBg = if (item.isOngoing) colors.secondaryContainer else colors.surfaceContainerHigh
+        val primaryText = if (item.isOngoing) colors.onSecondaryContainer else colors.onSurface
+        val secondaryText = if (item.isOngoing) colors.onSecondaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant
+        val chevronRot by animateFloatAsState(
+            if (open) 180f else 0f,
+            spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
+            label = "notif-chevron",
+        )
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(cardBg)
+                .animateContentSize(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS))
+                .clickable { host.openNotification(item) }.padding(14.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(40.dp).clip(CircleShape).background(colors.primaryContainer), contentAlignment = Alignment.Center) {
+                    if (item.icon != null) DrawableIcon(item.icon, 26.dp) else Sym("notifications", colors.onPrimaryContainer, 22.dp)
                 }
-                if (item.title.isNotBlank()) Text(item.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
-                    maxLines = if (open) 4 else 1, overflow = TextOverflow.Ellipsis)
-                if (item.text.isNotBlank()) Text(item.text, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
-                    maxLines = if (open) 12 else 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${item.app} • ${DateUtils.getRelativeTimeSpanString(item.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+                            DateUtils.FORMAT_ABBREV_RELATIVE)}", style = MaterialTheme.typography.labelMedium, color = secondaryText,
+                            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (item.clearable) {
+                            BookIconButton("close", {
+                                dismissedNotifKeys = dismissedNotifKeys + item.key
+                                host.dismissNotification(item)
+                            }, size = 30.dp, tint = secondaryText)
+                        }
+                        Box(
+                            Modifier.size(30.dp).clip(CircleShape).background(colors.surfaceContainerHighest)
+                                .clickable { expanded = if (item.key in expanded) expanded - item.key else expanded + item.key },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Sym("expand_more", colors.onSurface, 18.dp, modifier = Modifier.graphicsLayer { rotationZ = chevronRot })
+                        }
+                    }
+                    if (item.title.isNotBlank()) Text(item.title, style = MaterialTheme.typography.titleSmall, color = primaryText,
+                        maxLines = if (open) 4 else 1, overflow = TextOverflow.Ellipsis)
+                    if (item.text.isNotBlank()) Text(item.text, style = MaterialTheme.typography.bodyMedium, color = secondaryText,
+                        maxLines = if (open) 12 else 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (open && item.actions.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 52.dp, top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item.actions.take(3).forEach { action ->
+                        Surface(
+                            onClick = {
+                                if (action.remoteInputs.isNotEmpty()) {
+                                    replyAction = if (replyAction == action) null else action
+                                    replyDraft = ""
+                                } else {
+                                    host.background { DextopNotificationListener.sendAction(action) }
+                                }
+                            },
+                            shape = CircleShape,
+                            color = colors.surfaceContainerHighest,
+                        ) {
+                            Text(
+                                action.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            replyAction?.let { pendingReply ->
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 52.dp, top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextField(
+                        value = replyDraft,
+                        onValueChange = { replyDraft = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        shape = CircleShape,
+                        placeholder = { Text(pendingReply.remoteInputs.firstOrNull()?.label?.toString() ?: pendingReply.title) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = {
+                            if (replyDraft.isNotBlank()) {
+                                DextopNotificationListener.sendAction(pendingReply, replyDraft)
+                                replyAction = null
+                                replyDraft = ""
+                            }
+                        }),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = colors.surfaceContainerHighest,
+                            unfocusedContainerColor = colors.surfaceContainerHighest,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                        ),
+                    )
+                    BookIconButton("arrow_forward", {
+                        if (replyDraft.isNotBlank()) {
+                            DextopNotificationListener.sendAction(pendingReply, replyDraft)
+                            replyAction = null
+                            replyDraft = ""
+                        }
+                    }, size = 40.dp, container = colors.primary, tint = colors.onPrimary)
+                }
             }
         }
     }
@@ -684,14 +2115,73 @@ internal class BookPanels(private val context: Context, private val host: BookHo
 
     // region taskbar menu
     @Composable
-    fun TaskbarMenu(alwaysShow: Boolean, onToggle: (Boolean) -> Unit) {
+    fun TaskbarMenu(
+        alwaysShow: Boolean,
+        floating: Boolean = false,
+        compact: Boolean = false,
+        showLabels: Boolean = false,
+        onToggleAlwaysShow: (Boolean) -> Unit,
+        onToggleFloating: (Boolean) -> Unit = {},
+        onToggleCompact: (Boolean) -> Unit = {},
+        onToggleLabels: (Boolean) -> Unit = {},
+        onShowDesktop: () -> Unit = {},
+        onOpenSettings: () -> Unit = {},
+    ) {
         val colors = MaterialTheme.colorScheme
-        Surface(Modifier.blockPointer(), shape = RoundedCornerShape(28.dp), color = colors.surfaceContainerHigh) {
-            Row(Modifier.clickable { onToggle(!alwaysShow) }.padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Sym(if (alwaysShow) "visibility" else "visibility_off", colors.onSurface, 22.dp)
-                Text(tr("uiAlwaysShowTaskbar"), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
-                Switch(checked = alwaysShow, onCheckedChange = onToggle)
+        var alwaysState by remember(alwaysShow) { mutableStateOf(alwaysShow) }
+        var floatState by remember(floating) { mutableStateOf(floating) }
+        var compactState by remember(compact) { mutableStateOf(compact) }
+        var labelsState by remember(showLabels) { mutableStateOf(showLabels) }
+        BookPanelSurface(310.dp) {
+            Column(Modifier.padding(vertical = 10.dp)) {
+                Text(
+                    "Taskbar",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.primary,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                )
+                @Composable
+                fun toggleRow(symbol: String, title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onChange(!checked) }
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Sym(symbol, colors.onSurfaceVariant, 20.dp)
+                        Text(title, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
+                        Switch(checked = checked, onCheckedChange = onChange)
+                    }
+                }
+                toggleRow(if (alwaysState) "visibility" else "visibility_off", tr("uiAlwaysShowTaskbar"), alwaysState) {
+                    alwaysState = it; onToggleAlwaysShow(it)
+                }
+                toggleRow("dock_to_bottom", "Floating dock", floatState) {
+                    floatState = it; onToggleFloating(it)
+                }
+                toggleRow("tune", "Compact taskbar", compactState) {
+                    compactState = it; onToggleCompact(it)
+                }
+                toggleRow("web_asset", "Show window titles", labelsState) {
+                    labelsState = it; onToggleLabels(it)
+                }
+                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 14.dp).height(1.dp).background(colors.outlineVariant.copy(alpha = 0.45f)))
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onShowDesktop).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Sym("desktop_windows", colors.onSurfaceVariant, 20.dp)
+                    Text("Show Desktop", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onOpenSettings).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Sym("settings", colors.onSurfaceVariant, 20.dp)
+                    Text("Taskbar settings", style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+                }
             }
         }
     }

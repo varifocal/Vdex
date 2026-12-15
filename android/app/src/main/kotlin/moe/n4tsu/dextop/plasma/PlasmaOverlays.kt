@@ -35,6 +35,54 @@ internal class OverlayLayer(
 ) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val attached = HashMap<View, WindowManager.LayoutParams>()
+    private val preLockFlags = HashMap<View, Int>()
+
+    companion object {
+        private val activeLayers = java.util.concurrent.CopyOnWriteArrayList<OverlayLayer>()
+
+        /** Makes every attached overlay invisible & non-touchable without tearing down surfaces. */
+        fun hideAllOnCrash() {
+            activeLayers.forEach { layer ->
+                runCatching { layer.hideForCrash() }
+            }
+        }
+    }
+
+    init {
+        activeLayers.add(this)
+    }
+
+    fun hideForCrash() {
+        attached.forEach { (view, params) ->
+            params.alpha = 0f
+            params.flags = params.flags or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            runCatching { view.visibility = View.INVISIBLE }
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+    }
+
+    /**
+     * Hides or restores all attached overlay windows on the lock screen without changing
+     * View.VISIBLE, so SurfaceView/TextureView surfaces and VirtualDisplays stay alive.
+     */
+    fun setLockScreenHidden(hidden: Boolean) {
+        attached.forEach { (view, params) ->
+            if (hidden) {
+                preLockFlags.putIfAbsent(view, params.flags)
+                params.alpha = 0f
+                params.flags = params.flags or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            } else {
+                params.alpha = 1f
+                params.flags = preLockFlags.remove(view)
+                    ?: (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
+            }
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+    }
 
     private data class HostedOverlay(
         val host: android.view.SurfaceControlViewHost,
@@ -218,25 +266,33 @@ internal class PlasmaAppRepository(private val context: Context) {
         private set
     private val executor = Executors.newSingleThreadExecutor { Thread(it, "DextopPlasmaApps") }
     private val iconCache = HashMap<String, Drawable>()
+    private val iconPack = IconPackManager(context)
 
     fun refresh(done: () -> Unit) {
         executor.execute {
+            val selectedPack = BookStore.string(context, BookStore.ICON_PACK, "")
+            iconPack.loadPack(selectedPack)
             val manager = context.packageManager
             val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val loaded = manager.queryIntentActivities(query, PackageManager.MATCH_ALL)
                 .asSequence()
                 .distinctBy { it.activityInfo.packageName }
                 .map {
+                    val pkg = it.activityInfo.packageName
+                    val themed = iconPack.resolveIcon(pkg, it.activityInfo.name)
                     PlasmaApp(
-                        it.activityInfo.packageName,
+                        pkg,
                         it.loadLabel(manager).toString(),
-                        it.loadIcon(manager),
+                        themed ?: it.loadIcon(manager),
                         it.activityInfo.applicationInfo.category,
                     )
                 }
                 .sortedBy { it.label.lowercase() }
                 .toList()
-            synchronized(iconCache) { loaded.forEach { iconCache[it.packageName] = it.icon } }
+            synchronized(iconCache) {
+                iconCache.clear()
+                loaded.forEach { iconCache[it.packageName] = it.icon }
+            }
             apps = loaded
             android.os.Handler(android.os.Looper.getMainLooper()).post(done)
         }
@@ -245,9 +301,9 @@ internal class PlasmaAppRepository(private val context: Context) {
     fun find(packageName: String): PlasmaApp? = apps.firstOrNull { it.packageName == packageName }
 
     fun icon(packageName: String): Drawable? = synchronized(iconCache) {
-        iconCache[packageName] ?: runCatching {
+        iconCache[packageName] ?: (iconPack.resolveIcon(packageName) ?: runCatching {
             context.packageManager.getApplicationIcon(packageName)
-        }.getOrNull()?.also { iconCache[packageName] = it }
+        }.getOrNull())?.also { iconCache[packageName] = it }
     }
 
     fun label(packageName: String): String = find(packageName)?.label ?: runCatching {

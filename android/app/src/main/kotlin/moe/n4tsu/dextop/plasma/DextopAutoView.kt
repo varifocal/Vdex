@@ -73,9 +73,6 @@ internal interface AutoUiHost {
     /** Tasks running on the phone display; blocks, so call it through [autoLoad]. */
     fun autoPhoneTasks(): List<TaskSnapshot>
     fun autoAdoptPhoneTask(task: TaskSnapshot, pane: Int?)
-    /** Connected game controllers when Steam's Deck mode is installed, otherwise null. */
-    fun autoControllers(): List<AutoController>?
-    fun setAutoControllerForLinux(controller: AutoController, linux: Boolean)
 }
 
 /** Car colours: the Plasma accent on a darker, higher-contrast surface than the desktop. */
@@ -1267,7 +1264,7 @@ internal class DextopAutoView(context: Context, private val host: AutoUiHost) : 
             pane != null && host.workspace.split -> moe.n4tsu.dextop.InlineStrings.format(tr("uiShowOnThe0"), paneName(pane, landscape))
             else -> tr("uiApps")
         }
-        val hasLinux = host.applications().any { it.category == LINUX_APP_CATEGORY }
+        val hasLinux = false
         if (!hasLinux && filter == "linux") filter = "all"
         val chips = segmented(listOfNotNull(
             "all" to tr("uiAll"), "favorites" to tr("uiFavorites"),
@@ -1298,7 +1295,6 @@ internal class DextopAutoView(context: Context, private val host: AutoUiHost) : 
                 "favorites" -> app.packageName in favorites
                 "maps" -> isMaps(app)
                 "audio" -> isMusic(app)
-                "linux" -> app.category == LINUX_APP_CATEGORY
                 else -> true
             }
         }.sortedBy { it.label.lowercase() }
@@ -1654,29 +1650,12 @@ internal class DextopAutoView(context: Context, private val host: AutoUiHost) : 
         return pageFrame(body, scroll = true)
     }
 
-    /** Which controllers Steam (Linux) takes; the rest stay with Android and Android Auto. */
     private fun controllersPage(): View {
         val body = column()
         subHeader(body, tr("uiControllers"))
-        val pads = host.autoControllers().orEmpty()
-        if (pads.isEmpty()) {
-            body.addView(label(tr("uiNoControllersConnected"), 15f, colors.secondary).apply {
-                gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(-1, dp(160)))
-            return pageFrame(body, scroll = true)
-        }
-        section(body, tr("uiControllersForLinuxSteam"))
-        group(body, pads.map { pad ->
-            settingRow(pad.name, if (pad.linux) tr("uiUsedBySteamNotSentToAndroid")
-                else tr("uiUsedByAndroid"), Glyph.GAMEPAD,
-                control = Toggle(pad.linux, pad.name) { on ->
-                    host.setAutoControllerForLinux(pad, on)
-                    showPage("qs:controllers")
-                })
-        })
-        body.addView(label(tr("uiAChangeAppliesWhenTheControllerReconnectsOrSteamDeckModeOpensAgain"), 12f, colors.secondary, lines = 3).apply {
-            setPadding(dp(4), dp(10), dp(4), 0)
-        })
+        body.addView(label(tr("uiNoControllersConnected"), 15f, colors.secondary).apply {
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(-1, dp(160)))
         return pageFrame(body, scroll = true)
     }
 

@@ -15,17 +15,13 @@ import android.view.MotionEvent
 import android.view.InputDevice
 import android.view.PointerIcon
 import android.view.Surface
-import android.view.Gravity
 import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
 import moe.n4tsu.dextop.OwnedVirtualDisplay
-import moe.n4tsu.dextop.linux.LinuxWindowViewport
 
 internal enum class V2Edge { LEFT, RIGHT, TOP, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
@@ -82,6 +78,7 @@ internal interface V2WindowHost {
     fun resize(window: V2Window, rawX: Float, rawY: Float)
     fun endResize(window: V2Window)
     fun toggleMaximize(window: V2Window)
+    fun toggleFullscreen(window: V2Window) {}
     fun minimize(window: V2Window)
     fun close(window: V2Window)
     fun showWindowMenu(window: V2Window, rawX: Float, rawY: Float)
@@ -107,6 +104,10 @@ internal interface V2WindowHost {
     fun goBack(window: V2Window) {}
     /** Dextop Book: Material 3 title bars (tonal circular buttons, title at the start). */
     val bookStyle: Boolean get() = false
+    fun titlebarButtonsOnLeft(): Boolean = false
+    fun doubleClickTitlebarAction(): String = "maximize"
+    fun focusFollowsMouse(): Boolean = false
+    fun inactiveWindowOpacity(): Float = 1f
 }
 
 /**
@@ -133,6 +134,8 @@ internal class V2Window(
     var minimized = false
     var desktop = 0
     var onAllDesktops = false
+    var alwaysOnTop = false
+    var fullscreen = false
     var lastActivated = SystemClock.uptimeMillis()
     var title: String = ""
     var icon: android.graphics.drawable.Drawable? = null
@@ -159,36 +162,7 @@ internal class V2Window(
     var stackedSince = 0L
     var adoptAttempted = false
 
-    /** Container id when this window shows a Linux desktop instead of an Android app. */
-    var linuxContainer: String? = null
-    /** Size of the Linux X screen drawn into [view]'s content, for input scaling. */
-    var linuxWidth = 0
-    var linuxHeight = 0
-    /** Pointer state of the Linux surface (buttons, gesture remainders). */
-    var linuxCaptureRequested = false
-    var linuxCaptureSuppressed = false
-    var linuxMousePresent = false
-    var linuxManualCapture = false
-    val linuxRelativeMotion = moe.n4tsu.dextop.linux.LinuxRelativeMotion()
-    val linuxPointer = LinuxPointerState()
-    /** Container whose Steam Deck Mode this window wraps: gamescope as its content, other Steam windows inside it. */
-    var steamMode: String? = null
-    /** X window id when this window shows one Linux application window (0: the whole desktop). */
-    var linuxXid = 0
-    var linuxAwaitingFirstFrame = false
-    var linuxWMClass = ""
-    /** The Kickoff entry ("linuxapp:…") this Linux window was launched from, when known. */
-    var linuxLaunchKey: String? = null
-    var linuxWindowIcon: android.graphics.drawable.Drawable? = null
-    var linuxClientDecorated = false
-    var linuxFullscreen = false
-    var linuxFullscreenRestore: Rect? = null
-    var linuxMoveResize = -1
-    /** Physical host coordinates of the press that initiated a client drag. */
-    var linuxPressPosition: android.graphics.PointF? = null
-    fun decorationHeight(titleHeight: Int) = if (linuxClientDecorated || linuxFullscreen) 0 else titleHeight
-    /** When Dextop last moved or resized the X window, to tell its own ConfigureNotify from the client's. */
-    var linuxConfiguredAt = 0L
+    fun decorationHeight(titleHeight: Int) = if (fullscreen) 0 else titleHeight
 
     val view = V2WindowView(context, host, this, titleHeight, grip)
 
@@ -234,51 +208,10 @@ internal class V2WindowView(
             if (!hasWindowFocus) { releasePointerCapture(); host.captureLost(window) }
         }
     }
-    /** Holds [content] and what covers it (status, errors, Steam Deck Mode's screen and windows). */
+    /** Holds [content] inside the clipped window chrome. */
     val contentFrame = FrameLayout(context)
-    /** Auto Deck output is a child SurfaceControl, composed by SurfaceFlinger rather
-     * than sampled into the host window by TextureView. The transparent TextureView
-     * remains the input target, preserving pointer capture and coordinate mapping. */
-    private var deckSurface: android.view.SurfaceView? = null
-    val usesDeckSurface get() = deckSurface != null
 
-    fun enableAutoDeckSurface() {
-        check(window.steamMode != null)
-        if (deckSurface != null) return
-        host.onSurfaceDestroyed(window)
-        window.surface?.release()
-        window.surface = null
-        val output = android.view.SurfaceView(context)
-        deckSurface = output
-        output.setZOrderOnTop(false)
-        output.holder.setFormat(android.graphics.PixelFormat.OPAQUE)
-        output.holder.addCallback(object : android.view.SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: android.view.SurfaceHolder) = Unit
-            override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
-                // Holder owns this Surface; never release it from the TextureView path.
-                window.surface = holder.surface
-                holder.surface.setFrameRate(display?.refreshRate ?: 60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-                host.onSurfaceReady(window, holder.surface, width, height)
-                android.util.Log.i("DextopPlasmaV2", "Deck SurfaceControl ready id=${window.id} ${width}x$height")
-            }
-            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                host.onSurfaceDestroyed(window)
-                window.surface = null
-            }
-        })
-        contentFrame.addView(output, 0, LayoutParams(-1, -1))
-        content.alpha = 0f
-    }
-
-    private var status: View? = null
-    private var statusText: TextView? = null
-    private var statusLogText: TextView? = null
-    private var statusLogScroll: android.widget.ScrollView? = null
-    private val statusLog = LaunchLogTail()
-    private var contentFramePosted = false
     private var resizing = false
-    private var contentMoving = false
-    private var gripMoving = false
     /** Mouse button/hover events are a separate stream from Android touch. */
     var capturesFramePointer = false
         private set
@@ -295,13 +228,15 @@ internal class V2WindowView(
         chrome.orientation = LinearLayout.VERTICAL
         chrome.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                val corners = clientCorners?.takeIf { window.linuxClientDecorated && !window.linuxFullscreen } ?: shownCorners
+                val corners = shownCorners
                 if (corners != null && corners.any { it != corners[0] }) {
                     // Different corners (a split window keeps its inner ones round): a path outline.
                     cornerPath.reset()
-                    cornerPath.addRoundRect(0f, 0f, view.width.toFloat(), view.height.toFloat(), floatArrayOf(
-                        corners[0], corners[0], corners[1], corners[1], corners[2], corners[2], corners[3], corners[3],
-                    ), android.graphics.Path.Direction.CW)
+                    cornerRadii8[0] = corners[0]; cornerRadii8[1] = corners[0]
+                    cornerRadii8[2] = corners[1]; cornerRadii8[3] = corners[1]
+                    cornerRadii8[4] = corners[2]; cornerRadii8[5] = corners[2]
+                    cornerRadii8[6] = corners[3]; cornerRadii8[7] = corners[3]
+                    cornerPath.addRoundRect(0f, 0f, view.width.toFloat(), view.height.toFloat(), cornerRadii8, android.graphics.Path.Direction.CW)
                     outline.setPath(cornerPath)
                     return
                 }
@@ -310,31 +245,30 @@ internal class V2WindowView(
             }
         }
         chrome.clipToOutline = true
+        chrome.addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) v.invalidateOutline()
+        }
         chrome.setBackgroundColor(host.palette.windowBackground)
+        contentFrame.setBackgroundColor(host.palette.windowBackground)
         chrome.addView(titleBar, LinearLayout.LayoutParams(-1, titleHeight))
         contentFrame.addView(content, LayoutParams(-1, -1))
         chrome.addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(chrome, LayoutParams(-1, -1))
-        content.isOpaque = window.linuxXid == 0
+        content.isOpaque = true
         content.isFocusable = true
         content.isFocusableInTouchMode = true
         content.setOnCapturedPointerListener { _, event -> host.forwardCapturedInput(window, event); true }
         content.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                if (usesDeckSurface) return
                 val surface = Surface(texture)
                 window.surface = surface
                 host.onSurfaceReady(window, surface, width, height)
-                refreshLinuxViewport()
             }
 
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                scheduleCornerProbe()
-                refreshLinuxViewport()
             }
 
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                if (usesDeckSurface) return true
                 host.onSurfaceDestroyed(window)
                 window.surface?.release()
                 window.surface = null
@@ -342,207 +276,35 @@ internal class V2WindowView(
             }
 
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-                if (usesDeckSurface) return
-                // TextureView invokes this while ViewGroup is drawing its children. The
-                // first-frame handler removes the launch cover: defer that tree mutation.
-                if (!contentFramePosted) {
-                    contentFramePosted = true
-                    post {
-                        contentFramePosted = false
-                        if (isAttachedToWindow && !window.closing) host.onContentFrame(window)
-                    }
-                }
-                if (cornerProbeDue) scheduleCornerProbe()
+                // Normal frames require zero main-thread wakeups.
             }
         }
         content.setOnTouchListener { view, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN) host.activate(window)
-            if (!moveClientWindow(event)) host.forwardInput(window, event, view)
+            host.forwardInput(window, event, view)
             true
         }
         content.setOnGenericMotionListener { view, event ->
-            if (!moveClientWindow(event)) host.forwardInput(window, event, view)
+            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) host.activate(window)
+            host.forwardInput(window, event, view)
             true
         }
         content.setOnHoverListener { view, event ->
-            if (!moveClientWindow(event)) host.forwardInput(window, event, view)
+            host.forwardInput(window, event, view)
             true
         }
         refreshElevation(active = true)
     }
 
-    private var steamCaptionPress: android.graphics.PointF? = null
-
-    /** Alt+drag also moves clients that expose no usable title-bar drag area. */
-    private fun moveClientWindow(event: MotionEvent): Boolean {
-        if (!window.linuxClientDecorated || window.linuxXid == 0 || window.linuxFullscreen) return false
-        val down = event.actionMasked == MotionEvent.ACTION_DOWN ||
-            event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && event.actionButton == MotionEvent.BUTTON_PRIMARY
-        if (down) {
-            val bx = event.x * window.linuxWidth / content.width.coerceAtLeast(1)
-            val by = event.y * window.linuxHeight / content.height.coerceAtLeast(1)
-            steamCaptionPress = if (LinuxClientCaption.steam(window.linuxWMClass, window.title,
-                    window.linuxWidth, bx, by)) android.graphics.PointF(event.rawX, event.rawY) else null
-        }
-        val press = steamCaptionPress
-        if (!contentMoving && window.linuxMoveResize < 0 && press != null &&
-            event.actionMasked in setOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE) &&
-            kotlin.math.hypot(event.rawX - press.x, event.rawY - press.y) > android.view.ViewConfiguration.get(context).scaledTouchSlop) {
-            // Steam's custom caption does not always issue _NET_WM_MOVERESIZE.
-            // Let clicks through, but take a real drag over its blank caption
-            // region. Release the guest press before the host owns the drag.
-            val cancel = MotionEvent.obtain(event)
-            try { cancel.action = MotionEvent.ACTION_CANCEL; host.forwardInput(window, cancel, content) }
-            finally { cancel.recycle() }
-            contentMoving = true
-            host.activate(window)
-            host.beginMove(window, press.x, press.y)
-            steamCaptionPress = null
-        }
-        if (event.actionMasked in setOf(MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL)) {
-            steamCaptionPress = null
-        }
-        if (!contentMoving && event.metaState and android.view.KeyEvent.META_ALT_ON != 0 &&
-            (event.actionMasked == MotionEvent.ACTION_DOWN ||
-                event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && event.actionButton == MotionEvent.BUTTON_PRIMARY)) {
-            contentMoving = true
-            host.activate(window)
-            host.beginMove(window, event.rawX, event.rawY)
-            return true
-        }
-        if (!contentMoving) return false
-        when (event.actionMasked) {
-            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> host.move(window, event.rawX, event.rawY)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL -> {
-                host.endMove(window, event.rawX, event.rawY)
-                contentMoving = false
-            }
-        }
-        return true
-    }
-
-    /** Shows [text] with a spinner over the content (for example while a Linux desktop starts); null hides it. */
-    fun showStatus(text: String?) {
-        if (text == null) {
-            status?.let(contentFrame::removeView)
-            status = null
-            statusText = null
-            statusLogText = null
-            statusLogScroll = null
-            statusLog.clear()
-            return
-        }
-        statusText?.let { it.text = text; return }
-        status?.let(contentFrame::removeView)
-        statusLog.clear()
-        val label = TextView(context).apply {
-            this.text = text
-            setTextColor(host.palette.text)
-            textSize = 14f
-            gravity = Gravity.CENTER
-        }
-        val spinner = ProgressBar(context).apply {
-            isIndeterminate = true
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(host.palette.accent)
-        }
-        val details = TextView(context).apply {
-            setTextColor(host.palette.text)
-            alpha = .7f
-            textSize = 12f
-            typeface = android.graphics.Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-            setPadding((16 * density).toInt(), 0, (16 * density).toInt(), 0)
-        }
-        val logs = object : android.widget.ScrollView(context) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val limit = details.lineHeight * 5 + details.compoundPaddingTop + details.compoundPaddingBottom
-                val available = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) limit
-                    else minOf(limit, MeasureSpec.getSize(heightMeasureSpec))
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST))
-            }
-        }.apply {
-            addView(details, LayoutParams(-1, -2))
-            visibility = View.GONE
-        }
-        val panel = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(host.palette.windowBackground)
-            addView(spinner, LinearLayout.LayoutParams((40 * density).toInt(), (40 * density).toInt()))
-            addView(label, LinearLayout.LayoutParams(-2, -2).apply { topMargin = (12 * density).toInt() })
-            addView(logs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (12 * density).toInt() })
-            // Input goes to the desktop only once it is shown.
-            isClickable = true
-        }
-        contentFrame.addView(panel, LayoutParams(-1, -1))
-        status = panel
-        statusText = label
-        statusLogText = details
-        statusLogScroll = logs
-    }
-
-    fun appendStatusLog(line: String) {
-        val label = statusLogText ?: return
-        val text = statusLog.append(line)
-        if (label.text == text) return
-        label.text = text
-        statusLogScroll?.let { scroll ->
-            scroll.visibility = View.VISIBLE
-            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-        }
-    }
-
-    /** Keep failures visible and allow selecting/copying diagnostics. */
-    fun showError(message: String) {
-        showStatus(null)
-        val label = TextView(context).apply {
-            text = message
-            setTextColor(host.palette.text)
-            textSize = 13f
-            setTextIsSelectable(true)
-            setPadding((16 * density).toInt(), (16 * density).toInt(), (16 * density).toInt(), (16 * density).toInt())
-        }
-        val panel = android.widget.ScrollView(context).apply {
-            setBackgroundColor(host.palette.windowBackground)
-            addView(label)
-            isClickable = true
-        }
-        contentFrame.addView(panel, LayoutParams(-1, -1))
-        status = panel
-    }
-
     /** The corners follow the window's state (square while maximized or tiled in Book). */
     private val cornerPath = android.graphics.Path()
 
-    /**
-     * The corners a Linux app with its own frame draws (LinuxCornerProbe), in view pixels; the
-     * window clips to them so the capture outside its round corners does not show. Measured
-     * once its frames arrive and again when its size changes (maximized apps square them).
-     */
-    private var clientCorners: FloatArray? = null
-    private var cornerProbeDue = true
-    private val cornerProbe = Runnable {
-        if (!window.linuxClientDecorated || window.linuxFullscreen || content.width <= 0 || content.height <= 0) return@Runnable
-        cornerProbeDue = false
-        val bitmap = runCatching { content.getBitmap(content.width, content.height) }.getOrNull() ?: return@Runnable
-        val radii = try { LinuxCornerProbe.radii(bitmap, (48 * density).toInt()) } finally { bitmap.recycle() }
-        if (clientCorners?.contentEquals(radii) == true) return@Runnable
-        clientCorners = radii
-        chrome.clipToOutline = true
-        chrome.invalidateOutline()
-    }
-
-    private fun scheduleCornerProbe() {
-        if (!window.linuxClientDecorated || window.linuxFullscreen) return
-        cornerProbeDue = true
-        removeCallbacks(cornerProbe)
-        postDelayed(cornerProbe, 250L)
-    }
     /** The corner radii drawn now, animated towards the host's; null without per-corner radii. */
     private var shownCorners: FloatArray? = null
     private var cornerTarget: FloatArray? = null
     private var cornerAnimator: ValueAnimator? = null
+    private val cornerScratch = FloatArray(4)
+    private val cornerRadii8 = FloatArray(8)
 
     /** The corners follow the window's state; a change rounds or sharpens them smoothly. */
     fun refreshCorners() {
@@ -559,7 +321,8 @@ internal class V2WindowView(
             interpolator = android.view.animation.PathInterpolator(.2f, 0f, 0f, 1f)
             addUpdateListener { animator ->
                 val t = animator.animatedValue as Float
-                shownCorners = FloatArray(4) { i -> from[i] + (target[i] - from[i]) * t }
+                for (i in 0 until 4) cornerScratch[i] = from[i] + (target[i] - from[i]) * t
+                shownCorners = cornerScratch
                 chrome.invalidateOutline()
             }
             start()
@@ -570,9 +333,13 @@ internal class V2WindowView(
     private var shadowFlat: Boolean? = null
 
     fun refreshElevation(active: Boolean) {
+        titleBar.onActiveChanged(active)
+        val targetAlpha = if (active) 1f else host.inactiveWindowOpacity().coerceIn(0.6f, 1f)
+        if (kotlin.math.abs(chrome.alpha - targetAlpha) > 0.01f) {
+            chrome.animate().alpha(targetAlpha).setDuration(140L).start()
+        }
         val flat = !host.windowShadows || host.flatWindow(window)
         if (host.bookStyle) {
-            // Book: a soft Material shadow; the active window rises a little, smoothly.
             if (active == shadowActive && flat == shadowFlat) return
             val first = shadowActive == null
             shadowActive = active
@@ -582,7 +349,7 @@ internal class V2WindowView(
             chrome.elevation = if (flat) 0f else 4 * density
             val lift = if (flat || !active) 0f else 6 * density
             if (first) chrome.translationZ = lift
-            else chrome.animate().translationZ(lift).setDuration(220L).start()
+            else chrome.animate().translationZ(lift).setDuration(180L).start()
             titleBar.invalidate()
             return
         }
@@ -590,37 +357,88 @@ internal class V2WindowView(
         titleBar.invalidate()
     }
 
+    private var fullscreenBarRevealed = false
+    private var fullscreenRevealPending = false
+    private val fullscreenRevealRunnable = Runnable {
+        fullscreenRevealPending = false
+        if (!window.fullscreen || fullscreenBarRevealed) return@Runnable
+        fullscreenBarRevealed = true
+        titleBar.visibility = View.VISIBLE
+        titleBar.translationY = -titleHeight.toFloat()
+        titleBar.animate().cancel()
+        titleBar.animate().translationY(0f).setDuration(220L)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f))
+            .start()
+        titleBar.invalidate()
+    }
+    private val fullscreenHideRunnable = Runnable {
+        if (!window.fullscreen || !fullscreenBarRevealed) return@Runnable
+        fullscreenBarRevealed = false
+        titleBar.animate().cancel()
+        titleBar.animate().translationY(-titleHeight.toFloat()).setDuration(180L)
+            .withEndAction {
+                if (window.fullscreen && !fullscreenBarRevealed) {
+                    titleBar.visibility = View.GONE
+                    titleBar.translationY = 0f
+                }
+            }
+            .start()
+    }
+
+    private fun handleFullscreenTopEdgeHover(event: MotionEvent) {
+        if (!window.fullscreen) return
+        val action = event.actionMasked
+        val y = event.y
+        if (action == MotionEvent.ACTION_HOVER_EXIT) {
+            removeCallbacks(fullscreenRevealRunnable)
+            fullscreenRevealPending = false
+            if (fullscreenBarRevealed) {
+                removeCallbacks(fullscreenHideRunnable)
+                postDelayed(fullscreenHideRunnable, 400L)
+            }
+            return
+        }
+        if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE) {
+            if (!fullscreenBarRevealed) {
+                if (y <= grip + 8 * density) {
+                    if (!fullscreenRevealPending) {
+                        fullscreenRevealPending = true
+                        postDelayed(fullscreenRevealRunnable, 2_000L)
+                    }
+                } else if (fullscreenRevealPending && y > grip + 18 * density) {
+                    removeCallbacks(fullscreenRevealRunnable)
+                    fullscreenRevealPending = false
+                }
+            } else {
+                if (y <= grip + titleHeight + 12 * density) {
+                    removeCallbacks(fullscreenHideRunnable)
+                } else {
+                    removeCallbacks(fullscreenHideRunnable)
+                    postDelayed(fullscreenHideRunnable, 400L)
+                }
+            }
+        }
+    }
+
     fun refreshDecorations() {
-        content.isOpaque = window.linuxXid == 0
-        titleBar.visibility = if (window.linuxClientDecorated || window.linuxFullscreen) View.GONE else View.VISIBLE
-        chrome.clipToOutline = !window.linuxFullscreen && (!window.linuxClientDecorated || clientCorners != null)
-        if (window.linuxClientDecorated) scheduleCornerProbe()
-        chrome.setBackgroundColor(if (window.linuxFullscreen) android.graphics.Color.BLACK
-            else if (window.linuxClientDecorated) android.graphics.Color.TRANSPARENT else host.palette.windowBackground)
-        refreshLinuxViewport()
+        removeCallbacks(fullscreenRevealRunnable)
+        removeCallbacks(fullscreenHideRunnable)
+        fullscreenRevealPending = false
+        fullscreenBarRevealed = false
+        titleBar.animate().cancel()
+        titleBar.translationY = 0f
+        content.isOpaque = true
+        titleBar.visibility = if (window.fullscreen) View.GONE else View.VISIBLE
+        chrome.clipToOutline = !window.fullscreen
+        val bg = if (window.fullscreen) android.graphics.Color.BLACK else host.palette.windowBackground
+        chrome.setBackgroundColor(bg)
+        contentFrame.setBackgroundColor(bg)
         requestLayout()
         invalidate()
     }
 
-    fun refreshLinuxViewport() {
-        if (window.linuxXid == 0 || content.width <= 0 || content.height <= 0) return
-        val viewport = LinuxWindowViewport(window.linuxWidth.coerceAtLeast(1), window.linuxHeight.coerceAtLeast(1),
-            content.width, content.height, window.linuxFullscreen)
-        content.setTransform(android.graphics.Matrix().apply {
-            setScale(viewport.width / content.width, viewport.height / content.height,
-                content.width / 2f, content.height / 2f)
-        })
-    }
-
-    /**
-     * Apps that draw their own frame are moved by it (_NET_WM_MOVERESIZE), or with Alt+drag
-     * ([moveClientWindow]); Dextop adds no bar of its own above them.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    private fun isMoveGrip(x: Float, y: Float) = false
-
     private fun edgeAt(x: Float, y: Float): V2Edge? {
-        if (window.linuxFullscreen) return null
+        if (window.fullscreen) return null
         val w = width.toFloat()
         val h = height.toFloat()
         val corner = grip + 14 * density
@@ -642,8 +460,8 @@ internal class V2WindowView(
     }
 
     private fun isFramePoint(x: Float, y: Float): Boolean =
-        isMoveGrip(x, y) || edgeAt(x, y) != null ||
-            (!window.linuxClientDecorated && y >= grip && y < grip + titleHeight)
+        edgeAt(x, y) != null ||
+            ((!window.fullscreen || fullscreenBarRevealed) && y >= grip && y < grip + titleHeight)
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -704,34 +522,29 @@ internal class V2WindowView(
     }
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER && host.focusFollowsMouse() && !host.isActive(window)) {
+            host.activate(window)
+        }
+        handleFullscreenTopEdgeHover(event)
         if (frameMouseEvent(event)) return true
         super.dispatchHoverEvent(event)
         return true
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
-        event.actionMasked == MotionEvent.ACTION_DOWN && (isMoveGrip(event.x, event.y) || edgeAt(event.x, event.y) != null)
+        event.actionMasked == MotionEvent.ACTION_DOWN && edgeAt(event.x, event.y) != null
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (isMoveGrip(event.x, event.y)) {
-                    gripMoving = true
-                    host.activate(window)
-                    host.beginMove(window, event.rawX, event.rawY)
-                    return true
-                }
                 val edge = edgeAt(event.x, event.y) ?: return true
                 host.activate(window)
                 resizing = true
                 host.beginResize(window, edge, event.rawX, event.rawY)
             }
-            MotionEvent.ACTION_MOVE -> if (gripMoving) host.move(window, event.rawX, event.rawY)
-                else if (resizing) host.resize(window, event.rawX, event.rawY)
+            MotionEvent.ACTION_MOVE -> if (resizing) host.resize(window, event.rawX, event.rawY)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (gripMoving) host.endMove(window, event.rawX, event.rawY)
-                gripMoving = false
                 if (resizing) host.endResize(window)
                 resizing = false
             }
@@ -740,14 +553,12 @@ internal class V2WindowView(
     }
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-        if (isMoveGrip(event.getX(pointerIndex), event.getY(pointerIndex)))
-            return PointerIcon.getSystemIcon(context, PointerIcon.TYPE_GRAB)
         val type = when (edgeAt(event.getX(pointerIndex), event.getY(pointerIndex))) {
             V2Edge.LEFT, V2Edge.RIGHT -> PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
             V2Edge.TOP, V2Edge.BOTTOM -> PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW
             V2Edge.TOP_LEFT, V2Edge.BOTTOM_RIGHT -> PointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
             V2Edge.TOP_RIGHT, V2Edge.BOTTOM_LEFT -> PointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
-            null -> return super.onResolvePointerIcon(event, pointerIndex)
+            null -> PointerIcon.TYPE_ARROW
         }
         return PointerIcon.getSystemIcon(context, type)
     }
@@ -762,8 +573,10 @@ internal class V2TitleBar(
 ) : View(context) {
     private enum class Button { BACK, MINIMIZE, MAXIMIZE, CLOSE }
 
+    private val buttonsWithBack = Button.entries
+    private val buttonsWithoutBack = Button.entries.filter { it != Button.BACK }
     /** The buttons this window shows: Back only for Android applications. */
-    private val buttons get() = Button.entries.filter { it != Button.BACK || host.hasBackButton(window) }
+    private val buttons get() = if (host.hasBackButton(window)) buttonsWithBack else buttonsWithoutBack
 
     private val density = resources.displayMetrics.density
     private fun dp(value: Float) = value * density
@@ -791,6 +604,8 @@ internal class V2TitleBar(
     private var lastClickAt = 0L
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val rect = RectF()
+    private val hitRect = RectF()
+    private val hoverStart = FloatArray(Button.entries.size)
     private val path = Path()
 
     init {
@@ -800,7 +615,7 @@ internal class V2TitleBar(
                 hovered = next
                 animateHover()
                 removeCallbacks(snapMenu)
-                if (next == Button.MAXIMIZE && host.bookStyle) postDelayed(snapMenu, 450L)
+                if (next == Button.MAXIMIZE && host.bookStyle && !window.fullscreen) postDelayed(snapMenu, 450L)
             }
             true
         }
@@ -815,29 +630,36 @@ internal class V2TitleBar(
         host.showSnapMenu(window, RectF(origin[0] + r.left, origin[1] + r.top, origin[0] + r.right, origin[1] + r.bottom))
     }
 
-    private fun buttonRect(button: Button): RectF {
+    private fun fillButtonRect(button: Button, out: RectF): RectF {
         val book = host.bookStyle
         val size = dp(if (book) 32f else 20f)
         val gap = dp(if (book) 4f else 6f)
         val index = when (button) { Button.CLOSE -> 0; Button.MAXIMIZE -> 1; Button.MINIMIZE -> 2; Button.BACK -> 3 }
-        val cx = width - dp(if (book) 10f else 7f) - size / 2f - index * (size + gap)
+        val cx = if (host.titlebarButtonsOnLeft()) {
+            dp(if (book) 10f else 7f) + size / 2f + index * (size + gap)
+        } else {
+            width - dp(if (book) 10f else 7f) - size / 2f - index * (size + gap)
+        }
         val cy = height / 2f
-        return RectF(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+        out.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+        return out
     }
 
+    private fun buttonRect(button: Button): RectF = fillButtonRect(button, RectF())
+
     private fun buttonAt(x: Float, y: Float): Button? = buttons.firstOrNull { button ->
-        buttonRect(button).apply { inset(-dp(3f), -dp(4f)) }.contains(x, y)
+        fillButtonRect(button, hitRect).apply { inset(-dp(3f), -dp(4f)) }.contains(x, y)
     }
 
     private fun animateHover() {
         hoverAnimator?.cancel()
-        val start = HashMap(hoverProgress)
+        Button.entries.forEach { button -> hoverStart[button.ordinal] = hoverProgress[button] ?: 0f }
         hoverAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = PlasmaTheme.SHORT_MS
             addUpdateListener { animator ->
                 val t = animator.animatedValue as Float
                 Button.entries.forEach { button ->
-                    val from = start[button] ?: 0f
+                    val from = hoverStart[button.ordinal]
                     hoverProgress[button] = from + ((if (button == hovered) 1f else 0f) - from) * t
                 }
                 invalidate()
@@ -846,20 +668,30 @@ internal class V2TitleBar(
         }
     }
 
+    fun onActiveChanged(active: Boolean) {
+        if (lastActive == null) {
+            lastActive = active
+            activeFraction = if (active) 1f else 0f
+            return
+        }
+        if (lastActive == active) return
+        lastActive = active
+        activeAnimator?.cancel()
+        activeAnimator = ValueAnimator.ofFloat(activeFraction, if (active) 1f else 0f).apply {
+            duration = PlasmaTheme.LONG_MS
+            interpolator = PlasmaTheme.outCubic
+            addUpdateListener { activeFraction = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         val palette = host.palette
         val active = host.isActive(window)
-        if (lastActive == null) activeFraction = if (active) 1f else 0f
-        else if (lastActive != active) {
-            activeAnimator?.cancel()
-            activeAnimator = ValueAnimator.ofFloat(activeFraction, if (active) 1f else 0f).apply {
-                duration = PlasmaTheme.LONG_MS
-                interpolator = PlasmaTheme.outCubic
-                addUpdateListener { activeFraction = it.animatedValue as Float; invalidate() }
-                start()
-            }
+        if (lastActive == null) {
+            lastActive = active
+            activeFraction = if (active) 1f else 0f
         }
-        lastActive = active
         val w = width.toFloat()
         val h = height.toFloat()
         if (host.bookStyle) {
@@ -933,14 +765,16 @@ internal class V2TitleBar(
         background.color = PlasmaTheme.blend(palette.headerInactive, palette.headerActive, activeFraction)
         canvas.drawRect(0f, 0f, w, h, background)
         val iconSize = dp(20f)
-        rect.set(dp(12f), (h - iconSize) / 2f, dp(12f) + iconSize, (h + iconSize) / 2f)
+        val buttonsLeft = host.titlebarButtonsOnLeft()
+        val contentStart = if (buttonsLeft) buttonRect(buttons.last()).right + dp(12f) else dp(12f)
+        rect.set(contentStart, (h - iconSize) / 2f, contentStart + iconSize, (h + iconSize) / 2f)
         canvas.drawIcon(window.icon, rect, if (active) 255 else 170)
         titlePaint.textAlign = Paint.Align.LEFT
         titlePaint.typeface = PlasmaTheme.sansMedium
         titlePaint.textSize = dp(14f)
         titlePaint.color = PlasmaTheme.blend(palette.inactiveText, palette.text, activeFraction)
-        val left = dp(42f)
-        val right = buttonRect(buttons.first()).left - dp(28f)
+        val left = contentStart + iconSize + dp(10f)
+        val right = if (buttonsLeft) w - dp(28f) else buttonRect(buttons.first()).left - dp(28f)
         val title = TextUtilsCompat.ellipsize(window.title, titlePaint, (right - left).coerceAtLeast(0f))
         canvas.drawText(title, left, h / 2f - (titlePaint.descent() + titlePaint.ascent()) / 2f, titlePaint)
         // The name and its chevron open the window menu, as on a Pixel laptop.
@@ -950,6 +784,17 @@ internal class V2TitleBar(
         chevron.setBounds(chevronLeft.toInt(), ((h - chevronSize) / 2f).toInt(), (chevronLeft + chevronSize).toInt(), ((h + chevronSize) / 2f).toInt())
         chevron.draw(canvas)
         menuRight = chevronLeft + chevronSize + dp(4f)
+        if (window.alwaysOnTop) {
+            val pinLeft = menuRight + dp(2f)
+            val pinSize = dp(15f)
+            bookGlyph.color = palette.accent
+            canvas.save()
+            canvas.translate(pinLeft, (h - pinSize) / 2f)
+            canvas.scale(pinSize / 24f, pinSize / 24f)
+            GlyphPainter.symbolPath("keep", true)?.let { canvas.drawPath(it, bookGlyph) }
+            canvas.restore()
+            menuRight = pinLeft + pinSize + dp(4f)
+        }
         titlePaint.textAlign = Paint.Align.CENTER
         titlePaint.typeface = PlasmaTheme.sans
         buttons.forEach { button ->
@@ -964,14 +809,19 @@ internal class V2TitleBar(
             val name = when (button) {
                 Button.BACK -> "arrow_back"
                 Button.MINIMIZE -> "remove"
-                Button.MAXIMIZE -> if (tiled) null else "crop_square"
+                Button.MAXIMIZE -> when {
+                    window.fullscreen -> "fullscreen_exit"
+                    tiled -> null
+                    else -> "crop_square"
+                }
                 Button.CLOSE -> "close"
             }
             val size = r.width() * .6f
             canvas.save()
             canvas.translate(r.centerX() - size / 2f, r.centerY() - size / 2f)
             canvas.scale(size / 24f, size / 24f)
-            if (name != null) GlyphPainter.symbolPath(name, false)?.let { canvas.drawPath(it, bookGlyph) }
+            val symbolPath = name?.let { GlyphPainter.symbolPath(it, false) }
+            if (symbolPath != null) canvas.drawPath(symbolPath, bookGlyph)
             else drawRestore(canvas)
             canvas.restore()
         }
@@ -999,7 +849,7 @@ internal class V2TitleBar(
                     return true
                 }
                 pressed = buttonAt(event.x, event.y)
-                if (pressed == Button.MAXIMIZE && host.bookStyle) postDelayed(snapMenu, ViewConfiguration.getLongPressTimeout().toLong())
+                if (pressed == Button.MAXIMIZE && host.bookStyle && !window.fullscreen) postDelayed(snapMenu, ViewConfiguration.getLongPressTimeout().toLong())
                 downX = event.rawX
                 downY = event.rawY
                 dragging = false
@@ -1025,13 +875,18 @@ internal class V2TitleBar(
                     button != null && buttonAt(event.x, event.y) == button -> when (button) {
                         Button.BACK -> host.goBack(window)
                         Button.MINIMIZE -> host.minimize(window)
-                        Button.MAXIMIZE -> host.toggleMaximize(window)
+                        Button.MAXIMIZE -> if (window.fullscreen) host.toggleFullscreen(window) else host.toggleMaximize(window)
                         Button.CLOSE -> host.close(window)
                     }
                     dragging -> host.endMove(window, event.rawX, event.rawY)
                     event.x < (if (host.bookStyle) menuRight else dp(30f)) -> host.showWindowMenu(window, event.rawX, event.rawY)
                     event.eventTime - lastClickAt < ViewConfiguration.getDoubleTapTimeout() -> {
-                        host.toggleMaximize(window)
+                        when (host.doubleClickTitlebarAction()) {
+                            "minimize" -> host.minimize(window)
+                            "fullscreen" -> host.toggleFullscreen(window)
+                            "none" -> Unit
+                            else -> host.toggleMaximize(window)
+                        }
                         lastClickAt = 0L
                     }
                     else -> lastClickAt = event.eventTime

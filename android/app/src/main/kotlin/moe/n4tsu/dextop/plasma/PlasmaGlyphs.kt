@@ -87,8 +87,15 @@ internal object GlyphPainter {
     }
 
     fun paint(canvas: Canvas, glyph: Glyph, stroke: Paint, fill: Paint, level: Float, filled: Boolean = false) {
-        val symbol = symbolName(glyph, level.coerceIn(0f, 1f))
+        val clamped = level.coerceIn(0f, 1f)
+        val symbol = symbolName(glyph, clamped)
         if (symbol != null) {
+            if (glyph == Glyph.CELLULAR && clamped < .67f) {
+                val origAlpha = fill.alpha
+                fill.alpha = (origAlpha * 0.28f).toInt()
+                symbolPath("signal_cellular_alt", filled)?.let { canvas.drawPath(it, fill) }
+                fill.alpha = origAlpha
+            }
             symbolPath(symbol, filled)?.let { canvas.drawPath(it, fill) }
             return
         }

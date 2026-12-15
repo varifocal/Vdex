@@ -33,13 +33,6 @@ import android.view.Surface
 import android.view.View
 import android.widget.FrameLayout
 import moe.n4tsu.dextop.DisplayEnvironmentSettings
-import moe.n4tsu.dextop.linux.LinuxContainerClient
-import moe.n4tsu.dextop.linux.LinuxAppContainers
-import moe.n4tsu.dextop.linux.LinuxModeContainers
-import moe.n4tsu.dextop.linux.LinuxExecutionMode
-import moe.n4tsu.dextop.linux.LinuxSteam
-import moe.n4tsu.dextop.linux.LinuxKeymap
-import moe.n4tsu.dextop.linux.LinuxWindowViewport
 import org.json.JSONArray
 import org.json.JSONObject
 import moe.n4tsu.dextop.VirtualDisplayPlatform
@@ -65,7 +58,7 @@ internal abstract class CompositedWindowShell(
     displayWidth: Int,
     displayHeight: Int,
     private val densityDpi: Int,
-    private val host: PlasmaShell.Host,
+    private val host: DesktopShell.Host,
     /** See DesktopEnvironment.fullscreenApplicationDisplays. */
     private val fullscreenAppDisplays: Boolean = false,
     /** See DesktopEnvironment.passivePlasmaShellFocus. */
@@ -88,12 +81,12 @@ internal abstract class CompositedWindowShell(
         private val BOOK_DECELERATE = android.view.animation.PathInterpolator(.05f, .7f, .1f, 1f)
         private val BOOK_ACCELERATE = android.view.animation.PathInterpolator(.3f, 0f, .8f, .15f)
         private const val PREFS = "dextop_plasma"
-        private const val POLL_INTERVAL_MS = 500L
+        private const val POLL_INTERVAL_MS = 1_600L
         /** A minimized window's scale at its taskbar icon. */
         private const val MINIMIZED_SCALE = .08f
-        private const val IDLE_POLL_INTERVAL_MS = 1_500L
+        private const val IDLE_POLL_INTERVAL_MS = 4_500L
         /** Unchanged polls (3 s at the full rate) before slowing down. */
-        private const val QUIET_POLLS = 6
+        private const val QUIET_POLLS = 3
         private const val EMPTY_CLOSE_MS = 900L
         /** See lateDisplayRelease: past the system's one-second destroy timeout for a removed task. */
         private const val CLOSED_TASK_DISPLAY_LINGER_MS = 1_300L
@@ -103,12 +96,6 @@ internal abstract class CompositedWindowShell(
         private const val INJECT_ASYNC = 0
         private const val DISPLAY_IME_POLICY_LOCAL = 0
         private const val DISPLAY_IME_POLICY_FALLBACK_DISPLAY = 1
-        /** MotionEvent button bits to X button numbers (left, middle, right, back, forward). */
-
-        private val LINUX_BUTTONS = listOf(
-            MotionEvent.BUTTON_PRIMARY to 1, MotionEvent.BUTTON_TERTIARY to 2, MotionEvent.BUTTON_SECONDARY to 3,
-            MotionEvent.BUTTON_BACK to 8, MotionEvent.BUTTON_FORWARD to 9,
-        )
     }
 
     // region state
@@ -131,22 +118,11 @@ internal abstract class CompositedWindowShell(
     private val appRepository = PlasmaAppRepository(service)
     private val prefs = service.getSharedPreferences(if (autoMode) "dextop_auto_runtime" else PREFS, Context.MODE_PRIVATE)
     private val wmExecutor = Executors.newSingleThreadExecutor { Thread(it, "DextopPlasmaV2WM") }
-    private val linuxDisplayExecutor = Executors.newSingleThreadExecutor { Thread(it, "DextopLinuxDisplay") }
-    private val linuxDisplayUpdates = moe.n4tsu.dextop.linux.LinuxDisplayUpdates(linuxDisplayExecutor) { id, apps, config ->
-        runCatching {
-            checkNotNull(LinuxContainerClient.service()) { moe.n4tsu.dextop.localText("uiLinuxServiceIsUnavailable") }
-                .updateDisplay(id, apps, config.width, config.height, config.dpi, config.refreshMilliHz / 1000f)
-        }.onFailure { error ->
-            host.log("Linux display update failed: ${error.message}")
-            root.post { linuxDisplayRate = 0f }
-        }
-    }
-    private fun queueLinuxDisplay(id: String, apps: Boolean, w: Int, h: Int, dpi: Int, rate: Float) {
-        linuxDisplayUpdates.offer(id, apps, moe.n4tsu.dextop.linux.LinuxDisplayConfiguration.create(w, h, dpi, rate))
-    }
     private val inputExecutor = Executors.newSingleThreadExecutor { Thread(it, "DextopPlasmaV2Input") }
     private val systemExecutor = Executors.newSingleThreadExecutor { Thread(it, "DextopPlasmaV2System") }
     private val systemControls by lazy { PlasmaSystemControls(service) { arguments -> host.privilegedCommand(*arguments) } }
+    private val gamingMode by lazy { GamingModeController(service, systemExecutor) { arguments -> host.privilegedCommand(*arguments) } }
+    private var gamingAutoCaptured = false
     private val trayWorker by lazy { TrayWorker(systemExecutor, handler) }
     /** Keeps the tray icons current between popups. */
     private val trayReceiver = object : android.content.BroadcastReceiver() {
@@ -194,11 +170,7 @@ internal abstract class CompositedWindowShell(
     private lateinit var windowsLayer: FrameLayout
     private lateinit var snapPreview: SnapPreviewView
     private lateinit var overviewChrome: FrameLayout
-    private lateinit var panel: PlasmaPanelView
     private lateinit var popupLayer: FrameLayout
-    private var panelFloat = 1f
-    private var panelFloatTarget = 1f
-    private var panelAnimator: ValueAnimator? = null
 
     private var volumeOsd: android.widget.TextView? = null
     private val hideVolumeOsd = Runnable {
@@ -231,7 +203,7 @@ internal abstract class CompositedWindowShell(
             isFocusable = false
             isClickable = false
             root.addView(this, FrameLayout.LayoutParams(dp(260), dp(64), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = if (autoMode) dp(24) else panel.thickness + dp(40)
+                bottomMargin = dp(24)
             })
             volumeOsd = this
         }
@@ -291,13 +263,13 @@ internal abstract class CompositedWindowShell(
     }
     /** Android applications and the Linux containers' applications; internal Linux placeholders are left out. */
     override fun applications(): List<PlasmaApp> = apps().filter {
-        !it.packageName.startsWith("linux") || it.packageName.startsWith(LINUX_APP_PREFIX)
+        true
     }
     override fun tasks(): List<AutoTask> = windows.filter { !it.closing }.sortedByDescending { it.lastActivated }
         .map { AutoTask(it.id,it.title,it.icon,it.packageName) }
     override fun launchAuto(packageName: String,pane: Int?) {
         // An app already open on the phone is taken over as it is, not started again.
-        if (!packageName.startsWith("linux")) autoPhoneTasks().firstOrNull { it.packageName == packageName }?.let {
+        autoPhoneTasks().firstOrNull { it.packageName == packageName }?.let {
             autoAdoptPhoneTask(it, pane)
             autoUi?.hidePage()
             return
@@ -355,7 +327,7 @@ internal abstract class CompositedWindowShell(
         // Until the previous session is back, an empty start must not overwrite it.
         if (!autoMode || autoRestorePending) return
         val apps = org.json.JSONArray()
-        snapshot.filter { !it.closing && it.linuxContainer == null && !it.packageName.startsWith("linux") }
+        snapshot.filter { !it.closing && true }
             .sortedBy { it.lastActivated }
             .forEach { window ->
                 apps.put(org.json.JSONObject()
@@ -430,41 +402,10 @@ internal abstract class CompositedWindowShell(
         pendingAutoPane = null
         layoutAutoWorkspace()
     }
-    private val controllerPrefs get() = service.getSharedPreferences("dextop_linux_controllers", Context.MODE_PRIVATE)
-    private fun steamModeContainers() = linuxApps.filter { it.packageName.endsWith(":${LinuxSteam.STEAM_MODE_ENTRY}") }
-        .map { it.packageName.removePrefix(LINUX_APP_PREFIX).substringBefore(':') }.distinct()
-    /** Matches the guest's view of the device: evdev vendor, product and name. */
-    private fun controllerKey(device: android.view.InputDevice) = "%04x %04x %s".format(device.vendorId, device.productId, device.name)
-    /** Controllers kept for Android, as the guest's dextop-pads.conf lists them. */
-    private fun controllerState() = controllerPrefs.getStringSet("android", emptySet()).orEmpty().sorted().joinToString("") { "$it\n" }
-
-    override fun autoControllers(): List<AutoController>? {
-        if (steamModeContainers().isEmpty()) return null
-        val kept = controllerPrefs.getStringSet("android", emptySet()).orEmpty()
-        return android.view.InputDevice.getDeviceIds().toList().mapNotNull { android.view.InputDevice.getDevice(it) }.filter { device ->
-            !device.isVirtual && (device.supportsSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
-                device.supportsSource(android.view.InputDevice.SOURCE_JOYSTICK))
-        }.distinctBy { controllerKey(it) }.map { device ->
-            val key = controllerKey(device)
-            AutoController(key, device.name, key !in kept)
-        }
-    }
-
-    override fun setAutoControllerForLinux(controller: AutoController, linux: Boolean) {
-        val kept = controllerPrefs.getStringSet("android", emptySet()).orEmpty().toMutableSet()
-        if (linux) kept -= controller.key else kept += controller.key
-        controllerPrefs.edit().putStringSet("android", kept).apply()
-        val state = controllerState()
-        val containers = steamModeContainers()
-        LinuxContainerClient.call(service, { linux ->
-            containers.forEach { id -> runCatching { linux.setGuestState(id, LinuxSteam.STEAM_PADS_STATE, state) } }
-        }, {}) { error -> host.log("Controller selection not sent to Linux: ${error.message}") }
-    }
-
-    override val windowShadows get() = !autoMode
-    override fun windowCornerRadius(): Float = if (autoMode) autoUi?.cornerRadius() ?: -1f else if (book) dp(16).toFloat() else -1f
+    override val windowShadows get() = !autoMode && settings.windowShadows
+    override fun windowCornerRadius(): Float = if (autoMode) autoUi?.cornerRadius() ?: -1f else if (book) dp(BookStore.intVal(service, BookStore.WINDOW_CORNER_DP, 16).coerceIn(0, 28)).toFloat() else -1f
     override fun hasBackButton(window: V2Window): Boolean =
-        !autoMode && window.linuxContainer == null && window.steamMode == null && window.displayId >= 0
+        !autoMode && window.displayId >= 0
 
     /** Back, as the phone's Back key, to the application in [window]. */
     override fun goBack(window: V2Window) {
@@ -496,13 +437,12 @@ internal abstract class CompositedWindowShell(
      */
     override fun windowCorners(window: V2Window): FloatArray? {
         if (!book) return null
-        val round = dp(16).toFloat()
-        if (window.linuxFullscreen) return FloatArray(4)
-        if (window.maximized) return FloatArray(4)
+        val round = dp(BookStore.intVal(service, BookStore.WINDOW_CORNER_DP, 16)).toFloat()
+        if (window.maximized || window.fullscreen) return FloatArray(4)
         // From the tile, not the frame, so the corners do not flicker while the frame animates.
         val (top, left, bottom, right) = when (window.tile) {
-            TileZone.LEFT -> listOf(true, true, true, false)
-            TileZone.RIGHT -> listOf(true, false, true, true)
+            TileZone.LEFT, TileZone.LEFT_TWO_THIRDS, TileZone.LEFT_ONE_THIRD -> listOf(true, true, true, false)
+            TileZone.RIGHT, TileZone.RIGHT_ONE_THIRD, TileZone.RIGHT_TWO_THIRDS -> listOf(true, false, true, true)
             TileZone.TOP -> listOf(true, true, false, true)
             TileZone.BOTTOM -> listOf(false, true, true, true)
             TileZone.TOP_LEFT -> listOf(true, true, false, false)
@@ -510,19 +450,34 @@ internal abstract class CompositedWindowShell(
             TileZone.BOTTOM_LEFT -> listOf(false, true, true, false)
             TileZone.BOTTOM_RIGHT -> listOf(false, false, true, true)
             TileZone.MAXIMIZE -> listOf(true, true, true, true)
-            TileZone.NONE -> return floatArrayOf(round, round, round, round)
+            TileZone.CENTER_LARGE, TileZone.NONE -> return floatArrayOf(round, round, round, round)
         }
         fun corner(a: Boolean, b: Boolean) = if (a && b) 0f else round
         return floatArrayOf(corner(top, left), corner(top, right), corner(bottom, right), corner(bottom, left))
     }
 
     override fun windowCornerRadius(window: V2Window): Float =
-        if (book && (window.maximized || window.tile != TileZone.NONE || window.linuxFullscreen)) 0f else windowCornerRadius()
+        if (book && (window.maximized || window.tile != TileZone.NONE)) 0f else windowCornerRadius()
     override val bookStyle get() = book
     override val autoControls get() = systemControls
+    private val notificationsChanged: () -> Unit = {
+        handler.post {
+            bookUi?.refresh()
+            refreshTray()
+        }
+    }
+
+    fun setLockScreenHidden(hidden: Boolean) {
+        if (hidden) {
+            dismissPopup()
+            hideTooltip()
+        }
+        layer.setLockScreenHidden(hidden)
+    }
+
     private val packagesChanged = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            appRepository.refresh { invalidateDesktopPanel(); if (autoMode) autoUi?.refreshPage() }
+            appRepository.refresh { bookUi?.notifyAppsChanged(); invalidateDesktopPanel(); if (autoMode) autoUi?.refreshPage() }
         }
     }
     override fun <T> autoLoad(owner: View, work: () -> T, done: (T) -> Unit) = trayWorker.load(owner, work, done)
@@ -541,7 +496,7 @@ internal abstract class CompositedWindowShell(
     }
     /** Applications in Auto keep their own zoom, applied as the density of their display. */
     private fun densityFor(window: V2Window): Int {
-        if (!autoMode || window.packageName.startsWith("linux")) return densityDpi
+        if (!autoMode) return densityDpi
         return (densityDpi * autoUiPrefs.getFloat("scale:${window.packageName}", 1f)).roundToInt().coerceAtLeast(72)
     }
     override fun autoScale(): Float? = activeAutoWindow()?.let { autoUiPrefs.getFloat("scale:${it.packageName}", 1f) }
@@ -658,13 +613,8 @@ internal abstract class CompositedWindowShell(
     private var popupDismissedKind: String? = null
     /** Whether the shell overlay may take input focus; see [updateShellFocus]. */
     private var shellFocusable = !passiveShellFocus
-    private var kickoff: KickoffView? = null
-    private var krunner: KRunnerView? = null
-    private var tooltip: PanelTooltipView? = null
-    private var tooltipRunnable: Runnable? = null
     private var switcher: TaskSwitcher? = null
     private var switcherRequested = false
-    private var leaveScreen: LeaveScreen? = null
 
     // interaction
     private var moving: V2Window? = null
@@ -676,6 +626,8 @@ internal abstract class CompositedWindowShell(
     private var resizeEdge = V2Edge.BOTTOM
     private val resizeStartFrame = Rect()
     private val resizeStart = android.graphics.PointF()
+    private var dualResizePartner: V2Window? = null
+    private val dualResizePartnerStartFrame = Rect()
     private var resizeDisplayPending = false
 
     // overview
@@ -693,21 +645,24 @@ internal abstract class CompositedWindowShell(
     private var lastHotCornerAt = 0L
 
     private fun dp(value: Int) = layer.dp(value)
-    private val shellTitle get() = if (autoMode) "Dextop Auto" else if (book) "Dextop Book" else "Dextop Plasma v2"
-    private val titleHeight get() = if (autoMode) 0 else if (book) dp(40) else dp(30)
-    /** Book's status bar and dock (Compose); null for Plasma and Auto. */
+    private val shellTitle get() = if (autoMode) "Vdex Auto" else "Vdex Book"
+    private val titleHeight get() = if (autoMode) 0 else dp(40)
+    /** Book's status bar and dock (Compose); null for Auto. */
     private var bookUi: BookUi? = null
 
-    /** The top of the panel (or Book's dock) as it is now. */
-    private fun chromeBottom(): Int = bookUi?.let { height - it.bottomInset }
-        ?: (height - panel.thickness - 2 * (panel.floatMargin * panelFloat).roundToInt())
+    /** The top of Book's dock as it is now. */
+    private fun chromeBottom(): Int = bookUi?.let { height - it.bottomInset } ?: height
     private val grip get() = if (autoMode) 0 else dp(7)
     // endregion
 
+    private var lastElevatedActiveId = Int.MIN_VALUE
+
     private fun invalidateDesktopPanel() {
         if (::root.isInitialized) updateShellFocus()
-        if (book) windows.forEach { it.view.refreshElevation(it.id == activeId) }
-        if (::panel.isInitialized) panel.invalidate()
+        if (book && activeId != lastElevatedActiveId) {
+            lastElevatedActiveId = activeId
+            windows.forEach { it.view.refreshElevation(it.id == activeId) }
+        }
         bookUi?.refresh()
         // Auto's task bar shows the same titles and icons.
         if (autoMode) autoUi?.updateTasks()
@@ -722,24 +677,19 @@ internal abstract class CompositedWindowShell(
             host.privilegedCommand("appops", "set", service.packageName, "SYSTEM_ALERT_WINDOW", "allow")
             host.log("Plasma v2 overlay permission granted=${Settings.canDrawOverlays(service)}")
         }
-        appRepository.refresh { invalidateDesktopPanel(); if (autoMode) autoUi?.refreshPage() }
+        appRepository.refresh { bookUi?.notifyAppsChanged(); invalidateDesktopPanel(); if (autoMode) autoUi?.refreshPage() }
         if (!autoMode) ensureDefaults()
         buildRoot()
-        LinuxContainerClient.addListener(linuxListener)
         // Installed, removed or updated apps show up without reconnecting.
         service.registerReceiver(packagesChanged, android.content.IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED)
             addAction(Intent.ACTION_PACKAGE_CHANGED); addAction(Intent.ACTION_PACKAGE_REPLACED)
             addDataScheme("package")
         })
-        // Auto lists the Linux applications but does not start every container's apps on connect.
-        loadLinuxAppsCache()
-        refreshLinuxApps(resumeWindows = !autoMode)
         NotificationCenter.addListener(notificationsChanged)
-        enableNotificationAccess()
+        gamingMode.recoverIfDirty()
         refreshTray()
         handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
-        handler.post(capturePollRunnable)
         handler.postDelayed(trayTicker, 30_000L)
         registerTrayReceiver()
         host.log("Plasma v2 compositor started display=$displayId ${width}x$height/$densityDpi")
@@ -748,12 +698,16 @@ internal abstract class CompositedWindowShell(
     override fun stop(restoreWindows: Boolean) {
         handler.removeCallbacks(hideVolumeOsd)
         hideVolumeOsd.run()
-        windows.forEach { it.view.content.releasePointerCapture(); captureLost(it) }
         if (!running) return
         running = false
+        if (gamingMode.isActive) gamingMode.exit()
+        releaseDirectInputCapture()
+        cancelHeldKeyRepeat()
         handler.removeCallbacksAndMessages(null)
-        // Linux applications keep running; the next session shows their windows again.
-        LinuxContainerClient.removeListener(linuxListener)
+        thumbnailCache.values.forEach { (_, bmp) -> if (bmp != null && !bmp.isRecycled) bmp.recycle() }
+        thumbnailCache.clear()
+        occludedDisplayWindows.clear()
+        if (!autoMode) wallpaper.refresh()
         runCatching { service.unregisterReceiver(packagesChanged) }
         NotificationCenter.removeListener(notificationsChanged)
         val snapshot = windows.toList()
@@ -761,7 +715,10 @@ internal abstract class CompositedWindowShell(
         // Applications move back to the Dextop display so the platform
         // desktop shows them after the compositor goes away.
         if (autoMode) saveAutoSession(snapshot)
+        val pendingDisplays = lingeringDisplayReleases.toList()
+        lingeringDisplayReleases.clear()
         wmExecutor.execute {
+            pendingDisplays.forEach { release -> runCatching { release() } }
             snapshot.forEach { window ->
                 if (window.displayId >= 0) {
                     runCatching {
@@ -780,8 +737,6 @@ internal abstract class CompositedWindowShell(
             }
         }
         wmExecutor.shutdown()
-        linuxDisplayUpdates.close()
-        linuxDisplayExecutor.shutdown()
         inputExecutor.shutdown()
         systemExecutor.shutdown()
         runCatching { service.unregisterReceiver(trayReceiver) }
@@ -792,18 +747,17 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun onDisplayResized(newWidth: Int, newHeight: Int) {
-        if (newWidth == width && newHeight == height) { syncLinuxDisplays(); return }
+        if (newWidth == width && newHeight == height) return
         width = newWidth
         height = newHeight
         layer.show(root, Rect(0, 0, width, height), focusable = shellFocusable, title = shellTitle)
         if (autoMode) root.setBackgroundColor(AutoColors(palette).background) else wallpaper.refresh()
         layoutPanel()
         bookUi?.place(primaryOutput())
-        syncLinuxDisplays(force = true)
         if (autoMode) { handler.post { layoutAutoWorkspace() }; return }
         windows.forEach { window ->
             when {
-                window.linuxFullscreen -> setFrame(window, outputOf(window.frame), resizeDisplay = true)
+                window.fullscreen -> setFrame(window, Rect(outputAt(window.frame.centerX(), window.frame.centerY())), resizeDisplay = true)
                 window.maximized -> setFrame(window, workAreaFor(window), resizeDisplay = true)
                 window.tile != TileZone.NONE -> setFrame(window, tileRect(window.tile, workAreaFor(window)), resizeDisplay = true)
                 else -> setFrame(window, clampFrame(Rect(window.frame)), resizeDisplay = true)
@@ -830,6 +784,7 @@ internal abstract class CompositedWindowShell(
         if (autoMode) root.setBackgroundColor(AutoColors(palette).background) else wallpaper.refresh()
         windows.forEach {
             it.view.refreshDecorations()
+            it.view.refreshElevation(it.id == activeId)
             it.view.titleBar.invalidate()
         }
         updatePanelFloat(force = true)
@@ -871,20 +826,20 @@ internal abstract class CompositedWindowShell(
         }) {
             // Keys normally arrive through the accessibility service. Some
             // devices (Samsung) deliver hardware keys to this focused overlay
-            // instead; route them to the Linux window like the service does.
+            // instead; route them to the active/captured window like the service does.
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                ((event.keyCode in setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN,
-                    KeyEvent.KEYCODE_VOLUME_MUTE) || activeLinuxContainer() != null) && handleKey(event)) ||
+                ((capturedInputWindowId >= 0 ||
+                    event.keyCode in setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN,
+                        KeyEvent.KEYCODE_VOLUME_MUTE)) && handleKey(event)) ||
                     super.dispatchKeyEvent(event)
 
-            // Controller sticks reach the focused window here, not through the pointer paths.
-            override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
-                activeLinuxContainer()?.let { moe.n4tsu.dextop.linux.LinuxAndroidPads.dispatch(service, it, event) } == true ||
-                    super.dispatchGenericMotionEvent(event)
+            override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon =
+                android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_ARROW)
         }.apply {
             clipChildren = false
             isFocusable = true
             isFocusableInTouchMode = true
+            pointerIcon = android.view.PointerIcon.getSystemIcon(displayContext, android.view.PointerIcon.TYPE_ARROW)
         }
         if (autoMode) {
             // Auto owns the entire Surface, including the host's reserved margins.
@@ -903,14 +858,6 @@ internal abstract class CompositedWindowShell(
         root.addView(windowsLayer, FrameLayout.LayoutParams(-1, -1))
         popupLayer = FrameLayout(displayContext)
         root.addView(popupLayer, FrameLayout.LayoutParams(-1, -1))
-        linuxPopupLayer = LinuxPopupLayer(displayContext)
-        root.addView(linuxPopupLayer, FrameLayout.LayoutParams(-1, -1))
-        linuxIme = LinuxImeTarget(
-            displayContext,
-            onText = { text -> activeLinuxContainer()?.let { id -> LinuxContainerClient.service()?.text(id, text) } },
-            onKey = { event -> activeLinuxContainer()?.let { id -> forwardLinuxKey(id, event) } },
-        )
-        root.addView(linuxIme, FrameLayout.LayoutParams(1, 1))
         if (autoMode) {
             buildAutoUi()
         } else {
@@ -925,20 +872,14 @@ internal abstract class CompositedWindowShell(
         root.addView(snapPreview, FrameLayout.LayoutParams(-1, -1))
         overviewChrome = FrameLayout(displayContext).apply { visibility = View.GONE }
         root.addView(overviewChrome, FrameLayout.LayoutParams(-1, -1))
-        panel = PlasmaPanelView(displayContext, this)
-        panelFloat = if (settings.floatingPanel) 1f else 0f
-        panelFloatTarget = panelFloat
-        panel.floatFraction = panelFloat
-        // Book keeps the panel model (task list, icons) but shows its own status bar and dock.
-        if (book) BookUi(displayContext, this, this, this, this, displayId).also { ui ->
+        BookUi(displayContext, this, this, this, this, displayId).also { ui ->
             bookUi = ui
             ui.install(root, root.indexOfChild(wallpaper) + 1, windowsLayer)
             ui.onInsetsChanged = { relayoutBookInsets() }
+            ui.onStyleChanged = { windows.forEach { it.view.refreshCorners() } }
         }
-        else root.addView(panel, FrameLayout.LayoutParams(-1, panel.thickness + panel.floatMargin * 2, Gravity.BOTTOM))
-        // Desktop chrome stays behind transient menus and Linux popups.
+        // Desktop chrome stays behind transient menus and popups.
         popupLayer.bringToFront()
-        linuxPopupLayer.bringToFront()
         val corner = View(displayContext)
         corner.setOnHoverListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) triggerHotCorner()
@@ -988,17 +929,6 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun onSurfaceReady(window: V2Window, surface: Surface, width: Int, height: Int) {
-        if (window.packageName.startsWith("linux-launch:") || window.packageName.startsWith("linux-error:")) return
-        // Steam Deck Mode shows its cover until gamescope maps.
-        if (window.steamMode != null && window.linuxXid == 0) return
-        if (window.linuxXid != 0) {
-            attachLinuxWindow(window, surface)
-            return
-        }
-        window.linuxContainer?.let { id ->
-            attachLinuxDesktop(window, id, surface, width, height)
-            return
-        }
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
         val existing = window.display
@@ -1055,11 +985,6 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun onSurfaceDestroyed(window: V2Window) {
-        window.linuxContainer?.let { id ->
-            LinuxContainerClient.service()?.runCatching {
-                if (window.linuxXid != 0) detachWindow(id, window.linuxXid) else detachSurface(id)
-            }
-        }
         // Detaching only happens when the window is removed; the display is released there.
     }
 
@@ -1096,7 +1021,6 @@ internal abstract class CompositedWindowShell(
         override fun run() {
             if (!running) return
             pollTasks()
-            syncLinuxDisplays()
             // While nothing changes the tasks are read less often; any change, or a window
             // event, returns to the full rate.
             handler.postDelayed(this, if (quietPolls >= QUIET_POLLS) IDLE_POLL_INTERVAL_MS else POLL_INTERVAL_MS)
@@ -1124,15 +1048,17 @@ internal abstract class CompositedWindowShell(
                 strays.map { "${it.taskId}/${it.packageName}" }
             handler.post {
                 if (!running) return@post
-                quietPolls = if (signature == lastTaskSignature) quietPolls + 1 else 0
+                val changed = signature != lastTaskSignature
+                quietPolls = if (!changed) quietPolls + 1 else 0
                 lastTaskSignature = signature
-                applyTasks(perWindow, strays)
+                applyTasks(perWindow, strays, changed)
             }
         }
     }
 
-    private fun applyTasks(perWindow: Map<Int, List<TaskSnapshot>?>, strays: List<TaskSnapshot>) {
+    private fun applyTasks(perWindow: Map<Int, List<TaskSnapshot>?>, strays: List<TaskSnapshot>, changed: Boolean = true) {
         val now = SystemClock.uptimeMillis()
+        var mutated = changed
         windows.toList().forEach { window ->
             val tasks = perWindow[window.id] ?: return@forEach
             // Back from an app's first screen sends its task behind the display's home, which
@@ -1183,11 +1109,12 @@ internal abstract class CompositedWindowShell(
                 }
             } else if (window.hadTask) {
                 if (window.emptySince == 0L) window.emptySince = now
-                if (now - window.emptySince > EMPTY_CLOSE_MS) closeWindowNow(window)
+                if (now - window.emptySince > EMPTY_CLOSE_MS) { closeWindowNow(window); mutated = true }
             } else if (now - window.createdAt > LAUNCH_TIMEOUT_MS) {
                 // The launch went elsewhere (task already alive on another
                 // display); pull it into this window, or give up.
                 adoptRunningTask(window)
+                mutated = true
             }
         }
         strays.filter { it.taskId !in adoptedTaskIds }.forEach { task ->
@@ -1196,9 +1123,12 @@ internal abstract class CompositedWindowShell(
                 clampFrame(Rect(task.bounds.left, task.bounds.top - titleHeight, task.bounds.right, task.bounds.bottom))
             } else smartPlacement()
             createWindow(task.packageName, frame, adoptTask = task)
+            mutated = true
         }
-        invalidateDesktopPanel()
-        if (autoMode) autoUi?.updateTasks()
+        if (mutated) {
+            invalidateDesktopPanel()
+            if (autoMode) autoUi?.updateTasks()
+        }
     }
 
     private fun adoptRunningTask(window: V2Window) {
@@ -1227,16 +1157,8 @@ internal abstract class CompositedWindowShell(
 
     private fun closeWindowNow(window: V2Window) {
         if (window.closing) return
-        window.steamMode?.let(LinuxContainerClient::releaseDeckAudio)
-        window.view.content.releasePointerCapture(); captureLost(window)
         window.closing = true
         windows.remove(window)
-        steamFrameCounts.remove(window.id)
-        steamDiagnosticAt.remove(window.id)
-        steamReady.remove(window.id)
-        steamCovers.remove(window.id)
-        steamLayers.remove(window.id)
-        steamStarting -= window.id
         if (autoMode) {
             workspace.remove(window.id)
             layoutAutoWorkspace()
@@ -1254,8 +1176,12 @@ internal abstract class CompositedWindowShell(
     }
 
     private fun removeWindowView(window: V2Window) {
+        if (gamingMode.activeWindowId == window.id) exitGamingMode(restoreFullscreen = false)
+        if (capturedInputWindowId == window.id) releaseDirectInputCapture()
         windows.remove(window)
         windowDensity.remove(window.id)
+        thumbnailCache.remove(window.id)?.second?.let { if (!it.isRecycled) it.recycle() }
+        occludedDisplayWindows.remove(window.id)
         autoPanes.remove(window.id)
         windowsLayer.removeView(window.view)
         if (autoMode) { workspace.remove(window.id);layoutAutoWorkspace();autoUi?.updateTasks() }
@@ -1263,12 +1189,16 @@ internal abstract class CompositedWindowShell(
         window.display = null
         if (display != null) {
             if (lateDisplayRelease.remove(window.id)) {
-                Thread({
-                    Thread.sleep(CLOSED_TASK_DISPLAY_LINGER_MS)
-                    runCatching { display.attachment.release() }
-                }, "DextopAppDisplayRelease").apply { isDaemon = true; start() }
+                val release: () -> Unit = { runCatching { display.attachment.release() } }
+                lingeringDisplayReleases.add(release)
+                handler.postDelayed({
+                    if (lingeringDisplayReleases.remove(release)) {
+                        runCatching { wmExecutor.execute { release() } }
+                    }
+                }, CLOSED_TASK_DISPLAY_LINGER_MS)
             } else runCatching { wmExecutor.execute { runCatching { display.attachment.release() } } }
         }
+        updateOccludedDisplays()
         invalidateDesktopPanel()
     }
 
@@ -1279,6 +1209,7 @@ internal abstract class CompositedWindowShell(
      * system plays its close transition across every display and the desktop flickers (HyperOS).
      */
     private val lateDisplayRelease = HashSet<Int>()
+    private val lingeringDisplayReleases = ArrayList<() -> Unit>()
     // endregion
 
     // region input
@@ -1312,7 +1243,7 @@ internal abstract class CompositedWindowShell(
      * maximum-refresh-rate option is on; null keeps the 60 Hz default.
      */
     private fun applicationDisplayRefreshRate(): Float? {
-        if (!maxRateAppDisplays || !DisplayEnvironmentSettings(service).maximumMirrorRefreshRateEnabled()) return null
+        if (!maxRateAppDisplays) return null
         val panel = service.getSystemService(DisplayManager::class.java)
             .getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return null
         val mode = panel.mode
@@ -1323,1388 +1254,147 @@ internal abstract class CompositedWindowShell(
         )
     }
 
-    // region Linux application windows
-    /** Kickoff entries for the desktop entries of every installed container. */
-    @Volatile private var linuxApps: List<PlasmaApp> = emptyList()
-    private lateinit var linuxPopupLayer: LinuxPopupLayer
-    private var linuxDisplayRate = 0f
-    private fun linuxRefreshRate(): Float = service.getSystemService(DisplayManager::class.java)
-        .getDisplay(displayId)?.refreshRate?.takeIf { it.isFinite() && it > 0f } ?: 60f
-
-    private fun syncLinuxDisplays(force: Boolean = false) {
-        val rate = linuxRefreshRate()
-        if (!force && kotlin.math.abs(rate - linuxDisplayRate) < .01f) return
-        val linux = LinuxContainerClient.service() ?: return
-        linuxDisplayRate = rate
-        val containers = windows.filter { it.linuxXid != 0 }.mapNotNull { it.linuxContainer } + linuxTrayItems.values.map { it.container }
-        containers.distinct().forEach { id -> queueLinuxDisplay(id, true, width, height, densityDpi, rate) }
-        windows.filter { it.linuxContainer != null && it.linuxXid == 0 }.forEach { window ->
-            queueLinuxDisplay(window.linuxContainer!!, false, window.clientWidth(), window.clientHeight(titleHeight), densityDpi, rate)
-        }
-    }
-
-    private val linuxTrayItems = LinkedHashMap<Pair<String, String>, PlasmaLinuxTrayItem>()
-    private var linuxTrayOverflow: TrayOverflowApplet? = null
-
-    private fun updateLinuxTray() {
-        if (popupKind == "tray:${TrayItem.EXPAND}") linuxTrayOverflow?.updateLinuxItems(linuxTrayItems.values.toList())
-        invalidateDesktopPanel()
-    }
-
-    private fun invokeLinuxTray(item: PlasmaLinuxTrayItem, button: Int, x: Float, y: Float) {
-        inputExecutor.execute { LinuxContainerClient.service()?.runCatching { trayAction(item.container, item.key, button, x.roundToInt(), y.roundToInt()) } }
-    }
-
-    private fun showLinuxTrayMenu(container: String, key: String, entries: JSONArray, x: Float, y: Float) {
-        var separator = false
-        val menu = buildList {
-            for (i in 0 until entries.length()) {
-                val item = entries.optJSONObject(i) ?: continue
-                if (item.optBoolean("separator")) { separator = true; continue }
-                val children = item.optJSONArray("children") ?: JSONArray()
-                val label = item.optString("label").replace(Regex("_(.)"), "$1")
-                add(MenuItem(label + if (children.length() > 0) " ›" else "",
-                    checked = if (item.has("checked")) item.optBoolean("checked") else null,
-                    enabled = item.optBoolean("enabled", true), separatorBefore = separator) {
-                    if (children.length() > 0) showLinuxTrayMenu(container, key, children, x, y)
-                    else invokeLinuxTray(PlasmaLinuxTrayItem(container, "$key#menu=${item.optInt("id")}", label, null), 1, x, y)
-                })
-                separator = false
-            }
-        }
-        if (menu.isNotEmpty()) showMenu(menu, x, y, kind = "linux-tray-menu", above = true)
-    }
-
-
-    private val linuxListener = object : LinuxContainerClient.Listener {
-        override fun onConnectionChanged(connected: Boolean) {
-            if (!connected) { linuxTrayItems.clear(); updateLinuxTray() }
-            // A connection made (or remade) after the shell started brings the Linux category.
-            else if (running) refreshLinuxApps(resumeWindows = false)
-        }
-
-        override fun onWindowEvent(containerId: String, event: JSONObject) {
-            if (running) handleLinuxWindowEvent(containerId, event)
-        }
-
-        override fun onContainersChanged() {
-            if (running) refreshLinuxApps(resumeWindows = false)
-        }
-
-        override fun onNotification(containerId: String, event: JSONObject) {
-            if (!running) return
-            val key = "linux:$containerId:${event.optString("key")}"
-            when (event.optString("type")) {
-                "notify" -> NotificationCenter.put(DextopNotification(
-                    key = key, linux = true,
-                    app = event.optString("app").ifBlank { "Linux" },
-                    title = event.optString("summary"), text = event.optString("body"),
-                    time = event.optLong("time", System.currentTimeMillis()),
-                    icon = linuxApps.firstOrNull { app ->
-                        app.packageName.startsWith("$LINUX_APP_PREFIX$containerId:") &&
-                            app.label.equals(event.optString("app"), ignoreCase = true)
-                    }?.icon,
-                    owner = containerId, clearable = true,
-                ))
-                "close" -> NotificationCenter.remove(key)
-            }
-        }
-
-        override fun onClipboard(containerId: String, text: String) {
-            if (!running || !moe.n4tsu.dextop.linux.LinuxClipboard.enabled(service)) return
-            lastLinuxClipboard = text
-            runCatching {
-                service.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("Linux", text))
-            }.onFailure { host.log("Plasma v2 Linux clipboard to Android failed: ${it.message}") }
-        }
-    }
-
-    private val notificationsChanged: () -> Unit = { invalidateDesktopPanel() }
-
-    /** Lets Dextop read Android's notifications for the tray (granted through the privileged shell). */
-    private fun enableNotificationAccess() {
-        val component = DextopNotificationListener.component(service).flattenToString()
-        systemExecutor.execute {
-            runCatching { host.privilegedCommand("cmd", "notification", "allow_listener", component) }
-        }
-    }
+    private fun taskKey(window: V2Window): String = window.packageName
 
     override fun openNotification(item: DextopNotification) {
         dismissPopup()
-        if (item.linux) {
-            val (containerId, key) = item.key.removePrefix("linux:").split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-            LinuxContainerClient.service()?.runCatching { notificationAction(containerId, key, "default") }
-            windows.filter { it.linuxContainer == containerId && !it.closing }.maxByOrNull { it.lastActivated }?.let(::activate)
-            NotificationCenter.remove(item.key)
-        } else {
-            // The app opens in (or raises) its Plasma window.
+        val intent = item.contentIntent ?: DextopNotificationListener.contentIntent(item.key)
+        if (intent != null) {
+            runCatching { intent.send() }
+        } else if (item.owner.isNotEmpty()) {
             launch(item.owner)
         }
     }
 
     override fun dismissNotification(item: DextopNotification) {
-        if (item.linux) {
-            val (containerId, key) = item.key.removePrefix("linux:").split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-            LinuxContainerClient.service()?.runCatching { notificationAction(containerId, key, "dismiss") }
-            NotificationCenter.remove(item.key)
-        } else {
-            DextopNotificationListener.cancel(item.key)
-        }
+        if (item.linux) NotificationCenter.remove(item.key)
+        else DextopNotificationListener.cancel(item.key)
     }
 
-    /** Clipboard text last exchanged with Linux, so it is not sent back and forth. */
-    private var lastLinuxClipboard: String? = null
+    @Volatile private var capturedInputWindowId = -1
+    private var capturedCursorX = 0f
+    private var capturedCursorY = 0f
+    private var capturedButtons = 0
+    private var lastAutoFocusEditableAt = 0L
+    private var lastAutoFocusEditableDisplay = -1
 
-    /**
-     * Gives Linux the Android clipboard before a paste. Android lets Dextop
-     * read it here because a Dextop window has input focus.
-     */
-    private fun syncClipboardToLinux(containerId: String) {
-        if (!moe.n4tsu.dextop.linux.LinuxClipboard.enabled(service)) return
-        val text = runCatching {
-            service.getSystemService(ClipboardManager::class.java).primaryClip
-                ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(service)?.toString()
-        }.getOrNull() ?: return
-        if (text.isEmpty() || text == lastLinuxClipboard) return
-        lastLinuxClipboard = text
-        LinuxContainerClient.service()?.runCatching { setClipboard(containerId, text) }
-    }
-
-    /** Linux is set up: its first setup ran, or (before that existed) the old Linux switch was on. */
-    private fun linuxEnabled(): Boolean =
-        service.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).let {
-            it.getBoolean("flutter.linux_first_run_done", false) || it.getBoolean("flutter.linux_enabled", false)
-        } ||
-            // Containers outlive Dextop's own settings (reinstalled, data cleared): a running Linux
-            // service or a list from an earlier session means Linux is in use.
-            LinuxContainerClient.service() != null || linuxAppsCache.isFile
-
-    /**
-     * Loads the preferred installed container's applications for Kickoff. With
-     * [resumeWindows], application displays still running from an earlier
-     * Plasma session send their windows again.
-     */
-    private var linuxAppsRetries = 0
-
-    /** The last Linux app list from the service (container files are not readable from here). */
-    private val linuxAppsCache get() = java.io.File(service.filesDir, "plasma-linux-apps.json")
-
-    private fun linuxAppsFrom(listing: JSONArray, resources: android.content.res.Resources, fallback: Int): List<PlasmaApp> {
-        val containers = (0 until listing.length()).map(listing::getJSONObject)
-        val preferred = LinuxModeContainers.preferred(service, LinuxExecutionMode.read(service))
-        val selected = LinuxAppContainers.select(containers.map { it.getString("id") }, preferred)
-        return containers.filter { it.getString("id") == selected }.take(1).flatMap { container ->
-            val id = container.getString("id")
-            val entries = container.optJSONArray("entries") ?: JSONArray()
-            (0 until entries.length()).map(entries::getJSONObject).map { entry ->
-                val name = entry.optString("name")
-                val icon = entry.optString("icon").takeIf { it.isNotEmpty() }?.let { encoded ->
-                    runCatching {
-                        val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
-                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            ?.let { android.graphics.drawable.BitmapDrawable(resources, it) }
-                    }.getOrNull()
-                } ?: GlyphDrawable(Glyph.WINDOW, fallback)
-                PlasmaApp(
-                    "$LINUX_APP_PREFIX$id:${entry.optString("id")}",
-                    name,
-                    icon, LINUX_APP_CATEGORY, entry.optString("startupWMClass"),
-                )
-            }
-        }
-    }
-
-    /** The menu gets the last known Linux apps at once; the service's answer replaces them later. */
-    private fun loadLinuxAppsCache() {
-        if (!linuxEnabled()) return
-        val resources = service.resources
-        val fallback = palette.text
-        Thread({
-            val apps = runCatching { linuxAppsFrom(JSONArray(linuxAppsCache.readText()), resources, fallback) }.getOrNull()
-            if (!apps.isNullOrEmpty()) handler.post {
-                if (!running || linuxApps.isNotEmpty()) return@post
-                linuxApps = apps
-                kickoff?.appsChanged()
-                if (autoMode) autoUi?.refreshPage()
-                invalidateDesktopPanel()
-            }
-        }, "DextopPlasmaLinuxApps").apply { isDaemon = true; start() }
-    }
-
-    /**
-     * Starts the default container's application display once the menu has its apps, so the
-     * first Linux app opens as fast as later ones instead of waiting seconds for the display.
-     */
-    private fun prewarmLinux() {
-        val screenWidth = width
-        val screenHeight = height
-        val dpi = densityDpi
-        LinuxContainerClient.call(service, { linux ->
-            val containers = JSONArray(linux.listContainers())
-            val installed = (0 until containers.length()).map(containers::getJSONObject)
-                .filter { it.optString("state") == "installed" }
-            val preferred = runCatching { JSONObject(linux.linuxSettings()).optString("defaultContainer") }.getOrDefault("")
-            val selected = LinuxAppContainers.select(installed.map { it.getString("id") }, preferred)
-            installed.firstOrNull { it.optString("id") == selected }
-                ?.takeIf { !it.optBoolean("appsRunning") }?.let { container ->
-                    val id = container.getString("id")
-                    linux.startApps(id, screenWidth, screenHeight, dpi)
-                    linux.updateDisplay(id, true, screenWidth, screenHeight, dpi, linuxRefreshRate())
-                }
-        }, {}) { error -> host.log("Plasma v2 Linux prewarm failed: ${error.message}") }
-    }
-
-    private fun refreshLinuxApps(resumeWindows: Boolean) {
-        // The Android execution mode needs no privilege; ask with this context, not the client's
-        // last one, which is unset until something has connected.
-        if (!linuxEnabled()) {
-            host.log("Plasma v2 Linux applications: Linux is not set up")
-            linuxApps = emptyList()
-            desktopContainerId = null
+    private fun toggleDirectInputCapture(window: V2Window) {
+        if (capturedInputWindowId == window.id) {
+            releaseDirectInputCapture()
             return
         }
-        if (!LinuxContainerClient.privilegeAvailable(service)) {
-            // Built-in access may arrive moments after the desktop starts; the cached list stays.
-            host.log("Plasma v2 Linux applications: access not available yet")
-            if (linuxAppsRetries++ < 6) handler.postDelayed({ if (running) refreshLinuxApps(resumeWindows) },
-                1_000L shl linuxAppsRetries.coerceAtMost(4))
-            return
-        }
-        val locale = java.util.Locale.getDefault().toLanguageTag()
-        val resources = service.resources
-        val fallback = palette.text
-        val screenWidth = width
-        val screenHeight = height
-        val dpi = densityDpi
-        LinuxContainerClient.call(service, { linux ->
-            val containers = JSONArray(linux.listContainers())
-            val installed = (0 until containers.length()).map(containers::getJSONObject)
-                .filter { it.optString("state") == "installed" }
-            if (resumeWindows) {
-                installed.filter { it.optBoolean("appsRunning") }.forEach { container ->
-                    runCatching {
-                        val id = container.getString("id")
-                        linux.startApps(id, screenWidth, screenHeight, dpi)
-                        linux.updateDisplay(id, true, screenWidth, screenHeight, dpi, linuxRefreshRate())
-                    }
-                }
-            }
-            val mode = LinuxExecutionMode.read(service)
-            val settings = linux.linuxSettings()
-            LinuxModeContainers.rememberSettings(service, mode, settings)
-            val preferred = JSONObject(settings).optString("defaultContainer")
-            val selected = LinuxAppContainers.select(installed.map { it.getString("id") }, preferred)
-            val shown = installed.filter { it.optString("id") == selected }.take(1)
-
-            desktopContainerId = (shown.firstOrNull { it.optString("id") == preferred } ?: shown.firstOrNull())?.getString("id")
-            BookStore.pruneLinuxDesktopCache(service, installed.map { it.getString("id") }.toSet())
-            val listing = JSONArray()
-            shown.forEach { container ->
-                val id = container.getString("id")
-                val entries = runCatching { JSONArray(linux.listApps(id, locale)) }.getOrNull() ?: return@forEach
-                listing.put(JSONObject().put("id", id).put("name", container.optString("name")).put("entries", entries))
-            }
-            // Kept for the next start, which then shows the menu without waiting for the service.
-            runCatching { linuxAppsCache.writeText(listing.toString()) }
-            linuxAppsFrom(listing, resources, fallback)
-        }, { apps ->
-            linuxApps = apps
-            bookUi?.refreshLinuxDesktop()
-            linuxAppsRetries = 0
-            kickoff?.appsChanged()
-            if (resumeWindows) prewarmLinux()
-            if (autoMode) autoUi?.refreshPage()
-            windows.filter { it.linuxXid != 0 }.forEach { window ->
-                window.icon = linuxWindowIconFor(window)
-                window.view.titleBar.invalidate()
-            }
-            invalidateDesktopPanel()
-        }) { error ->
-            host.log("Plasma v2 Linux applications unavailable: ${error.message}")
-            // The Linux service may still be connecting (or switching mode) when the shell
-            // starts; without a retry the menu would lack the Linux category until a container
-            // changes.
-            if (linuxAppsRetries++ < 6) handler.postDelayed({ if (running) refreshLinuxApps(resumeWindows) },
-                1_000L shl linuxAppsRetries.coerceAtMost(4))
-        }
+        releaseDirectInputCapture()
+        activate(window)
+        capturedInputWindowId = window.id
+        capturedCursorX = (window.displayWidth / 2f).coerceAtLeast(1f)
+        capturedCursorY = (window.displayHeight / 2f).coerceAtLeast(1f)
+        capturedButtons = 0
+        window.view.content.requestFocus()
+        runCatching { window.view.content.requestPointerCapture() }
+        focusWindowDisplay(window)
+        host.log("Direct mouse & keyboard capture enabled for window ${window.id} (Ctrl+Alt+G to release)")
     }
 
-    private val linuxLaunchClicked = HashMap<String, Long>()
-
-    /**
-     * A Linux application being launched: its Kickoff entry and the window that shows it
-     * starting. That window becomes the application's own when its X window maps, so the
-     * window, its task-manager entry and icon stay the same from the click on.
-     */
-    private class LinuxLaunch(val key: String, val containerId: String, val desktopId: String, val window: V2Window)
-
-    private val linuxLaunches = ArrayList<LinuxLaunch>()
-
-    /**
-     * The launch a newly mapped top-level X window answers, or null (a window of an app already
-     * running, or of another app). It must be of the launched entry's class; with no class to go
-     * by, it answers the only pending launch of its container, unless a running window has its class.
-     */
-    private fun linuxLaunchFor(containerId: String, event: JSONObject): LinuxLaunch? {
-        linuxLaunches.removeAll { it.window.closing || !windows.contains(it.window) || it.window.linuxXid != 0 }
-        val pending = linuxLaunches.filter { it.containerId == containerId }
-        if (pending.isEmpty() || event.optInt("transientFor") != 0) return null
-        val wmClass = event.optString("class")
-        val entry = linuxAppFor(containerId, wmClass)?.packageName
-        if (entry != null) return pending.firstOrNull { it.key == entry }
-        val classTaken = wmClass.isNotEmpty() && windows.any {
-            it.linuxContainer == containerId && it.linuxXid != 0 && it.linuxWMClass.equals(wmClass, ignoreCase = true)
+    private fun releaseDirectInputCapture() {
+        val prevId = capturedInputWindowId
+        if (prevId < 0) return
+        capturedInputWindowId = -1
+        capturedButtons = 0
+        windows.firstOrNull { it.id == prevId }?.let { win ->
+            runCatching { win.view.content.releasePointerCapture() }
         }
-        return pending.singleOrNull()?.takeIf { !classTaken }
+        host.log("Direct mouse & keyboard capture released for window $prevId")
     }
 
-    private fun launchLinuxApp(packageName: String, label: String? = null, newInstance: Boolean = false, showLaunchStatus: Boolean = true) {
-        // As for Android-window launches: the foreground service keeps the session alive and online.
-        moe.n4tsu.dextop.linux.LinuxSessionService.start(service)
-        val (containerId, desktopId) = packageName.removePrefix(LINUX_APP_PREFIX).split(':', limit = 2)
-            .takeIf { it.size == 2 } ?: return
-        if (!newInstance) {
-            val app = linuxApps.firstOrNull { it.packageName == packageName }
-            windows.filter { !it.closing && taskKey(it) == packageName }
-                .maxWithOrNull(compareBy<V2Window> {
-                    moe.n4tsu.dextop.linux.LinuxWindowIdentity.score(it.linuxWMClass, it.title, desktopId, app?.label, app?.startupWMClass.orEmpty())
-                }.thenBy { it.lastActivated })?.let { activate(it); return }
-        }
-        if (desktopId == LinuxSteam.STEAM_MODE_ENTRY) {
-            launchSteamMode(containerId, packageName)
-            return
-        }
-        // File-open requests may be handled by an existing file-manager window.
-        var launchWindow: V2Window? = null
-        if (showLaunchStatus) {
-            val app = linuxApps.firstOrNull { it.packageName == packageName }
-            val placeholder = createWindow("linux-launch:$containerId:$desktopId", Rect(workArea()).apply { inset(width() / 12, height() / 12) })
-            val name = label ?: app?.label ?: desktopId
-            launchWindow = placeholder
-            placeholder.title = name
-            placeholder.icon = app?.icon ?: placeholder.icon
-            placeholder.linuxLaunchKey = packageName
-            placeholder.view.titleBar.invalidate()
-            placeholder.view.showStatus(moe.n4tsu.dextop.InlineStrings.format(moe.n4tsu.dextop.localText("uiStarting0"), name))
-            linuxLaunches += LinuxLaunch(packageName, containerId, desktopId, placeholder)
-            invalidateDesktopPanel()
-            root.postDelayed({
-                if (!placeholder.closing && windows.contains(placeholder) && placeholder.linuxXid == 0) {
-                    LinuxContainerClient.call(service, { it.runtimeLogs(containerId) }, { logs ->
-                        if (!placeholder.closing && placeholder.linuxXid == 0) placeholder.view.showError(moe.n4tsu.dextop.localText("uiApplicationDidNotOpenAWindowWithin30Seconds") + "\n$logs")
-                    }) { error -> if (!placeholder.closing && placeholder.linuxXid == 0) placeholder.view.showError(error.message ?: error.toString()) }
-                }
-            }, 30_000)
-        }
-        fun phase(key: String) = root.post {
-            launchWindow?.takeIf { !it.closing && it.linuxXid == 0 }?.view
-                ?.showStatus(moe.n4tsu.dextop.localText(key))
-        }
-        phase("uiConnectingToTheLinuxService3e564d0d")
-        val screenWidth = width
-        val screenHeight = height
-        val dpi = densityDpi
-        // Where the time goes between the click and the window (logcat DextopLaunch).
-        val clicked = SystemClock.uptimeMillis()
-        linuxLaunchClicked[containerId] = clicked
-        LinuxContainerClient.call(service, { linux ->
-            val queued = SystemClock.uptimeMillis()
-            phase("uiStartingTheContainer")
-            linux.startApps(containerId, screenWidth, screenHeight, dpi)
-            val started = SystemClock.uptimeMillis()
-            phase("uiConfiguringTheDisplay")
-            linux.updateDisplay(containerId, true, screenWidth, screenHeight, dpi, linuxRefreshRate())
-            val updated = SystemClock.uptimeMillis()
-            phase("uiStartingTheApp")
-            linux.launchFramedApp(containerId, desktopId)
-            phase("uiWaitingForTheApplicationWindow")
-            Log.i("DextopLaunch", "plasma $desktopId queue=${queued - clicked}ms startApps=${started - queued}ms " +
-                "updateDisplay=${updated - started}ms launch=${SystemClock.uptimeMillis() - updated}ms")
-        }, {}) { error -> showLinuxError(containerId, error.message ?: error.toString(), false) }
-    }
-
-    private fun showLinuxError(id: String, message: String, desktop: Boolean = true) {
-        root.post {
-            if (!running) return@post
-            val steamMode = steamModeWindow(id)
-            if (!desktop && steamMode != null) {
-                steamCovers[steamMode.id]?.fail(t("nativeSteamModeFailed"), message)
-                return@post
-            }
-            val existing = windows.firstOrNull { (it.packageName.startsWith("linux-launch:$id:") || it.packageName == "linux-error:$id") && !it.closing }
-                ?: windows.firstOrNull { desktop && it.linuxContainer == id && it.linuxXid == 0 && !it.closing }
-            val window = existing ?: createWindow("linux-error:$id", Rect(workArea()).apply { inset(width() / 12, height() / 12) }).also {
-                it.title = "Linux"
-                it.view.titleBar.invalidate()
-            }
-            window.view.showError(message)
-        }
-    }
-
-    // Steam Deck Mode: one Dextop window holds gamescope and every other Steam window of the
-    // session, behind DroidDeck-style start and end screens, so nothing of it opens loose.
-    private val steamCovers = HashMap<Int, SteamModeCover>()
-    private val steamLayers = HashMap<Int, SteamModeLayer>()
-    /** Steam Deck Mode windows whose launcher is being (re)started; their old log is not read. */
-    private val steamStarting = HashSet<Int>()
-    private val steamReady = HashSet<Int>()
-    private val steamFrameCounts = HashMap<Int, Long>()
-    private val steamDiagnosticAt = HashMap<Int, Long>()
-    override fun onContentFrame(window: V2Window) {
-        if (window.linuxAwaitingFirstFrame && window.linuxXid != 0) {
-            window.linuxAwaitingFirstFrame = false
-            window.view.showStatus(null)
-        }
-        if (window.steamMode == null) return
-        steamReady += window.id
-        steamCovers[window.id]?.takeIf { !it.ended }?.dismiss()
-        val count = (steamFrameCounts[window.id] ?: 0L) + 1
-        steamFrameCounts[window.id] = count
-        if (count == 1L || count == 8L) {
-            // A bounded pixel summary diagnoses black buffers without recording window contents.
-            window.view.content.getBitmap(16, 16)?.let { bitmap ->
-                val pixels = IntArray(256)
-                bitmap.getPixels(pixels, 0, 16, 0, 0, 16, 16)
-                val colored = pixels.count { (it and 0x00ffffff) > 0x00080808 }
-                val opaque = pixels.count { (it ushr 24) > 240 }
-                bitmap.recycle()
-                android.util.Log.i(TAG, "Steam buffer id=${window.id} frame=$count colored=$colored/256 opaque=$opaque/256")
-            }
-        }
-    }
-    private fun logSteamPresentation(window: V2Window) {
-        val now = SystemClock.uptimeMillis()
-        if (now - (steamDiagnosticAt[window.id] ?: 0L) < 5000L) return
-        steamDiagnosticAt[window.id] = now
-        val content = window.view.content
-        android.util.Log.i(TAG, "Steam presentation id=${window.id} container=${window.steamMode} xid=${window.linuxXid} " +
-            "shown=${window.view.isShown} alpha=${window.view.alpha} frame=${window.frame} " +
-            "output=${if (window.view.usesDeckSurface) "SurfaceControl" else "TextureView"} texture=${content.isAvailable}/${content.width}x${content.height} " +
-            "surface=${window.surface?.isValid} consumed=${steamFrameCounts[window.id] ?: 0L} " +
-            "cover=${steamCovers[window.id]?.showing} ready=${window.id in steamReady} " +
-            "autoPage=${autoUi?.pageDiagnostic} active=$activeId " +
-            "coverView=${steamCovers[window.id]?.visibility}/${steamCovers[window.id]?.alpha} " +
-            "children=${steamLayers[window.id]?.diagnostic()}")
-    }
-
-    private fun steamModeWindow(containerId: String) = windows.firstOrNull { it.steamMode == containerId && !it.closing }
-
-    private fun launchSteamMode(containerId: String, packageName: String) {
-        steamModeWindow(containerId)?.let { activate(it); return }
-        val icon = linuxApps.firstOrNull { it.packageName == packageName }?.icon
-        val window = createWindow("linux-steammode:$containerId", Rect(workArea()))
-        window.steamMode = containerId
-        if (autoMode) window.view.enableAutoDeckSurface()
-        window.title = t("nativeSteamModeTitle")
-        window.icon = icon
-        window.view.titleBar.invalidate()
-        val cover = SteamModeCover(window.view.context, icon, onRestart = { restartSteamMode(window) }, onClose = { close(window) })
-        val layer = SteamModeLayer(window.view.context, containerId)
-        window.view.contentFrame.addView(cover, FrameLayout.LayoutParams(-1, -1))
-        window.view.contentFrame.addView(layer, FrameLayout.LayoutParams(-1, -1))
-        steamCovers[window.id] = cover
-        steamLayers[window.id] = layer
-        startSteamMode(window, stopFirst = false)
-        pollSteamMode(window)
-        invalidateDesktopPanel()
-    }
-
-    private fun startSteamMode(window: V2Window, stopFirst: Boolean) {
-        val containerId = window.steamMode ?: return
-        val screenWidth = width
-        val screenHeight = height
-        val dpi = densityDpi
-        val padState = controllerState()
-        val deckRate = if (autoMode && service.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                .getBoolean("flutter.android_auto_deck_30fps", false)) "30\n" else "0\n"
-        val deckVsync = if (autoMode && !service.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                .getBoolean("flutter.android_auto_deck_vsync", true)) "0\n" else "1\n"
-        // gamescope and its games take the window's own size (even, as video modes are).
-        val contentWidth = window.view.content.width.takeIf { it > 0 } ?: window.clientWidth()
-        val contentHeight = window.view.content.height.takeIf { it > 0 } ?: window.clientHeight(titleHeight)
-        val size = "${contentWidth.coerceAtLeast(640) and 1.inv()} ${contentHeight.coerceAtLeast(360) and 1.inv()}\n"
-        steamReady -= window.id
-        steamStarting += window.id
-        LinuxContainerClient.call(service, { linux ->
-            if (stopFirst) linux.runCommand(containerId, LinuxSteam.STEAM_MODE_STOP, 20)
-            linux.guestLog(containerId, LinuxSteam.STEAM_MODE_LOG, 0, true)
-            runCatching { linux.setGuestState(containerId, LinuxSteam.STEAM_PADS_STATE, padState) }
-            runCatching { linux.setGuestState(containerId, LinuxSteam.STEAM_MODE_SIZE, size) }
-            linux.setGuestState(containerId, LinuxSteam.STEAM_MODE_RATE, deckRate)
-            linux.setGuestState(containerId, LinuxSteam.STEAM_MODE_VSYNC, deckVsync)
-            LinuxContainerClient.prepareDeckAudio(linux, containerId)
-            linux.startApps(containerId, screenWidth, screenHeight, dpi)
-            linux.updateDisplay(containerId, true, screenWidth, screenHeight, dpi, linuxRefreshRate())
-            linux.launchFramedApp(containerId, LinuxSteam.STEAM_MODE_ENTRY)
-        }, { steamStarting -= window.id }) { error ->
-            LinuxContainerClient.releaseDeckAudio(containerId)
-            steamStarting -= window.id
-            steamCovers[window.id]?.fail(t("nativeSteamModeFailed"), error.message ?: error.toString())
-        }
-    }
-
-    /** Follows the launcher's log until the window goes: steps on the cover, then the Deck interface. */
-    private fun pollSteamMode(window: V2Window) {
-        val containerId = window.steamMode ?: return
-        if (window.closing || window !in windows) return
-        val next = { delay: Long -> root.postDelayed({ pollSteamMode(window) }, delay) }
-        if (window.id in steamStarting) { next(500L); return }
-        LinuxContainerClient.call(service, { it.guestLog(containerId, LinuxSteam.STEAM_MODE_LOG, 48 * 1024, false) }, { text ->
-            val cover = steamCovers[window.id] ?: return@call
-            val progress = if (window.id in steamStarting) null else SteamModeProgress.parse(text)
-            if (progress?.ready == true) steamReady += window.id
-            when {
-                progress == null && window.id in steamReady && window.linuxXid != 0 -> cover.dismiss()
-                progress == null -> Unit
-                // Shut Down in Steam's power menu.
-                progress.exit == 0 -> { closeWindowNow(window); return@call }
-                progress.exit != null -> cover.fail(t("nativeSteamModeFailed"), progress.tail)
-                window.id in steamReady && window.linuxXid != 0 -> cover.dismiss()
-                else -> cover.update(progress)
-            }
-            logSteamPresentation(window)
-            next(if (cover.showing) 700L else 2000L)
-        }) { next(2000L) }
-    }
-
-    private fun restartSteamMode(window: V2Window) {
-        steamCovers[window.id]?.restart()
-        startSteamMode(window, stopFirst = true)
-    }
-
-    private fun stopSteamMode(window: V2Window) {
-        val containerId = window.steamMode ?: return
-        LinuxContainerClient.call(service, { it.runCommand(containerId, LinuxSteam.STEAM_MODE_STOP, 20) }, {}) {}
-        closeWindowNow(window)
-    }
-
-    /** gamescope becomes the wrapper's content; any other Steam window is shown inside the wrapper. */
-    private fun adoptSteamModeClient(wrapper: V2Window, containerId: String, xid: Int, event: JSONObject, bounds: Rect): Boolean {
-        val name = (event.optString("class") + " " + event.optString("title")).trim().lowercase()
-        if (wrapper.linuxXid == xid && wrapper.linuxContainer == containerId) return true
-        val gamescope = event.optBoolean("deck") || "gamescope" in name || wrapper.linuxXid == 0 && name.isEmpty()
-        if (!gamescope && "steam" !in name) return false
-        if (gamescope && wrapper.linuxXid == 0) {
-            // A late app_id can promote a previously unknown Steam child.
-            steamLayers[wrapper.id]?.remove(xid)
-            android.util.Log.i(TAG, "Deck primary attached wrapper=${wrapper.id} container=$containerId xid=$xid class=${event.optString("class")} authenticated=${event.optBoolean("deck")}")
-            wrapper.linuxContainer = containerId
-            wrapper.linuxXid = xid
-            wrapper.linuxWMClass = event.optString("class")
-            wrapper.linuxWidth = bounds.width()
-            wrapper.linuxHeight = bounds.height()
-            wrapper.view.refreshDecorations()
-            wrapper.surface?.let { attachLinuxWindow(wrapper, it) }
-            LinuxContainerClient.service()?.runCatching { activateWindow(containerId, xid) }
-            if (autoMode && activeId == wrapper.id && autoUi?.pageDiagnostic == "none") resumeAutoInput()
-        } else {
-            steamLayers[wrapper.id]?.show(xid, bounds)
-        }
-        return true
-    }
-
-    /** gamescope went away: the cover stays up until the log says how the mode ended. */
-    private fun steamModeContentGone(window: V2Window) {
-        val containerId = window.linuxContainer ?: return
-        LinuxContainerClient.service()?.runCatching { detachWindow(containerId, window.linuxXid) }
-        window.linuxXid = 0
-        window.linuxContainer = null
-        steamReady -= window.id
-        steamCovers[window.id]?.stopping()
-    }
-
-    /** Events of Steam windows drawn inside a Steam Deck Mode window; false for every other window. */
-    private fun steamModeChildEvent(containerId: String, xid: Int, type: String, bounds: Rect): Boolean {
-        val layer = steamLayers.values.firstOrNull { it.containerId == containerId && it.has(xid) } ?: return false
-        when (type) {
-            "configure", "client-configure" -> layer.place(xid, bounds)
-            "activate" -> layer.raise(xid)
-            "unmap" -> layer.remove(xid)
-        }
-        return true
-    }
-
-    /** Steam windows besides gamescope (updaters, dialogs), drawn inside their Steam Deck Mode window, centred. */
-    private inner class SteamModeLayer(context: Context, val containerId: String) : FrameLayout(context) {
-        private inner class Client(val xid: Int) : android.view.TextureView(context) {
-            val pointer = LinuxPointerState()
-            var surface: Surface? = null
-            var bufferWidth = 1
-            var bufferHeight = 1
-
-            init {
-                isOpaque = false
-                surfaceTextureListener = object : SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(texture: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                        val created = Surface(texture)
-                        surface = created
-                        LinuxContainerClient.call(service, { it.attachWindow(containerId, xid, created) }, {}) {}
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, w: Int, h: Int) = Unit
-
-                    override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean {
-                        LinuxContainerClient.service()?.runCatching { detachWindow(containerId, xid) }
-                        surface?.release()
-                        surface = null
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) = Unit
-                }
-                val forward = { event: MotionEvent ->
-                    val linux = LinuxContainerClient.service()
-                    if (linux != null && width > 0 && height > 0) {
-                        forwardLinuxPointer(
-                            event, (event.x * bufferWidth / width).roundToInt(), (event.y * bufferHeight / height).roundToInt(), pointer,
-                            send = { action, x, y, button -> linux.windowPointer(containerId, xid, action, x, y, button) },
-                            scroll = { dx, dy -> linux.windowScroll(containerId, xid, (event.x * bufferWidth / width).roundToInt(), (event.y * bufferHeight / height).roundToInt(), dx, dy) },
-                            key = { code, down -> linux.key("$containerId#apps", code, down) },
-                        )
-                    }
-                    true
-                }
-                setOnTouchListener { _, event -> forward(event) }
-                setOnHoverListener { _, event -> forward(event) }
-                setOnGenericMotionListener { _, event -> forward(event) }
-            }
-        }
-
-        private val clients = LinkedHashMap<Int, Client>()
-
-        fun diagnostic() = clients.values.joinToString { "${it.xid}:${it.width}x${it.height}:${it.isShown}" }
-        fun has(xid: Int) = xid in clients
-
-        fun show(xid: Int, bounds: Rect) {
-            val client = clients.getOrPut(xid) { Client(xid).also { addView(it, LayoutParams(1, 1, Gravity.CENTER)) } }
-            place(xid, bounds)
-            client.bringToFront()
-        }
-
-        fun place(xid: Int, bounds: Rect) {
-            val client = clients[xid] ?: return
-            client.bufferWidth = bounds.width().coerceAtLeast(1)
-            client.bufferHeight = bounds.height().coerceAtLeast(1)
-            fit(client)
-        }
-
-        fun raise(xid: Int) { clients[xid]?.bringToFront() }
-
-        fun remove(xid: Int) { clients.remove(xid)?.let(::removeView) }
-
-        /** Native size, shrunk to fit inside the window with a margin. */
-        private fun fit(client: Client) {
-            if (width <= 0 || height <= 0) { post { if (clients[client.xid] === client) fit(client) }; return }
-            val scale = minOf(1f, width * .92f / client.bufferWidth, height * .92f / client.bufferHeight)
-            val params = client.layoutParams as LayoutParams
-            val w = (client.bufferWidth * scale).roundToInt().coerceAtLeast(1)
-            val h = (client.bufferHeight * scale).roundToInt().coerceAtLeast(1)
-            if (params.width != w || params.height != h) {
-                params.width = w
-                params.height = h
-                client.layoutParams = params
-            }
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            clients.values.forEach(::fit)
-        }
-    }
-
-    private fun linuxWindow(containerId: String, xid: Int) =
-        windows.firstOrNull { it.linuxContainer == containerId && it.linuxXid == xid && !it.closing }
-
-    private fun handleLinuxWindowEvent(containerId: String, event: JSONObject) {
-        val xid = event.optInt("xid")
-        val popup = event.optBoolean("popup")
-        val bounds = Rect(event.optInt("x"), event.optInt("y"), event.optInt("x") + event.optInt("w"), event.optInt("y") + event.optInt("h"))
-        if (event.optString("type") in setOf("map", "class", "unmap")) {
-            steamModeWindow(containerId)?.let { wrapper ->
-                android.util.Log.i(TAG, "Deck window event wrapper=${wrapper.id} container=$containerId xid=$xid type=${event.optString("type")} class=${event.optString("class")} authenticated=${event.optBoolean("deck")} primary=${wrapper.linuxXid}")
-            }
-        }
-        // xdg_toplevel app_id may arrive after map. Do not swallow this as a
-        // child-property event: the native peer authenticated it as our Deck.
-        if (!popup && event.optBoolean("deck") && event.optString("type") in setOf("map", "class", "title")) {
-            steamModeWindow(containerId)?.let { wrapper ->
-                if (adoptSteamModeClient(wrapper, containerId, xid, event, bounds)) return
-            }
-        }
-        if (!popup && event.optString("type") != "map" && steamModeChildEvent(containerId, xid, event.optString("type"), bounds)) return
-        when (event.optString("type")) {
-            "launch-status" -> linuxLaunches.filter {
-                it.containerId == containerId && it.desktopId == event.optString("desktop") && !it.window.closing && it.window.linuxXid == 0
-            }.forEach { it.window.view.appendStatusLog(event.optString("line")) }
-            "frame" -> linuxWindow(containerId, xid)?.takeIf { it.steamMode != null }?.let { window ->
-                steamReady += window.id
-                steamCovers[window.id]?.takeIf { !it.ended }?.dismiss()
-                android.util.Log.i(TAG, "Deck first frame submitted container=$containerId xid=$xid cover dismissed")
-            }
-            "tray" -> {
-                val key = event.optString("key")
-                linuxTrayItems[containerId to key] = PlasmaLinuxTrayItem(containerId, key, event.optString("title").ifBlank { "Linux" }, decodeLinuxWindowIcon(event.optString("icon")))
-                updateLinuxTray()
-            }
-            "tray-remove" -> { linuxTrayItems.remove(containerId to event.optString("key")); updateLinuxTray() }
-            "tray-menu" -> showLinuxTrayMenu(containerId, event.optString("key"), event.optJSONArray("items") ?: JSONArray(), event.optInt("x").toFloat(), event.optInt("y").toFloat())
-            "error" -> showLinuxError(containerId, event.optString("message"), event.optString("target") != "apps")
-            "reset" -> {
-                linuxTrayItems.keys.removeAll { it.first == containerId }; updateLinuxTray()
-                windows.filter { it.linuxContainer == containerId || it.steamMode == containerId || it.packageName.startsWith("linux-launch:$containerId:") || it.packageName == "linux-error:$containerId" }.toList().forEach(::closeWindowNow)
-            }
-            "map" -> {
-                // A window shown again after a declined close: only when its Plasma window is gone.
-                if (event.optBoolean("reopened") && linuxWindow(containerId, xid) != null) return
-                val steamMode = if (popup) null else steamModeWindow(containerId)
-                if (steamMode != null && adoptSteamModeClient(steamMode, containerId, xid, event, bounds)) return
-                if (!popup) linuxLaunchClicked.remove(containerId)?.let { clicked ->
-                    Log.i("DextopLaunch", "plasma window mapped ${SystemClock.uptimeMillis() - clicked}ms after the click")
-                }
-                when {
-                    popup -> linuxPopupLayer.show(containerId, xid, bounds)
-                    else -> {
-                        val launch = linuxLaunchFor(containerId, event)
-                        if (launch != null) {
-                            linuxLaunches.remove(launch)
-                            mapLinuxWindow(containerId, xid, event, bounds, into = launch.window)
-                        } else mapLinuxWindow(containerId, xid, event, bounds)
-                    }
-                }
-            }
-            "display-config" -> if (!event.optBoolean("apps")) {
-                windows.filter { it.linuxContainer == containerId && it.linuxXid == 0 }.forEach { window ->
-                    window.linuxWidth = event.optInt("w"); window.linuxHeight = event.optInt("h")
-                }
-            }
-            "client-configure" -> linuxWindow(containerId, xid)?.let { clientConfiguredLinuxWindow(it, bounds, updateBuffer = false) }
-            "configure" -> if (popup) linuxPopupLayer.place(containerId, xid, bounds) else linuxWindow(containerId, xid)?.let { window ->
-                if (event.optBoolean("geometryOnly")) {
-                    window.linuxWidth = bounds.width(); window.linuxHeight = bounds.height(); window.view.refreshLinuxViewport()
-                } else clientConfiguredLinuxWindow(window, bounds)
-            }
-            "title" -> linuxWindow(containerId, xid)?.takeIf { it.steamMode == null }?.let { window ->
-                window.title = event.optString("title").ifBlank { window.title }
-                window.view.titleBar.invalidate()
-                invalidateDesktopPanel()
-            }
-            "class" -> linuxWindow(containerId, xid)?.takeIf { it.steamMode == null }?.let { window ->
-                window.linuxWMClass = event.optString("class")
-                window.packageName = "linuxwin:$containerId:${window.linuxWMClass.lowercase()}"
-                window.icon = linuxWindowIconFor(window)
-                window.view.titleBar.invalidate()
-                invalidateDesktopPanel()
-            }
-            "icon" -> linuxWindow(containerId, xid)?.takeIf { it.steamMode == null }?.let { window ->
-                window.linuxWindowIcon = decodeLinuxWindowIcon(event.optString("icon"))
-                window.icon = linuxWindowIconFor(window)
-                window.view.titleBar.invalidate()
-                invalidateDesktopPanel()
-            }
-            "decorations" -> linuxWindow(containerId, xid)?.takeIf { it.steamMode == null }?.let { window ->
-                val oldHeight = window.decorationHeight(titleHeight)
-                window.linuxClientDecorated = !event.optBoolean("decorated", true)
-                window.view.refreshDecorations()
-                val frame = Rect(window.frame)
-                frame.bottom += window.decorationHeight(titleHeight) - oldHeight
-                setFrame(window, if (window.linuxFullscreen) outputOf(window.frame) else clampFrame(frame), resizeDisplay = true)
-            }
-            "minimize" -> linuxWindow(containerId, xid)?.let(::minimize)
-            "maximize" -> linuxWindow(containerId, xid)?.let { window ->
-                if (window.linuxFullscreen) return@let
-                val action = event.optInt("action", 2)
-                if (action == 2 || action == 1 && !window.maximized || action == 0 && window.maximized)
-                    toggleMaximize(window)
-            }
-            "fullscreen" -> linuxWindow(containerId, xid)?.let { setLinuxFullscreen(it, event.optBoolean("enabled")) }
-            "activate" -> linuxWindow(containerId, xid)?.let(::activate)
-            "moveresize" -> linuxWindow(containerId, xid)?.let { window ->
-                val direction = event.optInt("direction", -1)
-                if (direction == 11) {
-                    if (window.linuxMoveResize == 8) endMove(window, 0f, 0f) else endResize(window)
-                    window.linuxMoveResize = -1
-                } else if (direction in 0..8) {
-                    window.linuxMoveResize = direction
-                    // X11 root coordinates do not share Android's origin or scale.
-                    // Continue the same host pointer stream that delivered the press.
-                    val x = window.linuxPressPosition?.x ?: event.optInt("x").toFloat()
-                    val y = window.linuxPressPosition?.y ?: event.optInt("y").toFloat()
-                    if (direction == 8) beginMove(window, x, y) else beginResize(window,
-                        arrayOf(V2Edge.TOP_LEFT, V2Edge.TOP, V2Edge.TOP_RIGHT, V2Edge.RIGHT,
-                            V2Edge.BOTTOM_RIGHT, V2Edge.BOTTOM, V2Edge.BOTTOM_LEFT, V2Edge.LEFT)[direction], x, y)
-                }
-            }
-            "unmap" -> if (popup) linuxPopupLayer.remove(containerId, xid) else linuxWindow(containerId, xid)?.let { window ->
-                if (window.steamMode != null) steamModeContentGone(window) else closeWindowNow(window)
-            }
-        }
-    }
-
-    /** Shows a top-level X window: in [into] (its launch's window) when given, else in a new window. */
-    private fun mapLinuxWindow(containerId: String, xid: Int, event: JSONObject, bounds: Rect, into: V2Window? = null) {
-        if (linuxWindow(containerId, xid) != null) return
-        val area = workArea()
-        val w = bounds.width().coerceIn(dp(160), area.width())
-        val clientDecorated = !event.optBoolean("decorated", true)
-        val h = (bounds.height() + if (clientDecorated) 0 else titleHeight).coerceIn(dp(100), area.height())
-        val parent = event.optInt("transientFor").takeIf { it != 0 }?.let { linuxWindow(containerId, it) }
-        val origin = if (parent != null) {
-            Rect(parent.frame.centerX() - w / 2, parent.frame.centerY() - h / 2, 0, 0)
-        } else {
-            smartPlacement()
-        }
-        val wmClass = event.optString("class")
-        val window = if (into != null) {
-            // The launch's window takes the application: same window, entry and place; it only
-            // takes the application's size, around its own centre.
-            into.packageName = "linuxwin:$containerId:${wmClass.lowercase()}"
-            into.linuxAwaitingFirstFrame = true
-            into.view.showStatus(moe.n4tsu.dextop.localText("uiConnectingTheWindow"))
-            into
-        } else {
-            createWindow("linuxwin:$containerId:${wmClass.lowercase()}", clampFrame(Rect(origin.left, origin.top, origin.left + w, origin.top + h)))
-        }
-        window.linuxContainer = containerId
-        window.linuxXid = xid
-        window.linuxWMClass = wmClass
-        window.linuxClientDecorated = clientDecorated
-        window.linuxWidth = bounds.width()
-        window.linuxHeight = bounds.height()
-        window.view.refreshDecorations()
-        window.title = event.optString("title").ifBlank { wmClass.ifBlank { "Linux" } }
-        window.linuxWindowIcon = decodeLinuxWindowIcon(event.optString("icon"))
-        window.icon = linuxWindowIconFor(window)
-        window.view.titleBar.invalidate()
-        if (into != null) {
-            val c = into.frame
-            animateFrame(window, clampFrame(Rect(c.centerX() - w / 2, c.centerY() - h / 2, c.centerX() - w / 2 + w, c.centerY() - h / 2 + h)))
-            window.surface?.let { attachLinuxWindow(window, it) }
-        }
-        if (event.optBoolean("fullscreen")) setLinuxFullscreen(window, true)
-        LinuxContainerClient.service()?.runCatching { activateWindow(containerId, xid) }
-        invalidateDesktopPanel()
-    }
-
-    private fun decodeLinuxWindowIcon(encoded: String): android.graphics.drawable.Drawable? = runCatching {
-        if (encoded.isEmpty() || encoded.length > 256 * 1024) return null
-        val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
-        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            ?.let { android.graphics.drawable.BitmapDrawable(service.resources, it) }
-    }.getOrNull()
-
-    /** The Kickoff entry of the application whose desktop entry or name matches [wmClass]. */
-    private fun linuxAppFor(containerId: String, wmClass: String): PlasmaApp? {
-        val key = wmClass.lowercase()
-        if (key.isEmpty()) return null
-        val prefix = "$LINUX_APP_PREFIX$containerId:"
-        return linuxApps.firstOrNull { it.packageName.startsWith(prefix) && it.startupWMClass.equals(wmClass, ignoreCase = true) }
-            ?: linuxApps.firstOrNull { app ->
-                app.packageName.startsWith(prefix) &&
-                    (app.packageName.removePrefix(prefix).removeSuffix(".desktop").lowercase().let { it == key || it.endsWith(".$key") || it.endsWith("-$key") } ||
-                        app.label.lowercase().startsWith(key))
-            }
-    }
-
-    /**
-     * A Linux window's icon: its own (_NET_WM_ICON), else that of the Kickoff entry it was
-     * launched from, else the entry matching its class, else a plain window glyph.
-     */
-    private fun linuxWindowIconFor(window: V2Window): android.graphics.drawable.Drawable? =
-        window.linuxWindowIcon
-            ?: window.linuxLaunchKey?.let { key -> linuxApps.firstOrNull { it.packageName == key }?.icon }
-            ?: window.linuxContainer?.let { linuxIcon(it, window.linuxWMClass) }
-
-    /** The Kickoff icon of the application whose desktop entry or name matches [wmClass]. */
-    private fun linuxIcon(containerId: String, wmClass: String): android.graphics.drawable.Drawable =
-        linuxAppFor(containerId, wmClass)?.icon ?: GlyphDrawable(Glyph.WINDOW, palette.text)
-
-    /**
-     * The task-manager entry a window belongs to: a Linux window to its application's Kickoff
-     * entry, so it can be pinned (and launched from the pin) and groups with that pin.
-     */
-    private fun taskKey(window: V2Window): String {
-        window.linuxLaunchKey?.let { key -> if (!key.endsWith(":dextop-open.desktop")) return key }
-        val pkg = window.packageName
-        // The "starting…" window of a launch is that entry's from the first moment.
-        if (pkg.startsWith("linux-launch:") && !pkg.endsWith(":dextop-open.desktop")) return LINUX_APP_PREFIX + pkg.removePrefix("linux-launch:")
-        if (!pkg.startsWith("linuxwin:")) return pkg
-        val container = window.linuxContainer ?: return pkg
-        // Another window of an application launched from Kickoff (same class) joins it too.
-        windows.firstOrNull { it !== window && it.linuxContainer == container && it.linuxLaunchKey != null &&
-            it.linuxWMClass.isNotEmpty() && it.linuxWMClass.equals(window.linuxWMClass, ignoreCase = true) }
-            ?.linuxLaunchKey?.let { return it }
-        return linuxAppFor(container, window.linuxWMClass)?.packageName ?: pkg
-    }
-
-    private fun attachLinuxWindow(window: V2Window, surface: Surface) {
-        val id = window.linuxContainer ?: return
-        val xid = window.linuxXid
-        syncLinuxWindow(window)
-        LinuxContainerClient.call(service, { linux -> if (window.view.usesDeckSurface) linux.attachDeckWindow(id, xid, surface)
-            else linux.attachWindow(id, xid, surface) }, { attached ->
-            if (!attached) {
-                host.log("Plasma v2 Linux window 0x${xid.toString(16)} could not be drawn")
-                if (window.linuxAwaitingFirstFrame) window.view.showError(moe.n4tsu.dextop.localText("uiCouldNotConnectTheWindow"))
-            } else if (window.linuxAwaitingFirstFrame && !window.closing) {
-                window.view.showStatus(moe.n4tsu.dextop.localText("uiWaitingForTheFirstFrame"))
-            }
-        }) { error -> host.log("Plasma v2 Linux window attach failed: ${error.message}") }
-    }
-
-    /** Puts the X window exactly under the Plasma window's content. */
-    private fun syncLinuxWindow(window: V2Window) {
-        val id = window.linuxContainer ?: return
-        if (window.linuxXid == 0) return
-        syncLinuxWindowState(window)
-        // A full-screen X client keeps the size it chose (the screen shows it scaled); a Wayland
-        // client is told the screen's size, as Wayland expects, and renders at full resolution.
-        val keepOwnSize = window.linuxFullscreen && !moe.n4tsu.dextop.linux.LinuxAppSession.isWayland(window.linuxXid)
-        val w = (if (keepOwnSize) window.linuxWidth else window.clientWidth()).coerceAtLeast(1)
-        val h = (if (keepOwnSize) window.linuxHeight else window.clientHeight(titleHeight)).coerceAtLeast(1)
-        window.linuxConfiguredAt = SystemClock.uptimeMillis()
-        LinuxContainerClient.service()?.runCatching {
-            configureWindow(id, window.linuxXid, window.frame.left, window.frame.top + window.decorationHeight(titleHeight), w, h)
-        }
-    }
-
-    private fun syncLinuxWindowState(window: V2Window) {
-        val id = window.linuxContainer ?: return
-        if (window.linuxXid != 0) LinuxContainerClient.service()?.runCatching {
-            setWindowState(id, window.linuxXid, window.maximized, window.minimized)
-        }
-    }
-
-    /** Client-decorated applications can drag themselves with ConfigureWindow requests. */
-    private fun clientConfiguredLinuxWindow(window: V2Window, bounds: Rect, updateBuffer: Boolean = true) {
-        if (updateBuffer) {
-            window.linuxWidth = bounds.width(); window.linuxHeight = bounds.height()
-            window.view.refreshLinuxViewport()
-        }
-        if (window.linuxFullscreen) return
-        if (resizing === window || moving === window || bookFrameAnimators.containsKey(window.id)) return
-        if (window.maximized || window.tile != TileZone.NONE) {
-            if (bounds.width() != window.clientWidth() || bounds.height() != window.clientHeight(titleHeight)) syncLinuxWindow(window)
-            return
-        }
-        val contentWidth = window.clientWidth()
-        val contentHeight = window.clientHeight(titleHeight)
-        val left = if (window.linuxClientDecorated) bounds.left else window.frame.left
-        val top = if (window.linuxClientDecorated) bounds.top else window.frame.top
-        if (bounds.width() != contentWidth || bounds.height() != contentHeight ||
-            left != window.frame.left || top != window.frame.top) {
-            val frame = clampFrame(Rect(left, top,
-                left + bounds.width(), top + bounds.height() + window.decorationHeight(titleHeight)))
-            window.maximized = false
-            window.tile = TileZone.NONE
-            setFrame(window, frame, resizeDisplay = false)
-        }
-        if (bounds.left != window.frame.left || bounds.top != window.frame.top + window.decorationHeight(titleHeight) ||
-            bounds.width() != window.clientWidth() || bounds.height() != window.clientHeight(titleHeight)) {
-            syncLinuxWindow(window)
-        }
-    }
-
-    private fun setLinuxFullscreen(window: V2Window, enabled: Boolean) {
-        if (window.linuxFullscreen == enabled) return
-        if (enabled) window.linuxFullscreenRestore = Rect(window.frame)
-        window.linuxFullscreen = enabled
-        window.view.refreshDecorations()
-        setFrame(window, if (enabled) outputOf(window.frame)
-            else clampFrame(window.linuxFullscreenRestore ?: window.frame), resizeDisplay = true)
-        if (!enabled) window.linuxFullscreenRestore = null
-        updatePanelFloat()
-    }
-
-    /**
-     * Override-redirect X windows (menus, tooltips, drop-downs) drawn at
-     * their X position, which is a display position because every X window
-     * sits under its Plasma window's content.
-     */
-    private inner class LinuxPopupLayer(context: Context) : FrameLayout(context) {
-        private inner class Popup(val containerId: String, val xid: Int) : android.view.TextureView(context) {
-            val pointer = LinuxPointerState()
-            var surface: Surface? = null
-
-            /** The menu's own round corners (LinuxCornerProbe), clipped to; measured from its first frames. */
-            private var corners: FloatArray? = null
-            private var cornersDue = true
-            private val cornerPath = android.graphics.Path()
-            private val probe = Runnable {
-                if (width <= 0 || height <= 0) return@Runnable
-                cornersDue = false
-                val bitmap = runCatching { getBitmap(width, height) }.getOrNull() ?: return@Runnable
-                val radii = try { LinuxCornerProbe.radii(bitmap, dp(32)) } finally { bitmap.recycle() }
-                if (radii.all { it == 0f } || corners?.contentEquals(radii) == true) return@Runnable
-                corners = radii
-                clipToOutline = true
-                invalidateOutline()
-            }
-
-            init {
-                // Menus and tooltips are often round with transparent corners (ARGB windows).
-                isOpaque = false
-                outlineProvider = object : android.view.ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: android.graphics.Outline) {
-                        val radii = corners ?: return outline.setRect(0, 0, view.width, view.height)
-                        cornerPath.reset()
-                        cornerPath.addRoundRect(0f, 0f, view.width.toFloat(), view.height.toFloat(), floatArrayOf(
-                            radii[0], radii[0], radii[1], radii[1], radii[2], radii[2], radii[3], radii[3],
-                        ), android.graphics.Path.Direction.CW)
-                        outline.setPath(cornerPath)
-                    }
-                }
-                surfaceTextureListener = object : SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(texture: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                        val created = Surface(texture)
-                        surface = created
-                        LinuxContainerClient.call(service, { it.attachWindow(containerId, xid, created) }, {}) {}
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                        cornersDue = true
-                    }
-
-                    override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean {
-                        LinuxContainerClient.service()?.runCatching { detachWindow(containerId, xid) }
-                        surface?.release()
-                        surface = null
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) {
-                        if (!cornersDue) return
-                        removeCallbacks(probe)
-                        postDelayed(probe, 120L)
-                    }
-                }
-                val forward = { event: MotionEvent ->
-                    val linux = LinuxContainerClient.service()
-                    if (linux != null) {
-                        forwardLinuxPointer(
-                            event, event.x.roundToInt(), event.y.roundToInt(), pointer,
-                            send = { action, x, y, button -> linux.windowPointer(containerId, xid, action, x, y, button) },
-                            scroll = { dx, dy -> linux.windowScroll(containerId, xid, event.x.roundToInt(), event.y.roundToInt(), dx, dy) },
-                            key = { code, down -> linux.key("$containerId#apps", code, down) },
-                        )
-                    }
-                    true
-                }
-                setOnTouchListener { _, event -> forward(event) }
-                setOnHoverListener { _, event -> forward(event) }
-                setOnGenericMotionListener { _, event -> forward(event) }
-            }
-        }
-
-        private val popups = LinkedHashMap<String, Popup>()
-
-        init {
-            clipChildren = false
-        }
-
-        fun show(containerId: String, xid: Int, bounds: Rect) {
-            val key = "$containerId:$xid"
-            if (key in popups) return place(containerId, xid, bounds)
-            val popup = Popup(containerId, xid)
-            popups[key] = popup
-            addView(popup, LayoutParams(bounds.width().coerceAtLeast(1), bounds.height().coerceAtLeast(1)))
-            popup.x = bounds.left.toFloat()
-            popup.y = bounds.top.toFloat()
-        }
-
-        fun place(containerId: String, xid: Int, bounds: Rect) {
-            val popup = popups["$containerId:$xid"] ?: return
-            val params = popup.layoutParams
-            if (params.width != bounds.width() || params.height != bounds.height()) {
-                params.width = bounds.width().coerceAtLeast(1)
-                params.height = bounds.height().coerceAtLeast(1)
-                popup.layoutParams = params
-            }
-            popup.x = bounds.left.toFloat()
-            popup.y = bounds.top.toFloat()
-        }
-
-        fun remove(containerId: String, xid: Int) {
-            popups.remove("$containerId:$xid")?.let(::removeView)
-        }
-
-        /**
-         * A menu holds the X pointer grab until the next click; a click
-         * outside every Linux surface would never reach X, so it is passed
-         * on as an X click (then handled by Plasma as usual).
-         */
-        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && popups.isNotEmpty()) {
-                val x = event.x.roundToInt()
-                val y = event.y.roundToInt()
-                val onPopup = popups.values.any { x >= it.x && y >= it.y && x < it.x + it.width && y < it.y + it.height }
-                val anchor = popups.values.last()
-                val onLinuxWindow = windows.any { window ->
-                    window.linuxContainer == anchor.containerId && window.linuxXid != 0 && isShown(window) &&
-                        window.frame.contains(x, y) && y >= window.frame.top + window.decorationHeight(titleHeight)
-                }
-                if (!onPopup && !onLinuxWindow) {
-                    LinuxContainerClient.service()?.runCatching {
-                        val localX = x - anchor.x.roundToInt()
-                        val localY = y - anchor.y.roundToInt()
-                        windowPointer(anchor.containerId, anchor.xid, 1, localX, localY, 1)
-                        windowPointer(anchor.containerId, anchor.xid, 2, localX, localY, 1)
-                    }
-                }
-            }
-            return false
-        }
-    }
-    // endregion
-
-    // region Linux windows
-    private lateinit var linuxIme: LinuxImeTarget
-    private var linuxKeyboardShown = false
-
-    /** Input target of the active window: "<container>" for a desktop, "<container>#apps" for an application window. */
-    private fun activeLinuxContainer(): String? =
-        windows.firstOrNull { it.id == activeId && !it.minimized }?.let { window ->
-            window.linuxContainer?.let { if (window.linuxXid != 0) "$it#apps" else it }
-        }
-
-    /** Opens (or raises) the Linux desktop of [containerId] as a Plasma window. */
-    fun openLinuxDesktop(containerId: String, name: String) {
-        if (!running) return
-        windows.firstOrNull { it.linuxContainer == containerId && it.linuxXid == 0 && !it.closing }?.let { existing ->
-            if (existing.minimized) restoreFromMinimize(existing) else activate(existing)
-            return
-        }
-        openXDesktop(containerId, name)
-    }
-
-    private fun openXDesktop(containerId: String, name: String) {
-        val area = workArea()
-        val frame = Rect(area).apply { inset(area.width() / 12, area.height() / 12) }
-        val window = createWindow("linux:$containerId", frame)
-        window.linuxContainer = containerId
-        window.title = name
-        window.icon = GlyphDrawable(Glyph.COMPUTER, palette.text)
-        window.view.titleBar.invalidate()
-        invalidateDesktopPanel()
-    }
-
-    /** Starts the container's X display at the window's content size and draws it into [surface]. */
-    private fun attachLinuxDesktop(window: V2Window, id: String, surface: Surface, width: Int, height: Int) {
-        val w = width.coerceAtLeast(320)
-        val h = height.coerceAtLeast(240)
-        fun status(key: String?) = root.post { if (!window.closing) window.view.showStatus(key?.let(::t)) }
-        status(if (LinuxContainerClient.connected) "nativeLinuxDesktopStartingContainer" else "nativeLinuxDesktopConnecting")
-        LinuxContainerClient.call(service, { linux ->
-            status("nativeLinuxDesktopStartingContainer")
-            linux.startDesktop(id, w, h, densityDpi)
-            linux.updateDisplay(id, false, w, h, densityDpi, linuxRefreshRate())
-            check(linux.attachSurface(id, surface)) { moe.n4tsu.dextop.localText("uiUnableToDrawTheLinuxDesktop") }
-        }, {
-            window.linuxWidth = w
-            window.linuxHeight = h
-            status("nativeLinuxDesktopStartingWm")
-            // Poll off the client's call thread so other Linux calls are not held up.
-            Thread({
-                while (!window.closing) {
-                    val linux = LinuxContainerClient.service()
-                    val state = runCatching { linux?.desktopState(id) }.getOrNull() ?: 0
-                    if (state == 0) {
-                        val logs = runCatching { linux?.runtimeLogs(id) }.getOrNull().orEmpty()
-                        root.post { if (!window.closing) window.view.showError(moe.n4tsu.dextop.localText("uiLinuxSessionStopped") + "\n$logs") }
-                        break
-                    }
-                    if (state == 2) status(null)
-                    android.os.SystemClock.sleep(500)
-                }
-            }, "DextopLinuxWmWait").apply { isDaemon = true; start() }
-        }) { error ->
-            host.log("Plasma v2 Linux desktop failed container=$id: ${error.message}")
-            window.view.showError(error.message ?: error.toString())
-        }
-    }
-
-    private fun captureBlockedByShell(): Boolean = overviewActive || popup != null || switcher != null ||
-        bookUi?.launcherOpen == true || bookUi?.openPanel != null
-
-    /** Mirroring the desktop must capture its physical mouse only for an explicit game grab. */
-    fun hostPointerCaptureRequested(): Boolean {
-        if (!running || captureBlockedByShell()) return false
-        val window = windows.firstOrNull { it.id == activeId && !it.closing && !it.minimized } ?: return false
-        return window.linuxContainer != null && !window.linuxCaptureSuppressed &&
-            (window.linuxCaptureRequested || window.linuxManualCapture) && window.linuxMousePresent
-    }
-
-    private val capturePollRunnable = object : Runnable {
-        override fun run() {
-            if (!running) return
-            pollLinuxPointerCapture()
-            handler.postDelayed(this, 100)
-        }
-    }
-    private var capturePollBusy = false
-    private fun pollLinuxPointerCapture() {
-        if (capturePollBusy) return
-        val window = windows.firstOrNull { it.id == activeId && it.linuxContainer != null && !it.minimized } ?: return
-        val linux = LinuxContainerClient.service() ?: return
-        capturePollBusy = true
-        inputExecutor.execute {
-            val requested = runCatching { linux.pointerCaptureRequested(window.linuxContainer, window.linuxXid) }.getOrDefault(false)
-            root.post {
-                capturePollBusy = false
-                if (!running || window.closing || window.id != activeId) return@post
-                if (!requested) window.linuxCaptureSuppressed = false
-                window.linuxCaptureRequested = requested
-                if (!captureBlockedByShell() && (requested || window.linuxManualCapture) && !window.linuxCaptureSuppressed && window.linuxMousePresent && window.view.content.hasWindowFocus()) {
-                    window.view.content.requestFocus()
-                    window.view.content.requestPointerCapture()
-                } else if (window.view.content.hasPointerCapture()) window.view.content.releasePointerCapture()
-            }
-        }
-    }
+    override fun onContentFrame(window: V2Window) {}
 
     override fun captureLost(window: V2Window) {
-        val buttons = window.linuxPointer.buttons
-        window.linuxPointer.buttons = 0
-        window.linuxRelativeMotion.reset()
-        val id = window.linuxContainer ?: return
-        val linux = LinuxContainerClient.service() ?: return
-        for ((bit, button) in LINUX_BUTTONS) if (buttons and bit != 0)
-            linux.relativePointer(id, window.linuxXid, 2, 0, 0, button)
+        if (capturedInputWindowId == window.id) {
+            capturedInputWindowId = -1
+            capturedButtons = 0
+        }
     }
 
     override fun forwardCapturedInput(window: V2Window, event: MotionEvent) {
-        if (window.id != activeId || window.closing) { window.view.content.releasePointerCapture(); return }
-        val id = window.linuxContainer ?: return
-        val linux = LinuxContainerClient.service() ?: return
-        LinuxPointerForwarder.captured(event, window.linuxPointer, window.linuxRelativeMotion,
-            send = { action, dx, dy, button -> linux.relativePointer(id, window.linuxXid, action, dx, dy, button) },
-            scroll = { dx, dy -> linux.scroll(if (window.linuxXid == 0) id else "$id#apps", dx, dy) })
-    }
-
-    private fun forwardLinuxInput(window: V2Window, event: MotionEvent, source: View) {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN ||
-            event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && event.actionButton == MotionEvent.BUTTON_PRIMARY) {
-            window.linuxPressPosition = android.graphics.PointF(event.rawX, event.rawY)
+        if (capturedInputWindowId != window.id) return
+        val target = window.displayId
+        if (target < 0 || overviewActive) return
+        val maxW = (window.displayWidth - 1).coerceAtLeast(1).toFloat()
+        val maxH = (window.displayHeight - 1).coerceAtLeast(1).toFloat()
+        val dx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X).takeIf { it != 0f } ?: event.x
+        val dy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y).takeIf { it != 0f } ?: event.y
+        if (event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
+            capturedCursorX = (capturedCursorX + dx).coerceIn(0f, maxW)
+            capturedCursorY = (capturedCursorY + dy).coerceIn(0f, maxH)
         }
-        val id = window.linuxContainer ?: return
-        val linux = LinuxContainerClient.service() ?: return
-        if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
-            if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
-                if (!source.hasPointerCapture()) window.linuxMousePresent = false
-                return
+        val action = when (event.actionMasked) {
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                capturedButtons = capturedButtons or event.actionButton
+                MotionEvent.ACTION_BUTTON_PRESS
             }
-            window.linuxMousePresent = true
-            if (window.id == activeId && !captureBlockedByShell() && window.linuxCaptureRequested && !window.linuxCaptureSuppressed) {
-                source.requestFocus(); source.requestPointerCapture()
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                capturedButtons = capturedButtons and event.actionButton.inv()
+                MotionEvent.ACTION_BUTTON_RELEASE
             }
+            MotionEvent.ACTION_DOWN -> {
+                capturedButtons = event.buttonState.takeIf { it != 0 } ?: MotionEvent.BUTTON_PRIMARY
+                MotionEvent.ACTION_DOWN
+            }
+            MotionEvent.ACTION_UP -> {
+                capturedButtons = 0
+                MotionEvent.ACTION_UP
+            }
+            MotionEvent.ACTION_SCROLL -> MotionEvent.ACTION_SCROLL
+            MotionEvent.ACTION_MOVE -> if (capturedButtons != 0) MotionEvent.ACTION_MOVE else MotionEvent.ACTION_HOVER_MOVE
+            else -> event.actionMasked
         }
-        if (source.width <= 0 || source.height <= 0) return
-        val xid = window.linuxXid
-        if (xid != 0) {
-            if (window.linuxMoveResize >= 0) {
-                val moving = window.linuxMoveResize == 8
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE ->
-                        if (moving) move(window, event.rawX, event.rawY) else resize(window, event.rawX, event.rawY)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_BUTTON_RELEASE, MotionEvent.ACTION_CANCEL -> {
-                        if (moving) endMove(window, event.rawX, event.rawY) else endResize(window)
-                        window.linuxMoveResize = -1
-                        // Release the XTEST button even when the WM consumed the drag.
-                        forwardLinuxPointer(event, event.x.roundToInt(), event.y.roundToInt(), window.linuxPointer,
-                            send = { action, x, y, button -> linux.windowPointer(id, xid, action, x, y, button) },
-                            scroll = { _, _ -> }, key = { _, _ -> })
-                    }
-                }
-                return
+        val props = arrayOf(MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply {
+            x = capturedCursorX
+            y = capturedCursorY
+            pressure = if (capturedButtons != 0) 1f else 0f
+            size = 1f
+            setAxisValue(MotionEvent.AXIS_RELATIVE_X, dx)
+            setAxisValue(MotionEvent.AXIS_RELATIVE_Y, dy)
+            if (action == MotionEvent.ACTION_SCROLL) {
+                setAxisValue(MotionEvent.AXIS_VSCROLL, event.getAxisValue(MotionEvent.AXIS_VSCROLL))
+                setAxisValue(MotionEvent.AXIS_HSCROLL, event.getAxisValue(MotionEvent.AXIS_HSCROLL))
             }
-            // Fullscreen and client-selected modes may have a different pixel size from the view.
-            val viewport = LinuxWindowViewport(window.linuxWidth.coerceAtLeast(1), window.linuxHeight.coerceAtLeast(1),
-                source.width, source.height, window.linuxFullscreen)
-            if (event.isFromSource(InputDevice.SOURCE_MOUSE) && event.classification == 0 &&
-                event.actionMasked in setOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE)) {
-                for (sample in 0 until event.historySize) {
-                    linux.windowPointer(id, xid, 0, viewport.bufferX(event.getHistoricalX(sample)),
-                        viewport.bufferY(event.getHistoricalY(sample)), 0)
-                }
-            }
-            forwardLinuxPointer(
-                event, viewport.bufferX(event.x), viewport.bufferY(event.y), window.linuxPointer,
-                send = { action, x, y, button -> linux.windowPointer(id, xid, action, x, y, button) },
-                // The window under the pointer scrolls, focused or not.
-                scroll = { dx, dy -> linux.windowScroll(id, xid, viewport.bufferX(event.x), viewport.bufferY(event.y), dx, dy) },
-                key = { code, down -> linux.key("$id#apps", code, down) },
-            )
-            return
-        }
-        if (window.linuxWidth <= 0) return
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE) && event.classification == 0 &&
-            event.actionMasked in setOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE)) {
-            for (sample in 0 until event.historySize) {
-                linux.pointer(id, 0, (event.getHistoricalX(sample) * window.linuxWidth / source.width).roundToInt(),
-                    (event.getHistoricalY(sample) * window.linuxHeight / source.height).roundToInt(), 0)
-            }
-        }
-        forwardLinuxPointer(
-            event,
-            (event.x * window.linuxWidth / source.width).roundToInt(),
-            (event.y * window.linuxHeight / source.height).roundToInt(),
-            window.linuxPointer,
-            send = { action, x, y, button -> linux.pointer(id, action, x, y, button) },
-            scroll = { dx, dy -> linux.scroll(id, dx, dy) },
-            key = { code, down -> linux.key(id, code, down) },
+        })
+        val synth = MotionEvent.obtain(
+            event.downTime, event.eventTime, action, 1, props, coords,
+            event.metaState, capturedButtons, 1f, 1f, event.deviceId, 0,
+            InputDevice.SOURCE_MOUSE, event.flags,
         )
+        val isPress = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS
+        injectAsync(synth, target, ensureFocus = isPress || focusedInputDisplayId != target)
     }
 
-    private fun forwardLinuxPointer(
-        event: MotionEvent, x: Int, y: Int, state: LinuxPointerState,
-        send: (action: Int, x: Int, y: Int, button: Int) -> Unit,
-        scroll: (dx: Int, dy: Int) -> Unit,
-        key: (evdevCode: Int, down: Boolean) -> Unit,
-    ) = LinuxPointerForwarder.forward(event, x, y, state, layer.density, send, scroll, key)
-
-    private var keyLoggedFor: String? = null
-
-    private fun forwardLinuxKey(id: String, event: KeyEvent) {
-        if (moe.n4tsu.dextop.linux.LinuxAndroidPads.dispatch(service, id, event)) return
-        val linux = LinuxContainerClient.service() ?: return
-        val down = event.action == KeyEvent.ACTION_DOWN
-        val paste = (event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_V) ||
-            (event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_INSERT)
-        if (down && paste && event.repeatCount == 0) syncClipboardToLinux(id.removeSuffix("#apps"))
-        val code = LinuxKeymap.evdev(event)
-        if (down && keyLoggedFor != id) {
-            keyLoggedFor = id
-            Log.i(TAG, "Linux keys -> $id (first: keyCode=${event.keyCode} scan=${event.scanCode} evdev=$code device=${event.device?.name})")
-        }
-        runCatching {
-            when {
-                code != null -> linux.key(id, code, down)
-                down && event.unicodeChar > 0 -> linux.text(id, String(Character.toChars(event.unicodeChar)))
-                event.action == KeyEvent.ACTION_MULTIPLE && !event.characters.isNullOrEmpty() -> linux.text(id, event.characters)
-            }
+    override fun onEditableFieldFocused(targetDisplay: Int, bounds: Rect, alreadyFocused: Boolean) {
+        if (!running || targetDisplay < 0) return
+        val window = windows.firstOrNull { it.displayId == targetDisplay && !it.closing && !it.minimized } ?: return
+        if (window.id != activeId && window.id != capturedInputWindowId) return
+        val now = SystemClock.uptimeMillis()
+        if (lastAutoFocusEditableDisplay == targetDisplay && now - lastAutoFocusEditableAt < 350L) return
+        lastAutoFocusEditableDisplay = targetDisplay
+        lastAutoFocusEditableAt = now
+        // Focus the app's virtual display so keyboard capture types directly into the newly opened text field.
+        focusWindowDisplay(window)
+        focusedInputDisplayId = targetDisplay
+        if (!alreadyFocused && bounds.width() > 0 && bounds.height() > 0) {
+            val cx = bounds.centerX().toFloat().coerceIn(1f, (window.displayWidth - 1).coerceAtLeast(1).toFloat())
+            val cy = bounds.centerY().toFloat().coerceIn(1f, (window.displayHeight - 1).coerceAtLeast(1).toFloat())
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
+            down.source = InputDevice.SOURCE_TOUCHSCREEN
+            val up = MotionEvent.obtain(now, now + 18L, MotionEvent.ACTION_UP, cx, cy, 0)
+            up.source = InputDevice.SOURCE_TOUCHSCREEN
+            injectAsync(down, targetDisplay, ensureFocus = true)
+            injectAsync(up, targetDisplay, ensureFocus = false)
         }
     }
-
-    private fun showLinuxKeyboard() {
-        linuxKeyboardShown = true
-        updateShellFocus()
-        linuxIme.post {
-            linuxIme.requestFocus()
-            displayContext.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                ?.showSoftInput(linuxIme, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    private fun hideLinuxKeyboard() {
-        if (!linuxKeyboardShown) return
-        linuxKeyboardShown = false
-        displayContext.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-            ?.hideSoftInputFromWindow(linuxIme.windowToken, 0)
-        linuxIme.clearFocus()
-        updateShellFocus()
-    }
-
-    // endregion
 
     /** Makes tasks on [appDisplay] fill it instead of opening as freeform windows. */
     private fun useFullscreenWindowing(appDisplay: Int) {
@@ -2744,32 +1434,41 @@ internal abstract class CompositedWindowShell(
         it.id == activeId && !it.minimized && !it.closing
     }?.displayId?.takeIf { it >= 0 } ?: displayId
 
+    @Volatile private var focusedInputDisplayId = -1
+    private val inputMatrix = android.graphics.Matrix()
+
     override fun forwardInput(window: V2Window, event: MotionEvent, source: View) {
-        if (window.linuxContainer != null) {
-            if (!overviewActive) forwardLinuxInput(window, event, source)
-            return
-        }
         val target = window.displayId
         if (target < 0 || source.width <= 0 || source.height <= 0 || overviewActive) return
-        val matrix = android.graphics.Matrix()
-        matrix.setScale(window.displayWidth / source.width.toFloat(), window.displayHeight / source.height.toFloat())
-        if (event.actionMasked == MotionEvent.ACTION_SCROLL && activeId != window.id) {
-            // A window that is not focused scrolls too, as on a desktop: the app first gets the
-            // pointer over the place, so the view under it (not one it last saw) takes the wheel.
-            val hover = MotionEvent.obtain(event.downTime, event.eventTime, MotionEvent.ACTION_HOVER_MOVE,
-                event.x, event.y, event.metaState).also { it.setSource(event.source) }
-            hover.transform(matrix)
-            injectAsync(hover, target)
+        inputMatrix.setScale(window.displayWidth / source.width.toFloat(), window.displayHeight / source.height.toFloat())
+        val action = event.actionMasked
+        val isPress = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS
+        val needsFocusSync = isPress && (focusedInputDisplayId != target || activeId != window.id)
+        if (action == MotionEvent.ACTION_SCROLL && activeId != window.id && event.pointerCount > 0) {
+            val props = Array(event.pointerCount) { i -> MotionEvent.PointerProperties().also { event.getPointerProperties(i, it) } }
+            val coords = Array(event.pointerCount) { i -> MotionEvent.PointerCoords().also { event.getPointerCoords(i, it) } }
+            val hover = MotionEvent.obtain(
+                event.downTime, event.eventTime, MotionEvent.ACTION_HOVER_MOVE,
+                event.pointerCount, props, coords, event.metaState, 0,
+                event.xPrecision, event.yPrecision, event.deviceId, event.edgeFlags, event.source, event.flags,
+            )
+            hover.transform(inputMatrix)
+            injectAsync(hover, target, ensureFocus = false)
         }
         val copy = MotionEvent.obtain(event)
-        copy.transform(matrix)
-        injectAsync(copy, target)
+        copy.transform(inputMatrix)
+        injectAsync(copy, target, ensureFocus = needsFocusSync)
     }
 
-    private fun injectAsync(event: InputEvent, target: Int) {
+    private fun injectAsync(event: InputEvent, target: Int, ensureFocus: Boolean = false) {
         runCatching {
             inputExecutor.execute {
                 runCatching {
+                    if (ensureFocus) {
+                        runCatching { bridge.tasks(target).firstOrNull()?.let(bridge::focus) }
+                        runCatching { bridge.focusDisplay(target) }
+                        focusedInputDisplayId = target
+                    }
                     setEventDisplay.invoke(event, target)
                     injectMethod.invoke(inputService, event, INJECT_ASYNC)
                 }.onFailure { Log.w(TAG, "input injection failed", it) }
@@ -2820,7 +1519,7 @@ internal abstract class CompositedWindowShell(
         // Every window stays on its screen: maximized, tiled and full-screen ones fill it again.
         windows.forEach { window ->
             when {
-                window.linuxFullscreen -> setFrame(window, outputOf(window.frame), resizeDisplay = true)
+                window.fullscreen -> setFrame(window, Rect(outputAt(window.frame.centerX(), window.frame.centerY())), resizeDisplay = true)
                 window.maximized -> setFrame(window, workAreaFor(window), resizeDisplay = true)
                 window.tile != TileZone.NONE -> setFrame(window, tileRect(window.tile, workAreaFor(window)), resizeDisplay = true)
                 else -> setFrame(window, clampFrame(Rect(window.frame)), resizeDisplay = true)
@@ -2835,7 +1534,7 @@ internal abstract class CompositedWindowShell(
         return bookUi?.let {
             val top = output.top + if (primary) it.topInset else 0
             Rect(output.left, top, output.right, (output.bottom - if (primary) it.bottomInset else 0).coerceAtLeast(top + 1))
-        } ?: Rect(output.left, output.top, output.right, (output.bottom - if (primary) panel.thickness else 0).coerceAtLeast(output.top + 1))
+        } ?: Rect(output)
     }
 
     private fun workArea(): Rect = if (autoMode) {
@@ -2867,19 +1566,8 @@ internal abstract class CompositedWindowShell(
     }
 
     private fun tileRect(zone: TileZone, a: Rect = workArea()): Rect {
-        val cx = a.centerX()
-        val cy = a.centerY()
-        return when (zone) {
-            TileZone.MAXIMIZE, TileZone.NONE -> Rect(a)
-            TileZone.LEFT -> Rect(a.left, a.top, cx, a.bottom)
-            TileZone.RIGHT -> Rect(cx, a.top, a.right, a.bottom)
-            TileZone.TOP -> Rect(a.left, a.top, a.right, cy)
-            TileZone.BOTTOM -> Rect(a.left, cy, a.right, a.bottom)
-            TileZone.TOP_LEFT -> Rect(a.left, a.top, cx, cy)
-            TileZone.TOP_RIGHT -> Rect(cx, a.top, a.right, cy)
-            TileZone.BOTTOM_LEFT -> Rect(a.left, cy, cx, a.bottom)
-            TileZone.BOTTOM_RIGHT -> Rect(cx, cy, a.right, a.bottom)
-        }
+        val b = WindowSnapPolicy.computeTileBounds(zone, SnapBounds(a.left, a.top, a.right, a.bottom))
+        return Rect(b.left, b.top, b.right, b.bottom)
     }
 
     private fun isShown(window: V2Window) =
@@ -2897,29 +1585,23 @@ internal abstract class CompositedWindowShell(
         val params = view.layoutParams as FrameLayout.LayoutParams
         val w = frame.width() + grip * 2
         val h = frame.height() + grip * 2
-        if (params.width != w || params.height != h) {
+        val sizeChanged = params.width != w || params.height != h
+        if (sizeChanged) {
             params.width = w
             params.height = h
             view.layoutParams = params
         }
         view.x = (frame.left - grip).toFloat()
         view.y = (frame.top - grip).toFloat()
-        view.refreshCorners()
-        // A split partner's shadow depends on this window too.
-        windows.forEach { it.view.refreshElevation(it.id == activeId) }
-        if (window.linuxClientDecorated) view.invalidate()
+        if (sizeChanged || resizeDisplay) view.refreshCorners()
+        if (resizeDisplay) {
+            // A split partner's shadow depends on this window too.
+            windows.forEach { it.view.refreshElevation(it.id == activeId) }
+        }
         if (resizeDisplay) resizeWindowDisplay(window)
     }
 
     private fun resizeWindowDisplay(window: V2Window) {
-        if (window.linuxXid != 0) {
-            syncLinuxWindow(window)
-            return
-        }
-        if (window.linuxContainer != null) {
-            queueLinuxDisplay(window.linuxContainer!!, false, window.clientWidth(), window.clientHeight(titleHeight), densityDpi, linuxRefreshRate())
-            return
-        }
         val display = window.display ?: return
         val surface = window.surface ?: return
         val w = window.clientWidth().coerceAtLeast(1)
@@ -2937,30 +1619,36 @@ internal abstract class CompositedWindowShell(
         wmExecutor.execute { runCatching { display.resize(surface, w, h, dpi) } }
     }
 
+    private val frameAnimators = HashMap<Int, ValueAnimator>()
+
     /** Animates live window content between two frames, then resizes the application display. */
     private fun animateFrame(window: V2Window, target: Rect) {
         if (book) { animateBookFrame(window, target); return }
         val from = Rect(window.frame)
         val to = Rect(target)
+        frameAnimators.remove(window.id)?.cancel()
         val duration = settings.duration(PlasmaTheme.LONG_MS + 60)
         if (duration <= 0L) {
             setFrame(window, to, resizeDisplay = true)
             return
         }
-        ValueAnimator.ofFloat(0f, 1f).apply {
+        val step = Rect()
+        frameAnimators[window.id] = ValueAnimator.ofFloat(0f, 1f).apply {
             this.duration = duration
             interpolator = PlasmaTheme.inOutCubic
             addUpdateListener {
                 val t = it.animatedValue as Float
-                setFrame(window, Rect(
+                step.set(
                     (from.left + (to.left - from.left) * t).roundToInt(),
                     (from.top + (to.top - from.top) * t).roundToInt(),
                     (from.right + (to.right - from.right) * t).roundToInt(),
                     (from.bottom + (to.bottom - from.bottom) * t).roundToInt(),
-                ), resizeDisplay = false)
+                )
+                setFrame(window, step, resizeDisplay = false)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
+                    if (frameAnimators[window.id] === animation) frameAnimators.remove(window.id)
                     setFrame(window, to, resizeDisplay = true)
                     updatePanelFloat()
                 }
@@ -3017,6 +1705,60 @@ internal abstract class CompositedWindowShell(
     // region V2WindowHost
     override fun isActive(window: V2Window) = window.id == activeId
 
+
+    /** Active Android application display id, or -1 if no composited app window is focused. */
+    val activeAppDisplayId: Int
+        get() = windows.firstOrNull { it.id == activeId && !it.minimized && !it.closing }
+            ?.displayId?.takeIf { it >= 0 } ?: -1
+
+    private val occludedDisplayWindows = HashSet<Int>()
+
+    /** Detaches VirtualDisplay surfaces for windows completely covered by an opaque window above them. */
+    private fun updateOccludedDisplays() {
+        if (autoMode || !running) return
+        val visibleOrdered = windows.filter { isShown(it) }.sortedBy { windowsLayer.indexOfChild(it.view) }
+        val newlyOccluded = HashSet<Int>()
+        for (i in visibleOrdered.indices) {
+            val lower = visibleOrdered[i]
+            val covered = (i + 1 until visibleOrdered.size).any { j ->
+                val upper = visibleOrdered[j]
+                upper.frame.contains(lower.frame)
+            }
+            if (covered) newlyOccluded += lower.id
+        }
+        visibleOrdered.forEach { win ->
+            val wasOccluded = win.id in occludedDisplayWindows
+            val nowOccluded = win.id in newlyOccluded
+            if (nowOccluded && !wasOccluded) {
+                occludedDisplayWindows += win.id
+                val display = win.display ?: return@forEach
+                wmExecutor.execute {
+                    if (win.id in occludedDisplayWindows) display.setDestinationSurface(null)
+                }
+            } else if (!nowOccluded && wasOccluded) {
+                occludedDisplayWindows -= win.id
+                resumeVisibleDisplay(win)
+            }
+        }
+    }
+
+    private fun applyWindowZOrder() {
+        val byId = windows.associateBy { it.id }
+        val ordered = WindowZOrderPolicy.orderedIds(
+            windows.map { WindowZOrderPolicy.Entry(it.id, it.alwaysOnTop, it.lastActivated) },
+            activeId,
+        )
+        ordered.forEach { id -> byId[id]?.view?.bringToFront() }
+        updateOccludedDisplays()
+    }
+
+    private fun toggleAlwaysOnTop(window: V2Window) {
+        window.alwaysOnTop = !window.alwaysOnTop
+        window.view.titleBar.invalidate()
+        applyWindowZOrder()
+        invalidateDesktopPanel()
+    }
+
     override fun activate(window: V2Window) {
         dismissPopup()
         hideTooltip()
@@ -3028,30 +1770,17 @@ internal abstract class CompositedWindowShell(
         if (autoMode) workspace.select(window.id,pendingAutoPane ?: workspace.focusedPane)
         peeking = false
         val previous = activeId
-        windows.firstOrNull { it.id == previous && it.id != window.id }?.let { old ->
-            old.view.content.releasePointerCapture(); captureLost(old)
-        }
-        windows.firstOrNull { it.id == previous && it.linuxXid != 0 }?.let { old ->
-            if (old.linuxContainer != window.linuxContainer || window.linuxXid == 0) {
-                old.linuxContainer?.let { id -> LinuxContainerClient.service()?.runCatching { activateWindow(id, 0) } }
-            }
-        }
         activeId = window.id
         window.lastActivated = SystemClock.uptimeMillis()
-        window.view.bringToFront()
+        applyWindowZOrder()
         if (previous != window.id) {
+            cancelHeldKeyRepeat()
             windows.forEach { it.view.refreshElevation(it.id == activeId) }
             focusWindowDisplay(window)
         } else if (window.displayId >= 0) {
-            // A click on the desktop or panel may have taken the top focus; take it back.
             val appDisplay = window.displayId
             runCatching { wmExecutor.execute { bridge.focusDisplay(appDisplay) } }
         }
-        if (window.linuxXid != 0) {
-            window.linuxContainer?.let { id -> LinuxContainerClient.service()?.runCatching { activateWindow(id, window.linuxXid) } }
-        }
-        // Menus and middle-click paste do not go through a key; offer the clipboard on focus too.
-        window.linuxContainer?.let(::syncClipboardToLinux)
         updatePanelFloat()
         invalidateDesktopPanel()
         if (autoMode) { layoutAutoWorkspace();autoUi?.updateTasks() }
@@ -3090,27 +1819,22 @@ internal abstract class CompositedWindowShell(
         window.frame.set(left, top, left + w, top + h)
         window.view.x = (left - grip).toFloat()
         window.view.y = (top - grip).toFloat()
-        if (window.linuxClientDecorated) window.view.invalidate()
         run {
             // Edges of the screen under the pointer; where another screen continues, the
             // pointer crosses instead and nothing snaps.
-            val edge = dp(3).toFloat()
-            val corner = output.height() * .25f
+            val edge = dp(12).toFloat()
             val x = rawX.roundToInt()
             val y = rawY.roundToInt()
-            val atTop = rawY <= output.top + edge && !onAnotherScreen(x, output.top - 1)
-            val atLeft = rawX <= output.left + edge && !onAnotherScreen(output.left - 1, y)
-            val atRight = rawX >= output.right - 1 - edge && !onAnotherScreen(output.right, y)
-            snapZone = when {
-                atTop -> TileZone.MAXIMIZE
-                atLeft && rawY < output.top + corner -> TileZone.TOP_LEFT
-                atLeft && rawY > output.bottom - corner -> TileZone.BOTTOM_LEFT
-                atLeft -> TileZone.LEFT
-                atRight && rawY < output.top + corner -> TileZone.TOP_RIGHT
-                atRight && rawY > output.bottom - corner -> TileZone.BOTTOM_RIGHT
-                atRight -> TileZone.RIGHT
-                else -> TileZone.NONE
-            }
+            snapZone = WindowSnapPolicy.detectSnapZone(
+                pointerX = rawX,
+                pointerY = rawY,
+                output = SnapBounds(output.left, output.top, output.right, output.bottom),
+                edgeMarginPx = edge,
+                blockedLeft = onAnotherScreen(output.left - 1, y),
+                blockedRight = onAnotherScreen(output.right, y),
+                blockedTop = onAnotherScreen(x, output.top - 1),
+                blockedBottom = onAnotherScreen(x, output.bottom),
+            )
             snapArea = area
             snapPreview.show(if (snapZone == TileZone.NONE) null else RectF(tileRect(snapZone, area)).apply { inset(dp(6).toFloat(), dp(6).toFloat()) })
         }
@@ -3123,21 +1847,47 @@ internal abstract class CompositedWindowShell(
         snapPreview.show(null)
         val zone = snapZone
         snapZone = TileZone.NONE
-        if (zone != TileZone.NONE) tile(window, zone, snapArea) else if (window.linuxXid != 0) syncLinuxWindow(window)
+        if (zone != TileZone.NONE) tile(window, zone, snapArea)
+        updateOccludedDisplays()
         updatePanelFloat()
     }
 
+    private fun toAxisEdge(edge: V2Edge): ResizeAxisEdge = when (edge) {
+        V2Edge.LEFT -> ResizeAxisEdge.LEFT
+        V2Edge.RIGHT -> ResizeAxisEdge.RIGHT
+        V2Edge.TOP -> ResizeAxisEdge.TOP
+        V2Edge.BOTTOM -> ResizeAxisEdge.BOTTOM
+        else -> ResizeAxisEdge.OTHER
+    }
+
     override fun beginResize(window: V2Window, edge: V2Edge, rawX: Float, rawY: Float) {
-        if (autoMode) return
+        if (autoMode || window.fullscreen) return
         resizing = window
         resizeEdge = edge
         resizeStartFrame.set(window.frame)
         resizeStart.set(rawX, rawY)
-        window.maximized = false
-        window.tile = TileZone.NONE
-        window.restoreFrame = null
+        val axisEdge = toAxisEdge(edge)
+        val candidates = windows.filter { it !== window && isShown(it) && !it.fullscreen }.map {
+            SnapCandidate(it.id, SnapBounds(it.frame.left, it.frame.top, it.frame.right, it.frame.bottom), it.tile)
+        }
+        val match = WindowSnapPolicy.findDualResizePartner(
+            primaryId = window.id,
+            primaryBounds = SnapBounds(window.frame.left, window.frame.top, window.frame.right, window.frame.bottom),
+            primaryZone = window.tile,
+            edge = axisEdge,
+            candidates = candidates,
+            seamTolerancePx = dp(18),
+        )
+        val partner = match?.let { m -> windows.firstOrNull { it.id == m.id } }
+        dualResizePartner = partner
+        if (partner != null) {
+            dualResizePartnerStartFrame.set(partner.frame)
+        } else {
+            window.maximized = false
+            window.tile = TileZone.NONE
+            window.restoreFrame = null
+        }
         window.view.titleBar.invalidate()
-        syncLinuxWindowState(window)
     }
 
     override fun resize(window: V2Window, rawX: Float, rawY: Float) {
@@ -3146,18 +1896,33 @@ internal abstract class CompositedWindowShell(
         val dy = (rawY - resizeStart.y).roundToInt()
         val minW = dp(300)
         val minH = dp(180) + titleHeight
-        val f = Rect(resizeStartFrame)
-        when (resizeEdge) {
-            V2Edge.LEFT, V2Edge.TOP_LEFT, V2Edge.BOTTOM_LEFT -> f.left = minOf(f.left + dx, f.right - minW)
-            V2Edge.RIGHT, V2Edge.TOP_RIGHT, V2Edge.BOTTOM_RIGHT -> f.right = maxOf(f.right + dx, f.left + minW)
-            else -> Unit
+        val partner = dualResizePartner
+        if (partner != null) {
+            val (nextPrimary, nextPartner) = WindowSnapPolicy.computeDualResize(
+                primaryStart = SnapBounds(resizeStartFrame.left, resizeStartFrame.top, resizeStartFrame.right, resizeStartFrame.bottom),
+                partnerStart = SnapBounds(dualResizePartnerStartFrame.left, dualResizePartnerStartFrame.top, dualResizePartnerStartFrame.right, dualResizePartnerStartFrame.bottom),
+                edge = toAxisEdge(resizeEdge),
+                dx = dx,
+                dy = dy,
+                minW = minW,
+                minH = minH,
+            )
+            setFrame(window, Rect(nextPrimary.left, nextPrimary.top, nextPrimary.right, nextPrimary.bottom), resizeDisplay = false)
+            setFrame(partner, Rect(nextPartner.left, nextPartner.top, nextPartner.right, nextPartner.bottom), resizeDisplay = false)
+        } else {
+            val f = Rect(resizeStartFrame)
+            when (resizeEdge) {
+                V2Edge.LEFT, V2Edge.TOP_LEFT, V2Edge.BOTTOM_LEFT -> f.left = minOf(f.left + dx, f.right - minW)
+                V2Edge.RIGHT, V2Edge.TOP_RIGHT, V2Edge.BOTTOM_RIGHT -> f.right = maxOf(f.right + dx, f.left + minW)
+                else -> Unit
+            }
+            when (resizeEdge) {
+                V2Edge.TOP, V2Edge.TOP_LEFT, V2Edge.TOP_RIGHT -> f.top = minOf(f.top + dy, f.bottom - minH).coerceAtLeast(0)
+                V2Edge.BOTTOM, V2Edge.BOTTOM_LEFT, V2Edge.BOTTOM_RIGHT -> f.bottom = maxOf(f.bottom + dy, f.top + minH)
+                else -> Unit
+            }
+            setFrame(window, f, resizeDisplay = false)
         }
-        when (resizeEdge) {
-            V2Edge.TOP, V2Edge.TOP_LEFT, V2Edge.TOP_RIGHT -> f.top = minOf(f.top + dy, f.bottom - minH).coerceAtLeast(0)
-            V2Edge.BOTTOM, V2Edge.BOTTOM_LEFT, V2Edge.BOTTOM_RIGHT -> f.bottom = maxOf(f.bottom + dy, f.top + minH)
-            else -> Unit
-        }
-        setFrame(window, f, resizeDisplay = false)
         // The application relayouts a few times per second while the frame
         // itself follows the pointer every frame (content scales meanwhile).
         if (!resizeDisplayPending) {
@@ -3165,20 +1930,24 @@ internal abstract class CompositedWindowShell(
             handler.postDelayed({
                 resizeDisplayPending = false
                 resizing?.let(::resizeWindowDisplay)
+                dualResizePartner?.let(::resizeWindowDisplay)
             }, 120L)
         }
     }
 
     override fun endResize(window: V2Window) {
         if (resizing !== window) return
+        val partner = dualResizePartner
         resizing = null
+        dualResizePartner = null
         resizeWindowDisplay(window)
+        partner?.let(::resizeWindowDisplay)
+        updateOccludedDisplays()
         updatePanelFloat()
     }
 
     override fun toggleMaximize(window: V2Window) {
         if (autoMode) return
-        if (window.linuxFullscreen) return
         if (window.maximized) {
             val target = window.restoreFrame ?: smartPlacement()
             window.maximized = false
@@ -3192,21 +1961,21 @@ internal abstract class CompositedWindowShell(
             animateFrame(window, workAreaFor(window))
         }
         window.view.titleBar.invalidate()
-        syncLinuxWindowState(window)
         activate(window)
+        updateOccludedDisplays()
+        updatePanelFloat()
     }
 
     fun tile(window: V2Window, zone: TileZone, area: Rect = workAreaFor(window)) {
         if (autoMode) return
         if (zone == TileZone.MAXIMIZE) {
-            if (!window.maximized && !window.linuxFullscreen) {
+            if (!window.maximized) {
                 if (window.tile == TileZone.NONE) window.restoreFrame = Rect(window.frame)
                 window.maximized = true
                 window.tile = TileZone.NONE
                 animateFrame(window, area)
                 window.view.titleBar.invalidate()
-                syncLinuxWindowState(window)
-                activate(window)
+                        activate(window)
             }
             return
         }
@@ -3219,14 +1988,10 @@ internal abstract class CompositedWindowShell(
 
     /** Squash minimize: the live window shrinks into its task-manager icon. */
     override fun minimize(window: V2Window) {
-        window.view.content.releasePointerCapture(); captureLost(window)
         if (window.minimized) return
-        if (activeId == window.id && window.linuxXid != 0) {
-            window.linuxContainer?.let { id -> LinuxContainerClient.service()?.runCatching { activateWindow(id, 0) } }
-        }
         window.minimized = true
+        if (focusedInputDisplayId == window.displayId) focusedInputDisplayId = -1
         if (autoMode) { workspace.remove(window.id);layoutAutoWorkspace();autoUi?.updateTasks() }
-        syncLinuxWindowState(window)
         val view = window.view
         val (targetX, targetY) = minimizeAnchor(window)
         view.pivotX = 0f
@@ -3238,7 +2003,12 @@ internal abstract class CompositedWindowShell(
             .scaleX(scale).scaleY(scale).alpha(0f)
             .setDuration(settings.duration(if (book) 300L else PlasmaTheme.LONG_MS + 120))
             .setInterpolator(if (book) BOOK_EMPHASIZED else PlasmaTheme.inOutCubic)
-            .withEndAction { if (window.minimized) view.visibility = View.INVISIBLE }
+            .withEndAction {
+                if (window.minimized) {
+                    view.visibility = View.INVISIBLE
+                    suspendHiddenDisplay(window)
+                }
+            }
             .start()
         if (activeId == window.id) {
             activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
@@ -3255,20 +2025,31 @@ internal abstract class CompositedWindowShell(
      */
     private fun minimizeAnchor(window: V2Window): Pair<Float, Float> {
         val key = taskKey(window)
-        val icon = when {
-            autoMode -> null
-            book -> bookUi?.iconRect(key)
-            else -> panel.taskIconRect(key)
-        }
+        val icon = if (autoMode) null else bookUi?.iconRect(key)
         val parent = window.view.parent as? View ?: root
         val origin = IntArray(2).also(parent::getLocationOnScreen)
         if (icon == null || icon.isEmpty) return parent.width / 2f to parent.height.toFloat()
         return icon.centerX() - origin[0] to icon.centerY() - origin[1]
     }
 
+    private fun suspendHiddenDisplay(window: V2Window) {
+        val display = window.display ?: return
+        wmExecutor.execute {
+            if (!isShown(window)) display.setDestinationSurface(null)
+        }
+    }
+
+    private fun resumeVisibleDisplay(window: V2Window) {
+        val display = window.display ?: return
+        val surface = window.surface?.takeIf { it.isValid } ?: return
+        wmExecutor.execute {
+            if (isShown(window) && surface.isValid) display.setDestinationSurface(surface)
+        }
+    }
+
     private fun restoreFromMinimize(window: V2Window) {
         window.minimized = false
-        syncLinuxWindowState(window)
+        resumeVisibleDisplay(window)
         if (!window.onAllDesktops && window.desktop != currentDesktop) switchDesktop(window.desktop)
         val view = window.view
         view.animate().cancel()
@@ -3294,19 +2075,6 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun close(window: V2Window) {
-        if (window.steamMode != null) {
-            stopSteamMode(window)
-            return
-        }
-        if (window.linuxXid != 0) {
-            // The client may ask to save first; the window goes when X unmaps it.
-            window.linuxContainer?.let { id -> LinuxContainerClient.service()?.runCatching { closeWindow(id, window.linuxXid) } }
-            return
-        }
-        window.linuxContainer?.let { id ->
-            hideLinuxKeyboard()
-            LinuxContainerClient.service()?.runCatching { stopDesktop(id) }
-        }
         val display = window.displayId
         if (display >= 0) {
             // Not the display's home (HyperOS runs SecondaryDisplayLauncher on every public
@@ -3335,27 +2103,206 @@ internal abstract class CompositedWindowShell(
         closeWindowNow(window)
     }
 
+    override fun titlebarButtonsOnLeft(): Boolean =
+        book && BookStore.flag(service, BookStore.TITLEBAR_BUTTONS_LEFT, false)
+
+    override fun doubleClickTitlebarAction(): String =
+        if (book) BookStore.string(service, BookStore.DOUBLE_CLICK_TITLEBAR, "maximize") else "maximize"
+
+    override fun focusFollowsMouse(): Boolean =
+        book && BookStore.flag(service, BookStore.FOCUS_FOLLOWS_MOUSE, false)
+
+    override fun inactiveWindowOpacity(): Float =
+        if (book) BookStore.intVal(service, BookStore.INACTIVE_WINDOW_OPACITY, 100).coerceIn(60, 100) / 100f else 1f
+
+    override fun toggleFullscreen(window: V2Window) {
+        if (autoMode) return
+        if (window.fullscreen) {
+            if (gamingMode.activeWindowId == window.id) {
+                exitGamingMode(restoreFullscreen = true)
+                return
+            }
+            window.fullscreen = false
+            val target = when {
+                window.maximized -> workAreaFor(window)
+                window.tile != TileZone.NONE -> tileRect(window.tile, workAreaFor(window))
+                else -> window.restoreFrame ?: smartPlacement()
+            }
+            if (!window.maximized && window.tile == TileZone.NONE) window.restoreFrame = null
+            window.view.refreshDecorations()
+            animateFrame(window, target)
+        } else {
+            if (!window.maximized && window.tile == TileZone.NONE) window.restoreFrame = Rect(window.frame)
+            window.fullscreen = true
+            window.view.refreshDecorations()
+            val output = outputAt(window.frame.centerX(), window.frame.centerY())
+            animateFrame(window, Rect(output))
+        }
+        window.view.refreshCorners()
+        window.view.titleBar.invalidate()
+        activate(window)
+        updateOccludedDisplays()
+        updatePanelFloat()
+    }
+
+    private fun showSnapSubmenu(window: V2Window, rawX: Float, rawY: Float) {
+        val items = listOf(
+            MenuItem("Snap layout", header = true),
+            MenuItem(t("nativePlasmaTileLeft"), Glyph.TILE, checked = window.tile == TileZone.LEFT) { tile(window, TileZone.LEFT) },
+            MenuItem(t("nativePlasmaTileRight"), Glyph.TILE, checked = window.tile == TileZone.RIGHT) { tile(window, TileZone.RIGHT) },
+            MenuItem("Top half", Glyph.TILE, checked = window.tile == TileZone.TOP) { tile(window, TileZone.TOP) },
+            MenuItem("Bottom half", Glyph.TILE, checked = window.tile == TileZone.BOTTOM) { tile(window, TileZone.BOTTOM) },
+            MenuItem("Top-left quadrant", Glyph.TILE, checked = window.tile == TileZone.TOP_LEFT, separatorBefore = true) { tile(window, TileZone.TOP_LEFT) },
+            MenuItem("Top-right quadrant", Glyph.TILE, checked = window.tile == TileZone.TOP_RIGHT) { tile(window, TileZone.TOP_RIGHT) },
+            MenuItem("Bottom-left quadrant", Glyph.TILE, checked = window.tile == TileZone.BOTTOM_LEFT) { tile(window, TileZone.BOTTOM_LEFT) },
+            MenuItem("Bottom-right quadrant", Glyph.TILE, checked = window.tile == TileZone.BOTTOM_RIGHT) { tile(window, TileZone.BOTTOM_RIGHT) },
+            MenuItem("Left 2/3", Glyph.TILE, checked = window.tile == TileZone.LEFT_TWO_THIRDS, separatorBefore = true) { tile(window, TileZone.LEFT_TWO_THIRDS) },
+            MenuItem("Right 1/3", Glyph.TILE, checked = window.tile == TileZone.RIGHT_ONE_THIRD) { tile(window, TileZone.RIGHT_ONE_THIRD) },
+            MenuItem("Center large", Glyph.TILE, checked = window.tile == TileZone.CENTER_LARGE) { tile(window, TileZone.CENTER_LARGE) },
+        )
+        showMenu(items, rawX, rawY, kind = "snap_submenu")
+    }
+
+    private fun showMoveToDesktopMenu(window: V2Window, rawX: Float, rawY: Float) {
+        val items = ArrayList<MenuItem>()
+        items += MenuItem("Move to desktop", header = true)
+        for (index in 0 until desktopCount()) {
+            items += MenuItem(
+                "Desktop ${index + 1}",
+                Glyph.DESKTOP,
+                checked = !window.onAllDesktops && window.desktop == index,
+            ) { moveWindowToDesktop(window, index) }
+        }
+        items += MenuItem(
+            t("nativePlasmaAllDesktops"),
+            Glyph.PIN,
+            checked = window.onAllDesktops,
+            separatorBefore = true,
+        ) {
+            window.onAllDesktops = !window.onAllDesktops
+            if (!window.onAllDesktops) window.desktop = currentDesktop
+        }
+        showMenu(items, rawX, rawY, kind = "desktop_submenu")
+    }
+
+    fun toggleGamingMode(window: V2Window) {
+        if (autoMode) return
+        if (gamingMode.activeWindowId == window.id) {
+            exitGamingMode(restoreFullscreen = true)
+            return
+        }
+        if (gamingMode.isActive) exitGamingMode(restoreFullscreen = true)
+        dismissPopupImmediately()
+        hideTooltip()
+        activate(window)
+        // Free desktop RAM/GPU immediately: recycle thumbnails & wallpaper, hide Book UI & all other windows.
+        thumbnailCache.values.forEach { (_, bmp) -> if (bmp != null && !bmp.isRecycled) bmp.recycle() }
+        thumbnailCache.clear()
+        wallpaper.refresh()
+        wallpaper.visibility = View.GONE
+        bookUi?.setGamingModeSuspended(true)
+        handler.removeCallbacks(trayTicker)
+        windows.forEach { other ->
+            if (other.id != window.id) {
+                other.view.visibility = View.GONE
+                val display = other.display
+                if (display != null) {
+                    occludedDisplayWindows += other.id
+                    wmExecutor.execute { display.setDestinationSurface(null) }
+                }
+            }
+        }
+        if (!window.fullscreen) toggleFullscreen(window)
+        val disableAnim = BookStore.flag(service, BookStore.GAMING_DISABLE_ANIMATIONS, true)
+        val clearRam = BookStore.flag(service, BookStore.GAMING_CLEAR_RAM, true)
+        val boostClocks = BookStore.flag(service, BookStore.GAMING_BOOST_CLOCKS, true)
+        val autoCapture = BookStore.flag(service, BookStore.GAMING_AUTO_CAPTURE, false)
+        gamingMode.enter(
+            windowId = window.id,
+            packageName = window.packageName,
+            disableAnimations = disableAnim,
+            clearRam = clearRam,
+            boostClocks = boostClocks,
+        )
+        if (autoCapture && capturedInputWindowId != window.id) {
+            gamingAutoCaptured = true
+            toggleDirectInputCapture(window)
+        }
+        host.log("Gaming Mode enabled for window ${window.id} (${window.packageName})")
+    }
+
+    private fun exitGamingMode(restoreFullscreen: Boolean = true) {
+        val targetId = gamingMode.activeWindowId
+        if (targetId < 0) return
+        gamingMode.exit()
+        if (gamingAutoCaptured) {
+            gamingAutoCaptured = false
+            releaseDirectInputCapture()
+        }
+        wallpaper.visibility = View.VISIBLE
+        wallpaper.invalidate()
+        bookUi?.setGamingModeSuspended(false)
+        windows.forEach { win ->
+            if (isShown(win)) win.view.visibility = View.VISIBLE
+        }
+        if (restoreFullscreen) {
+            windows.firstOrNull { it.id == targetId }?.let { win ->
+                if (win.fullscreen) {
+                    win.fullscreen = false
+                    val target = when {
+                        win.maximized -> workAreaFor(win)
+                        win.tile != TileZone.NONE -> tileRect(win.tile, workAreaFor(win))
+                        else -> win.restoreFrame ?: smartPlacement()
+                    }
+                    if (!win.maximized && win.tile == TileZone.NONE) win.restoreFrame = null
+                    win.view.refreshDecorations()
+                    animateFrame(win, target)
+                    win.view.refreshCorners()
+                    win.view.titleBar.invalidate()
+                }
+            }
+        }
+        updateOccludedDisplays()
+        updatePanelFloat(force = true)
+        invalidateDesktopPanel()
+        handler.removeCallbacks(trayTicker)
+        handler.postDelayed(trayTicker, 30_000L)
+        host.log("Gaming Mode exited; desktop UI and system animations restored")
+    }
+
     override fun showWindowMenu(window: V2Window, rawX: Float, rawY: Float) {
         val items = ArrayList<MenuItem>()
         items += MenuItem(window.title, header = true)
-        items += MenuItem(t("nativePlasmaMinimize"), Glyph.MINIMIZE) { minimize(window) }
+        items += MenuItem(
+            if (window.alwaysOnTop) "Unpin from top" else "Pin on top",
+            Glyph.PIN,
+            checked = window.alwaysOnTop,
+        ) { toggleAlwaysOnTop(window) }
+        items += MenuItem(
+            if (window.fullscreen) "Exit fullscreen" else "Force fullscreen",
+            Glyph.MAXIMIZE,
+            checked = window.fullscreen,
+        ) { toggleFullscreen(window) }
+        val inGamingMode = gamingMode.activeWindowId == window.id
+        items += MenuItem(
+            if (inGamingMode) "Exit Gaming Mode" else "Gaming Mode",
+            Glyph.TILE,
+            checked = inGamingMode,
+        ) { toggleGamingMode(window) }
+        val isCaptured = capturedInputWindowId == window.id
+        items += MenuItem(
+            if (isCaptured) "Release mouse & keyboard" else "Capture mouse & keyboard",
+            Glyph.DESKTOP,
+            checked = isCaptured,
+        ) { toggleDirectInputCapture(window) }
+        items += MenuItem(t("nativePlasmaMinimize"), Glyph.MINIMIZE, separatorBefore = true) { minimize(window) }
         items += MenuItem(if (window.maximized) t("nativePlasmaRestore") else t("nativePlasmaMaximize"), Glyph.MAXIMIZE) { toggleMaximize(window) }
-        items += MenuItem(t("nativePlasmaTileLeft"), Glyph.TILE) { tile(window, TileZone.LEFT) }
-        items += MenuItem(t("nativePlasmaTileRight"), Glyph.TILE) { tile(window, TileZone.RIGHT) }
-        if (desktopCount() > 1) {
-            items += MenuItem(t("nativePlasmaAllDesktops"), Glyph.PIN, checked = window.onAllDesktops, separatorBefore = true) {
-                window.onAllDesktops = !window.onAllDesktops
-                if (!window.onAllDesktops) window.desktop = currentDesktop
-            }
-            for (index in 0 until desktopCount()) {
-                items += MenuItem(t("nativePlasmaMoveToDesktopN").format(index + 1), Glyph.DESKTOP,
-                    checked = !window.onAllDesktops && window.desktop == index) { moveWindowToDesktop(window, index) }
-            }
+        items += MenuItem("Snap layout  ▸", Glyph.TILE) {
+            handler.post { showSnapSubmenu(window, rawX, rawY) }
         }
-        if (window.linuxContainer != null) {
-            items += MenuItem(t("nativePlasmaShowKeyboard"), Glyph.KEYBOARD, separatorBefore = true) {
-                activate(window)
-                showLinuxKeyboard()
+        if (desktopCount() > 1) {
+            items += MenuItem("Move to desktop  ▸", Glyph.DESKTOP, separatorBefore = true) {
+                handler.post { showMoveToDesktopMenu(window, rawX, rawY) }
             }
         }
         items += MenuItem(t("nativePlasmaClose"), Glyph.CLOSE, separatorBefore = true) { close(window) }
@@ -3380,9 +2327,16 @@ internal abstract class CompositedWindowShell(
         leaving.forEach { window ->
             val view = window.view
             view.animate().translationX(-distance).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic)
-                .withEndAction { if (!isShown(window)) { view.visibility = View.INVISIBLE; view.translationX = 0f } }.start()
+                .withEndAction {
+                    if (!isShown(window)) {
+                        view.visibility = View.INVISIBLE
+                        view.translationX = 0f
+                        suspendHiddenDisplay(window)
+                    }
+                }.start()
         }
         arriving.forEach { window ->
+            resumeVisibleDisplay(window)
             val view = window.view
             view.visibility = View.VISIBLE
             view.alpha = 1f
@@ -3402,7 +2356,13 @@ internal abstract class CompositedWindowShell(
         window.desktop = desktop
         if (desktop != currentDesktop) {
             window.view.animate().alpha(0f).setDuration(settings.duration(PlasmaTheme.LONG_MS))
-                .withEndAction { if (!isShown(window)) window.view.visibility = View.INVISIBLE; window.view.alpha = 1f }.start()
+                .withEndAction {
+                    if (!isShown(window)) {
+                        window.view.visibility = View.INVISIBLE
+                        suspendHiddenDisplay(window)
+                    }
+                    window.view.alpha = 1f
+                }.start()
             if (activeId == window.id) activeId = -1
         }
         invalidateDesktopPanel()
@@ -3486,7 +2446,6 @@ internal abstract class CompositedWindowShell(
         overviewChrome.alpha = 0f
         overviewChrome.animate().alpha(1f).setDuration(duration).start()
         overviewChrome.bringToFront()
-        panel.bringToFront()
         popupLayer.bringToFront()
     }
 
@@ -3615,50 +2574,27 @@ internal abstract class CompositedWindowShell(
     // endregion
 
     // region panel host
-    private fun layoutPanel() {
-        if (autoMode || book) return
-        val margin = (panel.floatMargin * panelFloat).roundToInt()
-        val params = panel.layoutParams as FrameLayout.LayoutParams
-        val wanted = panel.thickness + margin * 2
-        // On an extended desktop the panel spans its first screen only.
-        val output = primaryOutput()
-        val wantedWidth = if (outputs.isEmpty()) -1 else output.width()
-        val wantedBottom = if (outputs.isEmpty()) 0 else height - output.bottom
-        if (params.height != wanted || params.width != wantedWidth || params.leftMargin != output.left ||
-            params.bottomMargin != wantedBottom) {
-            params.height = wanted
-            params.width = wantedWidth
-            params.leftMargin = if (outputs.isEmpty()) 0 else output.left
-            params.bottomMargin = wantedBottom
-            params.gravity = Gravity.BOTTOM or Gravity.START
-            panel.layoutParams = params
-        }
-    }
+    private fun layoutPanel() = Unit
 
     private fun updatePanelFloat(force: Boolean = false) {
-        if (!running) return
-        if (autoMode) return
+        if (!running || autoMode) return
         bookUi?.let { ui ->
-            ui.setVisible(overviewActive || peeking || !windows.any { it.id == activeId && it.linuxFullscreen && isShown(it) })
-            return
-        }
-        panel.visibility = if (!overviewActive && !peeking && kickoff == null && krunner == null &&
-            windows.any { it.id == activeId && it.linuxFullscreen && isShown(it) }) View.INVISIBLE else View.VISIBLE
-        val floatZone = primaryOutput().bottom - panel.thickness - panel.floatMargin * 2
-        val touching = windows.any { isShown(it) && (it.maximized || it.frame.bottom > floatZone) }
-        val target = if (settings.floatingPanel && !touching && !peeking) 1f else 0f
-        if (!force && panelFloatTarget == target) return
-        panelFloatTarget = target
-        panelAnimator?.cancel()
-        panelAnimator = ValueAnimator.ofFloat(panelFloat, target).apply {
-            duration = settings.duration(PlasmaTheme.LONG_MS)
-            interpolator = PlasmaTheme.outCubic
-            addUpdateListener {
-                panelFloat = it.animatedValue as Float
-                panel.floatFraction = panelFloat
-                layoutPanel()
+            val primary = primaryOutput()
+            val primaryWindows = windows.filter {
+                isShown(it) && primary.contains(it.frame.centerX(), it.frame.centerY())
             }
-            start()
+            val hasFullscreen = primaryWindows.any { it.fullscreen }
+            val hasMaximized = primaryWindows.any { it.maximized }
+            val hasLeftSplit = primaryWindows.any {
+                it.tile == TileZone.LEFT || it.tile == TileZone.TOP_LEFT || it.tile == TileZone.BOTTOM_LEFT ||
+                    it.tile == TileZone.LEFT_TWO_THIRDS || it.tile == TileZone.LEFT_ONE_THIRD
+            }
+            val hasRightSplit = primaryWindows.any {
+                it.tile == TileZone.RIGHT || it.tile == TileZone.TOP_RIGHT || it.tile == TileZone.BOTTOM_RIGHT ||
+                    it.tile == TileZone.RIGHT_ONE_THIRD || it.tile == TileZone.RIGHT_TWO_THIRDS
+            }
+            ui.setDockExpanded(hasMaximized || (hasLeftSplit && hasRightSplit))
+            ui.setVisible(!hasFullscreen)
         }
     }
 
@@ -3672,16 +2608,10 @@ internal abstract class CompositedWindowShell(
         windows.sortedBy { it.id }.forEach { val key = taskKey(it); if (byPackage.containsKey(key)) order += key }
         return order.map { pkg ->
             val group = byPackage[pkg].orEmpty()
-            val linuxWindow = group.filter { it.linuxContainer != null }.maxWithOrNull(
-                compareBy<V2Window>({ it.id == activeId && !it.minimized }, { it.lastActivated }))
-            val linuxApp = linuxApps.firstOrNull { it.packageName == pkg }
-            // A Linux app's entry keeps its Kickoff icon and name whatever its windows report.
-            if (linuxApp != null) return@map PanelTask(pkg, linuxApp.label, linuxApp.icon, group.map { it.model }, pkg in pinned,
-                group.any { it.id == activeId && !it.minimized })
-            // Book's own apps show their window's name and icon rather than Dextop's.
+            // Book's own apps show their window's name and icon rather than Vdex's.
             val own = if (pkg == service.packageName) group.maxByOrNull { it.lastActivated } else null
-            PanelTask(pkg, own?.title ?: linuxWindow?.title ?: linuxApp?.label ?: appRepository.label(pkg),
-                own?.icon ?: linuxWindow?.icon ?: linuxApp?.icon ?: appRepository.icon(pkg),
+            PanelTask(pkg, own?.title ?: appRepository.label(pkg),
+                own?.icon ?: appRepository.icon(pkg),
                 group.map { it.model }, pkg in pinned,
                 group.any { it.id == activeId && !it.minimized })
         }
@@ -3745,28 +2675,31 @@ internal abstract class CompositedWindowShell(
         showMenu(items, anchor.left, anchor.top, above = true)
     }
 
-    /** The pointer is on the previews: they stay so a window can be picked or closed there. */
-    private var tooltipHovered = false
+    private val thumbnailCache = LinkedHashMap<Int, Pair<Long, android.graphics.Bitmap?>>(8, 0.75f, true)
+    private val THUMBNAIL_CACHE_TTL_MS = 1_200L
+    private val MAX_THUMBNAIL_CACHE = 6
 
-    private fun hideTooltipSoon() {
-        tooltipRunnable?.let(handler::removeCallbacks)
-        tooltipRunnable = Runnable { if (!tooltipHovered) hideTooltip() }.also { handler.postDelayed(it, 300L) }
+    private fun captureWindowThumbnail(window: V2Window): android.graphics.Bitmap? {
+        val now = SystemClock.uptimeMillis()
+        thumbnailCache[window.id]?.let { (ts, bmp) ->
+            if (now - ts < THUMBNAIL_CACHE_TTL_MS && (bmp == null || !bmp.isRecycled)) return bmp
+        }
+        val content = window.view.content
+        val captured = if (content.isAvailable && content.width > 0 && content.height > 0) {
+            runCatching { content.getBitmap((content.width / 4).coerceAtLeast(1), (content.height / 4).coerceAtLeast(1)) }.getOrNull()
+        } else null
+        thumbnailCache.put(window.id, now to captured)?.second?.let { old ->
+            if (old !== captured && !old.isRecycled) old.recycle()
+        }
+        while (thumbnailCache.size > MAX_THUMBNAIL_CACHE) {
+            val eldest = thumbnailCache.entries.iterator().next()
+            eldest.value.second?.let { if (!it.isRecycled) it.recycle() }
+            thumbnailCache.remove(eldest.key)
+        }
+        return captured
     }
 
-    override fun onTaskHover(entry: PanelTask?, anchor: RectF?) {
-        tooltipRunnable?.let(handler::removeCallbacks)
-        if (popup != null) {
-            hideTooltip()
-            return
-        }
-        if (entry == null || anchor == null) {
-            // A moment to reach the previews above the panel before they close.
-            if (tooltip != null) hideTooltipSoon()
-            return
-        }
-        val delay = if (tooltip != null) 0L else 550L
-        tooltipRunnable = Runnable { showTooltip(entry, anchor) }.also { handler.postDelayed(it, delay) }
-    }
+    override fun onTaskHover(entry: PanelTask?, anchor: RectF?) = Unit
 
     override fun onDesktopClicked(index: Int) = switchDesktop(index)
 
@@ -3776,41 +2709,17 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun onTrayClicked(item: TrayItem, anchor: RectF) {
-        val kind = "tray:$item"
-        if (recentlyDismissed(kind)) return
-        refreshTray()
-        val view: View = when (item) {
-            TrayItem.VOLUME -> AudioApplet(displayContext, palette, systemControls, trayWorker,
-                onChanged = { refreshTray() },
-                onOpenSettings = { dismissPopup(); launchIntentInWindow(Intent(Settings.ACTION_SOUND_SETTINGS)) })
-            TrayItem.NETWORK, TrayItem.CELLULAR -> NetworkApplet(displayContext, palette, systemControls, trayWorker,
-                onChanged = { refreshTray() },
-                onOpenSettings = { dismissPopup(); launchIntentInWindow(Intent(Settings.ACTION_WIRELESS_SETTINGS)) })
-            TrayItem.BATTERY -> PowerApplet(displayContext, palette, systemControls, trayWorker,
-                onChanged = { refreshTray() },
-                onOpenSettings = { dismissPopup(); launchIntentInWindow(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) })
-            TrayItem.NOTIFICATIONS -> NotificationApplet(displayContext, palette,
-                onOpen = ::openNotification, onDismiss = ::dismissNotification)
-            TrayItem.EXPAND -> TrayOverflowApplet(displayContext, palette, listOf(
-                MenuItem(t("nativePlasmaOverview"), Glyph.OVERVIEW) { toggleOverview() },
-                MenuItem(t("nativePlasmaRunCommand"), Glyph.SEARCH) { showKRunner() },
-                MenuItem(t("nativePlasmaConfigureDesktop"), Glyph.WALLPAPER) { openDesktopSettings() },
-                MenuItem(t("nativePlasmaLeave"), Glyph.LOGOUT) { leave(LeaveAction.SHOW_DIALOG) },
-            ), linuxItems = linuxTrayItems.values.toList(), onLinuxAction = ::invokeLinuxTray) { dismissPopup() }.also { linuxTrayOverflow = it }
+        val kind = when (item) {
+            TrayItem.NOTIFICATIONS -> "notifications"
+            TrayItem.VOLUME -> "sound"
+            TrayItem.NETWORK, TrayItem.CELLULAR -> "internet"
+            else -> "quick"
         }
-        val popupWidth = dp(if (item == TrayItem.EXPAND) 300 else 400)
-        // The network list fills in after a scan, so its popup keeps a fixed height.
-        val fixedHeight = if (item == TrayItem.NETWORK || item == TrayItem.CELLULAR) {
-            minOf(dp(600), (height * .85f).roundToInt())
-        } else {
-            null
-        }
-        showAnchoredPopup(kind, view, anchor, popupWidth, fixedHeight)
+        openBookPanel(kind, anchor)
     }
 
     override fun onClockClicked(anchor: RectF) {
-        if (recentlyDismissed("clock")) return
-        showAnchoredPopup("clock", CalendarApplet(displayContext, palette), anchor, dp(520), dp(310))
+        openBookPanel("clock", anchor)
     }
 
     override fun onShowDesktopClicked() = togglePeek()
@@ -3829,6 +2738,17 @@ internal abstract class CompositedWindowShell(
     private var cellularType: String? = null
     private var cellularTypePending = false
     private var cellularTypeCheckedAt = 0L
+
+    override fun reloadIconPack() {
+        appRepository.refresh {
+            windows.forEach { w ->
+                w.icon = appRepository.icon(w.packageName) ?: w.icon
+                w.view.titleBar.invalidate()
+            }
+            bookUi?.refresh()
+            invalidateDesktopPanel()
+        }
+    }
 
     override fun refreshTray() {
         if (!cellularTypePending && SystemClock.uptimeMillis() - cellularTypeCheckedAt > 5000L) {
@@ -3906,7 +2826,7 @@ internal abstract class CompositedWindowShell(
             wifiConnected = network?.transport == PlasmaSystemControls.Transport.WIFI,
             batteryPercentVisible = settings.trayBatteryPercent,
         )
-        if (::panel.isInitialized) invalidateDesktopPanel()
+        invalidateDesktopPanel()
         if (autoMode) autoUi?.updateTray(trayState)
     }
 
@@ -3995,60 +2915,127 @@ internal abstract class CompositedWindowShell(
         showPopup(kind, content, Rect(left, top, left + popupWidth, top + h))
     }
 
+    private var subPopup: View? = null
+    private var subScrim: View? = null
+
+    private fun dismissSubPopup() {
+        val view = subPopup
+        subPopup = null
+        subScrim?.let(popupLayer::removeView)
+        subScrim = null
+        if (view != null) {
+            val dur = settings.duration(120L)
+            if (dur > 0L && settings.performanceMode.expressiveMotion) {
+                view.animate().cancel()
+                view.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f)
+                    .setDuration(dur)
+                    .setInterpolator(M3ExpressiveMotion.emphasizedAccelerate)
+                    .withEndAction { popupLayer.removeView(view) }
+                    .start()
+            } else {
+                popupLayer.removeView(view)
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showBookSubMenu(content: View, left: Int?, right: Int?, top: Int?, bottom: Int?) {
+        dismissSubPopup()
+        val scrim = View(displayContext).apply {
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) dismissSubPopup()
+                true
+            }
+            setOnHoverListener { _, _ -> true }
+            setOnGenericMotionListener { _, _ -> true }
+        }
+        subScrim = scrim
+        subPopup = content
+        popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        popupLayer.addView(content, FrameLayout.LayoutParams(-2, -2).apply {
+            gravity = (if (top != null) Gravity.TOP else Gravity.BOTTOM) or when {
+                left != null -> Gravity.START
+                right != null -> Gravity.END
+                else -> Gravity.CENTER_HORIZONTAL
+            }
+            leftMargin = left ?: 0
+            rightMargin = right ?: 0
+            topMargin = top ?: 0
+            bottomMargin = bottom ?: 0
+        })
+        popupLayer.bringToFront()
+        val dur = settings.duration(180L)
+        if (dur > 0L && settings.performanceMode.expressiveMotion) {
+            content.alpha = 0f
+            content.scaleX = 0.94f
+            content.scaleY = 0.94f
+            content.translationY = if (top != null) -dp(8).toFloat() else dp(8).toFloat()
+            content.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setDuration(dur)
+                .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
+                .start()
+        }
+    }
+
     fun showMenu(items: List<MenuItem>, rawX: Float, rawY: Float, kind: String = "menu", above: Boolean = false) {
         bookUi?.let { ui ->
-            val view = ui.menuView(items) { dismissPopup() }
+            val keepParent = popup != null && popupKind == "kickoff" && kind == "menu"
+            val view = ui.menuView(items) { if (keepParent) dismissSubPopup() else dismissPopup() }
             val shadow = ui.panelShadowPx
             val x = rawX.roundToInt()
             val y = rawY.roundToInt()
             // Opens away from the nearer screen edges.
             val toLeft = x > width - dp(360)
             val upward = above || y > height - dp(420)
-            showBookPopup(kind, view,
-                if (toLeft) null else x - shadow,
-                if (toLeft) width - x - shadow else null,
-                if (upward) null else y - shadow,
-                if (upward) (if (above) height - chromeBottom() + dp(6) else height - y) - shadow else null)
+            val left = if (toLeft) null else x - shadow
+            val right = if (toLeft) width - x - shadow else null
+            val top = if (upward) null else y - shadow
+            val bottom = if (upward) (if (above) height - chromeBottom() + dp(6) else height - y) - shadow else null
+            if (keepParent) {
+                showBookSubMenu(view, left, right, top, bottom)
+            } else {
+                showBookPopup(kind, view, left, right, top, bottom)
+            }
             return
         }
-        val view = PlasmaMenuView(displayContext, palette, items) { dismissPopup() }
-        val (w, h) = view.desiredSize()
-        var left = rawX.roundToInt()
-        var top = if (above) chromeBottom() - h - dp(6) else rawY.roundToInt()
-        if (left + w > width) left = width - w - dp(4)
-        if (top + h > height) top = (rawY - h).roundToInt()
-        showPopup(kind, view, Rect(left.coerceAtLeast(dp(4)), top.coerceAtLeast(dp(4)), left.coerceAtLeast(dp(4)) + w, top.coerceAtLeast(dp(4)) + h), fromBelow = above)
     }
 
     override fun showMenu(items: List<MenuItem>, rawX: Float, rawY: Float) = showMenu(items, rawX, rawY, "menu", false)
 
     override fun dismissPopup() {
+        dismissSubPopup()
         val frame = popup ?: return
         popupDismissedKind = popupKind
         popupDismissedAt = SystemClock.uptimeMillis()
         popup = null
         popupKind = null
-        kickoff = null
-        krunner = null
         bookUi?.launcherOpen = false
         bookUi?.openPanel = null
         updateShellFocus()
-        frame.animate().alpha(0f).translationY(dp(8).toFloat()).setDuration(settings.duration(PlasmaTheme.SHORT_MS + 40))
-            // Only this popup: a menu item that opens another popup (settings) shows it before
-            // the menu has faded out, and clearing the layer here closed it at once.
-            .withEndAction { popupLayer.removeView(frame) }.start()
+        val dur = settings.duration(150L)
+        if (dur > 0L && settings.performanceMode.expressiveMotion) {
+            frame.animate().cancel()
+            frame.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).translationY(dp(8).toFloat())
+                .setDuration(dur)
+                .setInterpolator(M3ExpressiveMotion.emphasizedAccelerate)
+                // Only this popup: a menu item that opens another popup (settings) shows it before
+                // the menu has faded out, and clearing the layer here closed it at once.
+                .withEndAction { popupLayer.removeView(frame) }.start()
+        } else {
+            popupLayer.removeView(frame)
+        }
         // Remove the scrim immediately so the next click reaches the desktop.
         (0 until popupLayer.childCount).map { popupLayer.getChildAt(it) }.filter { it !== frame }.forEach(popupLayer::removeView)
     }
 
     private fun dismissPopupImmediately() {
+        subPopup = null
+        subScrim = null
         popupLayer.removeAllViews()
         popup = null
         popupKind = null
         bookUi?.launcherOpen = false
         bookUi?.openPanel = null
-        kickoff = null
-        krunner = null
     }
 
     /**
@@ -4059,19 +3046,15 @@ internal abstract class CompositedWindowShell(
      */
     private fun updateShellFocus() {
         if (!passiveShellFocus || !::root.isInitialized) return
-        // A Linux window in front takes the keyboard and may capture the pointer (games), which
-        // Android grants only to the focused window: the shell's.
-        val linuxInFront = windows.any { it.id == activeId && !it.minimized && !it.closing && it.linuxContainer != null }
-        val focusable = popup != null || overviewActive || leaveScreen != null || linuxKeyboardShown || bookFocus || linuxInFront
+        val focusable = popup != null || overviewActive || bookFocus
         if (focusable == shellFocusable) return
         shellFocusable = focusable
         layer.show(root, Rect(0, 0, width, height), focusable = focusable, title = shellTitle)
-        if (!focusable) windows.firstOrNull { it.id == activeId && !it.minimized }?.let(::focusWindowDisplay)
-        // The shell's display becomes the top-focused one, or its window cannot hold focus.
-        if (linuxInFront) {
-            val shellDisplay = displayId
-            runCatching { wmExecutor.execute { bridge.focusDisplay(shellDisplay) } }
-            root.post { windows.firstOrNull { it.id == activeId }?.view?.content?.requestFocus() }
+        if (focusable) {
+            focusedInputDisplayId = -1
+            inputExecutor.execute { runCatching { bridge.focusDisplay(displayId) } }
+        } else {
+            windows.firstOrNull { it.id == activeId && !it.minimized }?.let(::focusWindowDisplay)
         }
     }
 
@@ -4080,31 +3063,21 @@ internal abstract class CompositedWindowShell(
             dismissPopup()
             return
         }
-        // Linux may have become available since the last load (set up, connected, mode switched).
-        if (linuxApps.isEmpty()) refreshLinuxApps(resumeWindows = false)
         bookUi?.let { ui ->
-            // Book's launcher opens above the taskbar, from its button.
+            // Book's launcher opens above the taskbar, aligned with the All Apps button.
             val output = primaryOutput()
             val anchor = ui.launcherRect() ?: RectF(output.centerX().toFloat(), (output.bottom - dp(60)).toFloat(),
                 output.centerX().toFloat(), (output.bottom - dp(60)).toFloat())
             val maxHeight = minOf(dp(800), (anchor.top - output.top - ui.topInset - dp(8)).roundToInt()) + ui.panelShadowPx
+            ui.launcherQuery = ""
             val view = ui.launcherView(maxHeight)
-            // As wide as its screen (the launcher centres itself in it): a wrap-content popup was
-            // measured 0 wide here and never showed.
             showBookPopup("kickoff", view, output.left, null, null, height - anchor.top.roundToInt() + dp(8) - ui.panelShadowPx,
                 width = output.width())
             ui.launcherOpen = true
+            focusedInputDisplayId = -1
+            updateShellFocus()
             return
         }
-        val view = KickoffView(displayContext, this)
-        kickoff = view
-        val w = minOf(dp(680), (width * .9f).roundToInt())
-        val h = minOf(dp(560), (height * .8f).roundToInt())
-        val anchor = panel.launcherRect()
-        val left = (anchor?.left ?: 0f).roundToInt().coerceIn(dp(6), width - w - dp(6))
-        val panelTop = chromeBottom()
-        showPopup("kickoff", view, Rect(left, (panelTop - h - dp(6)).coerceAtLeast(dp(6)), left + w, (panelTop - h - dp(6)).coerceAtLeast(dp(6)) + h))
-        view.post { view.focusSearch() }
     }
 
     /**
@@ -4142,13 +3115,22 @@ internal abstract class CompositedWindowShell(
         popup = content
         popupKind = kind
         updateShellFocus()
-        content.alpha = 0f
-        content.translationY = if (top != null) -dp(10).toFloat() else dp(10).toFloat()
-        content.animate().alpha(1f).translationY(0f).setDuration(settings.duration(PlasmaTheme.LONG_MS))
-            .setInterpolator(PlasmaTheme.outCubic).start()
+        val isMenu = kind == "menu" || kind == "snap" || kind == "snap_submenu" || kind == "desktop_submenu" || kind == "taskbar"
+        val dur = settings.duration(if (isMenu) 190L else 260L)
+        if (dur > 0L && settings.performanceMode.expressiveMotion) {
+            content.alpha = 0f
+            content.scaleX = if (isMenu) 0.94f else 0.93f
+            content.scaleY = if (isMenu) 0.94f else 0.93f
+            content.translationY = if (top != null) -dp(12).toFloat() else dp(12).toFloat()
+            content.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setDuration(dur)
+                .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
+                .start()
+        }
     }
 
     override fun openBookPanel(kind: String, anchor: RectF) {
+        focusedInputDisplayId = -1
         val ui = bookUi ?: return
         if (popupKind == kind) { dismissPopup(); return }
         if (recentlyDismissed(kind)) return
@@ -4157,14 +3139,20 @@ internal abstract class CompositedWindowShell(
         val shadow = ui.panelShadowPx
         val gap = dp(6)
         val output = outputAt(anchor.centerX().roundToInt(), anchor.centerY().roundToInt())
-        val fromLeft = kind == "clock" || (kind == "notifications" && anchor.centerX() < output.centerX())
+        val inBottomHalf = anchor.centerY() > output.centerY()
+        val fromLeft = if (inBottomHalf) {
+            anchor.centerX() < output.centerX()
+        } else {
+            kind == "clock" || (kind == "notifications" && anchor.centerX() < output.centerX())
+        }
         when (kind) {
             "taskbar" -> showBookPopup(kind, view, (anchor.centerX() - dp(180)).roundToInt().coerceIn(output.left, output.right - dp(360)),
                 null, null, height - anchor.top.roundToInt() + gap - shadow)
             else -> showBookPopup(kind, view,
                 if (fromLeft) (anchor.left.roundToInt() - shadow).coerceAtLeast(output.left) else null,
                 if (fromLeft) null else (width - anchor.right.roundToInt() - shadow).coerceAtLeast(width - output.right),
-                anchor.bottom.roundToInt() + gap - shadow, null)
+                if (inBottomHalf) null else anchor.bottom.roundToInt() + gap - shadow,
+                if (inBottomHalf) height - anchor.top.roundToInt() + gap - shadow else null)
         }
     }
 
@@ -4183,6 +3171,26 @@ internal abstract class CompositedWindowShell(
         updateShellFocus()
     }
 
+    /** Grants notification-listener access via Shizuku so Book's notification panel receives Android notifications. */
+    override fun grantNotificationAccess() = systemExecutor.execute {
+        val comp = DextopNotificationListener.component(service).flattenToString()
+        runCatching {
+            host.privilegedCommand("cmd", "notification", "allow_listener", comp)
+            DextopNotificationListener.requestRebindIfNeeded(service)
+            host.log("Book notification listener granted ($comp)")
+        }.onFailure { error ->
+            host.log("Book notification listener allow_listener failed: ${error.message}")
+            runCatching {
+                val current = Settings.Secure.getString(service.contentResolver, "enabled_notification_listeners").orEmpty()
+                if (comp !in current.split(':')) {
+                    val next = if (current.isBlank()) comp else "$current:$comp"
+                    host.privilegedCommand("settings", "put", "secure", "enabled_notification_listeners", next)
+                }
+                DextopNotificationListener.requestRebindIfNeeded(service)
+            }
+        }
+    }
+
     /** Dextop may bind app widgets: granted as the privileged shell (some builds lack `cmd appwidget`). */
     override fun grantWidgetBinding() = systemExecutor.execute {
         runCatching {
@@ -4198,48 +3206,6 @@ internal abstract class CompositedWindowShell(
 
     override fun log(message: String) = host.log("Book: $message")
 
-    private var desktopContainerId: String? = null
-
-    /** The selected installed container, even when its application list is empty. */
-    override fun installedContainer(): String? = desktopContainerId ?:
-        linuxApps.firstOrNull { it.packageName.startsWith(LINUX_APP_PREFIX) }?.packageName
-            ?.removePrefix(LINUX_APP_PREFIX)?.substringBefore(':')
-
-    /** The desktop folder is an experimental option (Book's settings), and needs a container. */
-    override fun desktopContainer(): String? =
-        installedContainer()?.takeIf { BookStore.flag(service, BookStore.LINUX_DESKTOP_FOLDER, false) }
-
-    override fun linuxDesktop(script: String, onDone: (String?) -> Unit) {
-        val id = desktopContainer() ?: return onDone(null)
-        LinuxContainerClient.call(service, { it.runCommand(id, script, 20) }, { json ->
-            onDone(runCatching { JSONObject(json).takeIf { it.optInt("exitCode", 1) == 0 }?.optString("output") }.getOrNull())
-        }) { onDone(null) }
-    }
-
-    /** Opens a Desktop item in the guest, without creating an application-launch placeholder. */
-    override fun openLinuxDesktopItem(name: String) {
-        val id = desktopContainer() ?: return
-        if (!BookDesktopFiles.validName(name)) return
-        val encoded = android.util.Base64.encodeToString(name.toByteArray(), android.util.Base64.NO_WRAP)
-        // The name stays base64 until the guest's shell decodes it: no quoting to get wrong.
-        val token = java.util.UUID.randomUUID().toString()
-        val opener = android.util.Base64.encodeToString(BookDesktopFiles.openScript.toByteArray(), android.util.Base64.NO_WRAP)
-        val setup = """
-            S="${'$'}{HOME:-/root}/.local/share/dextop"; A="${'$'}{HOME:-/root}/.local/share/applications"; mkdir -p "${'$'}S" "${'$'}A"
-            ${BookDesktopFiles.directoryScript}
-            printf '%s\n' 'D="${'$'}(xdg-user-dir DESKTOP 2>/dev/null)"; [ -n "${'$'}D" ] || D="${'$'}{HOME:-/root}/Desktop"' 'rm -f -- "${'$'}0" "${'$'}{HOME:-/root}/.local/share/applications/dextop-open-$token.desktop"' 'P="${'$'}D/${'$'}(printf %s $encoded | base64 -d)"' > "${'$'}S/open-$token.sh"
-            printf %s $opener | base64 -d >> "${'$'}S/open-$token.sh"
-            printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Dextop' 'NoDisplay=true' 'Exec=sh -c "sh ~/.local/share/dextop/open-$token.sh"' > "${'$'}A/dextop-open-$token.desktop"
-        """.trimIndent()
-        LinuxContainerClient.call(service, { linux -> linux.runCommand(id, setup, 15) },
-            { json ->
-                if (runCatching { JSONObject(json).optInt("exitCode", 1) == 0 }.getOrDefault(false))
-                    launchLinuxApp("${LINUX_APP_PREFIX}$id:dextop-open-$token.desktop", label = name, newInstance = true, showLaunchStatus = false)
-                else showLinuxError(id, "Could not open Linux Desktop item", false)
-            }) { error ->
-            showLinuxError(id, error.message ?: error.toString(), false)
-        }
-    }
     override fun appInfo(packageName: String) = openAppInfo(packageName)
     override fun primaryArea(): Rect = Rect(primaryOutput())
     override fun notifications(): List<DextopNotification> = NotificationCenter.all()
@@ -4274,6 +3240,7 @@ internal abstract class CompositedWindowShell(
             onRestore = {
                 dismissPopup()
                 when {
+                    window.fullscreen -> toggleFullscreen(window)
                     window.maximized -> toggleMaximize(window)
                     tiled -> {
                         window.tile = TileZone.NONE
@@ -4283,8 +3250,12 @@ internal abstract class CompositedWindowShell(
                     }
                 }
             },
-            onLeft = { dismissPopup(); tile(window, TileZone.LEFT); window.view.titleBar.invalidate() },
-            onRight = { dismissPopup(); tile(window, TileZone.RIGHT); window.view.titleBar.invalidate() })
+            onTile = { zone ->
+                dismissPopup()
+                if (window.fullscreen) toggleFullscreen(window)
+                tile(window, zone)
+                window.view.titleBar.invalidate()
+            })
         val shadow = ui.panelShadowPx
         showBookPopup("snap", view, null, (width - anchor.right.roundToInt() - shadow).coerceAtLeast(0), anchor.bottom.roundToInt() + dp(4) - shadow, null)
     }
@@ -4293,7 +3264,7 @@ internal abstract class CompositedWindowShell(
     private fun relayoutBookInsets() {
         windows.forEach { window ->
             when {
-                window.linuxFullscreen -> Unit
+                window.fullscreen -> setFrame(window, Rect(outputAt(window.frame.centerX(), window.frame.centerY())), resizeDisplay = true)
                 window.maximized -> setFrame(window, workAreaFor(window), resizeDisplay = true)
                 window.tile != TileZone.NONE -> setFrame(window, tileRect(window.tile, workAreaFor(window)), resizeDisplay = true)
             }
@@ -4302,85 +3273,20 @@ internal abstract class CompositedWindowShell(
     }
     // endregion
 
-    fun showKRunner() {
-        if (popupKind == "krunner") {
-            dismissPopup()
-            return
-        }
-        val view = KRunnerView(displayContext, this)
-        krunner = view
-        val w = minOf(dp(620), (width * .9f).roundToInt())
-        val left = (width - w) / 2
-        showPopup("krunner", view, Rect(left, 0, left + w, height / 2), fromBelow = false)
-        view.post { view.search.requestFocus() }
-    }
+    fun showKRunner() = toggleKickoff()
 
-    /** The settings page last shown, so the dialog reopens there (e.g. after a colour change). */
-    private var settingsPage = 0
-
-    override fun openDesktopSettings() {
-        // On the screen in use, as large as a settings window and no larger than the screen.
-        val output = currentOutput()
-        val area = workAreaOf(output)
-        val w = dp(780).coerceAtMost((area.width() - dp(32)).coerceAtLeast(1))
-        val h = dp(540).coerceAtMost((area.height() - dp(32)).coerceAtLeast(1))
-        val view = DesktopSettingsApplet(displayContext, palette, settings, wide = w >= dp(600), initialPage = settingsPage,
-            onPage = { settingsPage = it }, onClose = { dismissPopup() }) { next -> applySettings(next) }
-        val left = area.left + (area.width() - w) / 2
-        val top = area.top + (area.height() - h) / 2
-        showPopup("settings", view, Rect(left, top, left + w, top + h))
-    }
+    override fun openDesktopSettings() = openBookSettings()
 
     override fun applySettings(next: PlasmaSettings) {
         next.save(service)
-        val paletteChanged = next.colorScheme != settings.colorScheme || next.accentColor != settings.accentColor
         reloadSettings()
-        if (paletteChanged && popupKind == "settings") handler.post { openDesktopSettings() }
     }
 
-    private fun showTooltip(entry: PanelTask, anchor: RectF) {
-        if (popup != null) return
-        // Live thumbnails straight from each window's TextureView.
-        entry.windows.mapNotNull(::windowFor).forEach { window ->
-            val content = window.view.content
-            if (content.isAvailable && content.width > 0) {
-                window.model.thumbnail = runCatching { content.getBitmap(content.width / 3, content.height / 3) }.getOrNull()
-            }
-        }
-        val view = tooltip ?: PanelTooltipView(displayContext, palette,
-            onHover = { inside ->
-                tooltipHovered = inside
-                if (!inside) hideTooltipSoon()
-            },
-            onActivate = { model -> hideTooltip(); windowFor(model)?.let(::activate) },
-            onClose = { model -> hideTooltip(); windowFor(model)?.let(::close) },
-        ).also {
-            tooltip = it
-            root.addView(it, FrameLayout.LayoutParams(1, 1))
-        }
-        view.bind(entry)
-        val (w, h) = view.desiredSize()
-        val panelTop = chromeBottom()
-        val params = view.layoutParams as FrameLayout.LayoutParams
-        params.width = w
-        params.height = h
-        params.leftMargin = (anchor.centerX() - w / 2f).roundToInt().coerceIn(dp(4), width - w - dp(4))
-        params.topMargin = panelTop - h - dp(6)
-        view.layoutParams = params
-        view.bringToFront()
-        view.invalidate()
-    }
-
-    private fun hideTooltip() {
-        tooltipRunnable?.let(handler::removeCallbacks)
-        tooltip?.let(root::removeView)
-        tooltip = null
-        tooltipHovered = false
-    }
+    private fun hideTooltip() = Unit
     // endregion
 
     // region launcher host
-    override fun apps(): List<PlasmaApp> = if (linuxApps.isEmpty()) appRepository.apps else appRepository.apps + linuxApps
+    override fun apps(): List<PlasmaApp> = appRepository.apps
     override fun favorites(): List<String> = csv("favorites")
     override fun recent(): List<String> = csv("recent")
     override fun isFavorite(packageName: String) = packageName in favorites()
@@ -4403,21 +3309,77 @@ internal abstract class CompositedWindowShell(
         invalidateDesktopPanel()
     }
 
+    /** Captures all open windows and their exact geometry/flags before screen sleep/lock. */
+    fun captureSessionState(): SavedDesktopState {
+        val snapshot = windows.filter { !it.closing && it.packageName.isNotBlank() }.map { w ->
+            SavedWindowState(
+                packageName = w.packageName,
+                frameLeft = w.frame.left,
+                frameTop = w.frame.top,
+                frameRight = w.frame.right,
+                frameBottom = w.frame.bottom,
+                restoreLeft = w.restoreFrame?.left,
+                restoreTop = w.restoreFrame?.top,
+                restoreRight = w.restoreFrame?.right,
+                restoreBottom = w.restoreFrame?.bottom,
+                maximized = w.maximized,
+                fullscreen = w.fullscreen,
+                minimized = w.minimized,
+                alwaysOnTop = w.alwaysOnTop,
+                onAllDesktops = w.onAllDesktops,
+                desktop = w.desktop,
+                tile = w.tile,
+                lastActivated = w.lastActivated,
+                active = w.id == activeId,
+            )
+        }
+        return SavedDesktopState(currentDesktop = currentDesktop, windows = snapshot)
+    }
+
+    /** Restores windows to their exact pre-sleep positions, snap zones, desktops, and focus. */
+    fun restoreSessionState(state: SavedDesktopState) {
+        if (!running || autoMode || state.windows.isEmpty()) return
+        currentDesktop = state.currentDesktop.coerceIn(0, (desktopCount() - 1).coerceAtLeast(0))
+        var activeRestored: V2Window? = null
+        state.windows.sortedBy { it.lastActivated }.forEach { saved ->
+            if (service.packageManager.getLaunchIntentForPackage(saved.packageName) == null) return@forEach
+            val frame = clampFrame(Rect(saved.frameLeft, saved.frameTop, saved.frameRight, saved.frameBottom))
+            createWindow(saved.packageName, frame)
+            val created = windows.lastOrNull { it.packageName == saved.packageName } ?: return@forEach
+            created.maximized = saved.maximized
+            created.tile = saved.tile
+            created.alwaysOnTop = saved.alwaysOnTop
+            created.onAllDesktops = saved.onAllDesktops
+            created.desktop = saved.desktop.coerceIn(0, (desktopCount() - 1).coerceAtLeast(0))
+            created.lastActivated = saved.lastActivated
+            if (saved.restoreLeft != null && saved.restoreTop != null && saved.restoreRight != null && saved.restoreBottom != null) {
+                created.restoreFrame = Rect(saved.restoreLeft, saved.restoreTop, saved.restoreRight, saved.restoreBottom)
+            }
+            if (saved.fullscreen) {
+                created.fullscreen = true
+                created.view.titleBar.visibility = View.GONE
+            }
+            setFrame(created, frame, resizeDisplay = true)
+            if (saved.minimized || !isShown(created)) {
+                created.minimized = saved.minimized
+                created.view.visibility = View.INVISIBLE
+                suspendHiddenDisplay(created)
+            }
+            created.view.titleBar.invalidate()
+            if (saved.active && !saved.minimized) activeRestored = created
+        }
+        applyWindowZOrder()
+        activeRestored?.let(::activate)
+        updatePanelFloat()
+        invalidateDesktopPanel()
+    }
+
     override fun launch(packageName: String) = launch(packageName, newInstance = false)
 
     fun launch(packageName: String, newInstance: Boolean) {
         if (autoMode) autoUi?.hidePage()
         dismissPopup()
         editCsv("recent") { list -> list.remove(packageName); list.add(0, packageName); while (list.size > 12) list.removeAt(list.lastIndex) }
-        if (packageName.startsWith(LINUX_APP_PREFIX)) {
-            launchLinuxApp(packageName, newInstance = newInstance)
-            return
-        }
-        if (packageName.startsWith(BookUi.LINUX_DESKTOP_PREFIX)) {
-            openLinuxDesktopItem(packageName.removePrefix(BookUi.LINUX_DESKTOP_PREFIX))
-            return
-        }
-        if (packageName.startsWith("linux")) return
         if (!newInstance) {
             windows.filter { it.packageName == packageName && !it.closing }.maxByOrNull { it.lastActivated }?.let {
                 activate(it)
@@ -4425,7 +3387,6 @@ internal abstract class CompositedWindowShell(
             }
         }
         if (service.packageManager.getLaunchIntentForPackage(packageName) == null) return
-        if (!autoMode) panel.bounceLaunch(packageName)
         createWindow(packageName, smartPlacement())
     }
 
@@ -4457,17 +3418,8 @@ internal abstract class CompositedWindowShell(
     }
 
     private fun showLeaveScreen() {
-        leaveScreen?.let(root::removeView)
-        val screen = LeaveScreen(displayContext, palette, LeaveAction.SHUTDOWN) { choice ->
-            leaveScreen?.let(root::removeView)
-            leaveScreen = null
-            updateShellFocus()
-            choice?.let(::leave)
-        }
-        leaveScreen = screen
-        updateShellFocus()
-        root.addView(screen, FrameLayout.LayoutParams(-1, -1))
-        screen.requestFocus()
+        val output = primaryOutput()
+        openBookPanel("power", RectF(output.right - dp(48).toFloat(), output.top.toFloat(), output.right.toFloat(), output.top + dp(48).toFloat()))
     }
     // endregion
 
@@ -4481,13 +3433,10 @@ internal abstract class CompositedWindowShell(
         switcherRequested = true
         candidates.forEach { it.syncModel(it.id == activeId) }
         val thumbnails = candidates.associate { window ->
-            val content = window.view.content
-            window.id to (if (content.isAvailable && content.width > 0) runCatching {
-                content.getBitmap(content.width / 3, content.height / 3)
-            }.getOrNull() else null)
+            window.id to captureWindowThumbnail(window)
         }
         val view: TaskSwitcher = bookUi?.switcher(candidates.map { it.model }, candidates.map { thumbnails[it.id] })
-            ?: TaskSwitcherView(displayContext, palette, candidates.map { it.model }, thumbnails)
+            ?: return
         if (reverse) view.index = candidates.lastIndex
         switcher = view
         val (w, h) = view.desiredSize((width * .9f).roundToInt())
@@ -4519,32 +3468,95 @@ internal abstract class CompositedWindowShell(
 
     /** Typing goes to Dextop's own text fields when one is open. */
     private fun shellTextInputActive(): Boolean =
-        kickoff != null || krunner != null || leaveScreen != null ||
-            (overviewActive && overviewSearch != null) || popupKind == "settings"
+        (overviewActive && overviewSearch != null) || popupKind == "settings"
 
     /**
      * Keys Plasma sent on to an application display. The accessibility key filter sees injected
      * keys again; taking those as new typing re-injected them forever and nothing reached the
      * app. Recognised here, they go on to their display.
      */
-    private val injectedKeys = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<Long, Boolean>())
+    private val injectedKeysLock = Any()
+    private val injectedKeys = object : LinkedHashMap<Long, Boolean>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>?): Boolean = size > 512
+    }
+
+    private var heldKeyTemplate: KeyEvent? = null
+    private var heldKeyDisplayId: Int = -1
+
+    private val keyRepeater = HardwareKeyRepeater(
+        initialDelayMs = android.view.ViewConfiguration.getKeyRepeatTimeout().toLong().coerceAtLeast(150L),
+        repeatIntervalMs = android.view.ViewConfiguration.getKeyRepeatDelay().toLong().coerceAtLeast(25L),
+        schedule = { delayMs, action -> handler.postDelayed(action, delayMs) },
+        cancelScheduled = { action -> handler.removeCallbacks(action) },
+        onRepeat = { _, nextRepeatCount -> dispatchHeldKeyRepeat(nextRepeatCount) },
+    )
+
+    private fun cancelHeldKeyRepeat() {
+        keyRepeater.cancel()
+        heldKeyTemplate = null
+        heldKeyDisplayId = -1
+    }
+
+    private fun dispatchHeldKeyRepeat(nextRepeatCount: Int) {
+        if (!running) { cancelHeldKeyRepeat(); return }
+        val template = heldKeyTemplate ?: run { cancelHeldKeyRepeat(); return }
+        val repeated = KeyEvent.changeTimeRepeat(template, SystemClock.uptimeMillis(), nextRepeatCount, template.flags)
+        val target = heldKeyDisplayId
+        val activeDisplay = windows.firstOrNull { it.id == activeId && !it.minimized }?.displayId ?: -1
+        if (target >= 0 && target == activeDisplay) injectKey(repeated, target)
+        else cancelHeldKeyRepeat()
+    }
 
     private fun keySignature(event: KeyEvent): Long =
-        (event.eventTime shl 24) xor (event.downTime shl 8) xor (event.keyCode.toLong() shl 2) xor event.action.toLong()
+        (event.eventTime shl 24) xor (event.repeatCount.toLong() shl 16) xor (event.downTime shl 8) xor (event.keyCode.toLong() shl 2) xor event.action.toLong()
 
     private fun injectKey(event: KeyEvent, target: Int) {
-        val copy = KeyEvent(event)
-        if (injectedKeys.size > 512) injectedKeys.clear()
-        injectedKeys += keySignature(copy)
-        injectAsync(copy, target)
+        val resolvedSource = if (event.source == 0) InputDevice.SOURCE_KEYBOARD else event.source
+        val copy = KeyEvent(
+            event.downTime,
+            event.eventTime,
+            event.action,
+            event.keyCode,
+            event.repeatCount,
+            event.metaState,
+            event.deviceId,
+            event.scanCode,
+            event.flags,
+            resolvedSource,
+        )
+        synchronized(injectedKeysLock) { injectedKeys[keySignature(copy)] = true }
+        injectAsync(copy, target, ensureFocus = focusedInputDisplayId != target)
     }
 
     override fun handleKey(event: KeyEvent): Boolean {
         if (!running) return false
-        if (injectedKeys.remove(keySignature(event))) return false
+        val isOwnInjected = synchronized(injectedKeysLock) { injectedKeys.remove(keySignature(event)) != null }
+        if (isOwnInjected) return false
+        if (event.action == KeyEvent.ACTION_UP) {
+            keyRepeater.onKeyUp(event.keyCode)
+            if (heldKeyTemplate?.keyCode == event.keyCode) {
+                heldKeyTemplate = null
+                heldKeyDisplayId = -1
+                    }
+        }
         if (PlasmaVolumeKeys.handle(service, event)) {
             if (event.action == KeyEvent.ACTION_DOWN) onVolumeChanged()
             return true
+        }
+        if (capturedInputWindowId >= 0) {
+            val captured = windows.firstOrNull { it.id == capturedInputWindowId && isShown(it) }
+            if (captured != null && captured.displayId >= 0) {
+                val down = event.action == KeyEvent.ACTION_DOWN
+                if (down && event.isCtrlPressed && event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_G) {
+                    releaseDirectInputCapture()
+                    return true
+                }
+                if (runCatching { getEventDisplay.invoke(event) as Int }.getOrNull() == captured.displayId) return false
+                injectKey(event, captured.displayId)
+                return true
+            } else {
+                releaseDirectInputCapture()
+            }
         }
         if (autoMode) {
             if (event.keyCode == KeyEvent.KEYCODE_META_LEFT || event.keyCode == KeyEvent.KEYCODE_META_RIGHT) {
@@ -4557,10 +3569,6 @@ internal abstract class CompositedWindowShell(
             }
             if (popup != null) return false
             if (autoUi?.pageDiagnostic != "none") return false
-            activeLinuxContainer()?.let { id ->
-                forwardLinuxKey(id, event)
-                return true
-            }
             val target = windows.firstOrNull { it.id == activeId && isShown(it) }?.displayId ?: return false
             if (target < 0) return false
             injectKey(event, target)
@@ -4597,21 +3605,6 @@ internal abstract class CompositedWindowShell(
             // Every key combination goes to the active window, Linux or Android,
             // exactly as typed. Plasma only reacts to the Meta (Dextop) key.
             val handled = when {
-                ((ctrl && alt && code == KeyEvent.KEYCODE_FORWARD_DEL) ||
-                    (meta && code == KeyEvent.KEYCODE_ESCAPE)) && active?.view?.content?.hasPointerCapture() == true -> {
-                    active.linuxManualCapture = false
-                    active.linuxCaptureSuppressed = true
-                    active.view.content.releasePointerCapture(); captureLost(active)
-                    active.linuxContainer?.let { id -> LinuxContainerClient.service()?.activateWindow(id, 0) }
-                    true
-                }
-                meta && code == KeyEvent.KEYCODE_M && active?.linuxContainer != null -> {
-                    active.linuxCaptureSuppressed = active.view.content.hasPointerCapture()
-                    active.linuxManualCapture = !active.linuxCaptureSuppressed
-                    if (active.linuxCaptureSuppressed) { active.view.content.releasePointerCapture(); captureLost(active) }
-                    else { active.view.content.requestFocus(); active.view.content.requestPointerCapture() }
-                    true
-                }
                 meta && code == KeyEvent.KEYCODE_TAB -> {
                     val view = switcher
                     if (view == null) {
@@ -4622,20 +3615,53 @@ internal abstract class CompositedWindowShell(
                     }
                     true
                 }
+                code == KeyEvent.KEYCODE_F11 && !alt && !ctrl && !meta -> { active?.let(::toggleFullscreen); true }
+                ctrl && shift && code == KeyEvent.KEYCODE_G -> { active?.let(::toggleGamingMode); true }
+                alt && code == KeyEvent.KEYCODE_F4 -> { active?.let(::close); true }
+                code == KeyEvent.KEYCODE_SYSRQ -> {
+                    systemExecutor.execute { runCatching { systemControls.takeScreenshot() } }
+                    true
+                }
                 meta && code == KeyEvent.KEYCODE_SPACE -> { showKRunner(); true }
                 meta && (code == KeyEvent.KEYCODE_W || code == KeyEvent.KEYCODE_G) -> { toggleOverview(); true }
-                meta && code == KeyEvent.KEYCODE_D -> { togglePeek(); true }
-                meta && code == KeyEvent.KEYCODE_ESCAPE && active?.linuxFullscreen == true -> { minimize(active); true }
+                meta && (code == KeyEvent.KEYCODE_D || code == KeyEvent.KEYCODE_M) -> { togglePeek(); true }
+                meta && code == KeyEvent.KEYCODE_L -> {
+                    systemExecutor.execute { runCatching { systemControls.lockScreen() } }
+                    true
+                }
+                meta && code == KeyEvent.KEYCODE_I -> { openBookSettings(null); true }
+                meta && code == KeyEvent.KEYCODE_A -> { openBookPanel("quick", RectF()); true }
+                meta && code == KeyEvent.KEYCODE_E -> {
+                    val filesPkg = listOf(
+                        "com.google.android.apps.nbu.files",
+                        "com.sec.android.app.myfiles",
+                        "com.android.documentsui",
+                    ).firstOrNull { runCatching { service.packageManager.getLaunchIntentForPackage(it) != null }.getOrDefault(false) }
+                    if (filesPkg != null) launch(filesPkg)
+                    true
+                }
                 meta && code == KeyEvent.KEYCODE_PAGE_UP -> { active?.let(::toggleMaximize); true }
                 meta && code == KeyEvent.KEYCODE_PAGE_DOWN -> { active?.let(::minimize); true }
                 meta && ctrl && code == KeyEvent.KEYCODE_DPAD_LEFT -> { onDesktopScroll(-1); true }
                 meta && ctrl && code == KeyEvent.KEYCODE_DPAD_RIGHT -> { onDesktopScroll(1); true }
                 meta && code == KeyEvent.KEYCODE_DPAD_LEFT -> { active?.let { tile(it, TileZone.LEFT) }; true }
                 meta && code == KeyEvent.KEYCODE_DPAD_RIGHT -> { active?.let { tile(it, TileZone.RIGHT) }; true }
-                meta && code == KeyEvent.KEYCODE_DPAD_UP -> { active?.let { tile(it, TileZone.TOP) }; true }
-                meta && code == KeyEvent.KEYCODE_DPAD_DOWN -> { active?.let { tile(it, TileZone.BOTTOM) }; true }
+                meta && code == KeyEvent.KEYCODE_DPAD_UP -> {
+                    active?.let { if (!it.maximized) toggleMaximize(it) }
+                    true
+                }
+                meta && code == KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    active?.let {
+                        when {
+                            it.fullscreen -> toggleFullscreen(it)
+                            it.maximized || it.tile != TileZone.NONE -> toggleMaximize(it)
+                            else -> minimize(it)
+                        }
+                    }
+                    true
+                }
                 meta && code in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
-                    panelEntries().getOrNull(code - KeyEvent.KEYCODE_1)?.let { onTaskClicked(it, panel.taskIconRect(it.packageName) ?: RectF()) }
+                    panelEntries().getOrNull(code - KeyEvent.KEYCODE_1)?.let { onTaskClicked(it, bookUi?.iconRect(it.packageName) ?: RectF()) }
                     true
                 }
                 code == KeyEvent.KEYCODE_ESCAPE && overviewActive -> { exitOverview(null); true }
@@ -4649,8 +3675,26 @@ internal abstract class CompositedWindowShell(
             }
         }
         if (shellTextInputActive() || popup != null) {
+            val ui = bookUi
+            if (ui != null && ui.launcherOpen && popupKind == "kickoff") {
+                if (down) {
+                    when (code) {
+                        KeyEvent.KEYCODE_ESCAPE -> { dismissPopup(); return true }
+                        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { ui.submitLauncherQuery(); return true }
+                        KeyEvent.KEYCODE_DEL -> { ui.backspaceLauncherText(); return true }
+                        else -> {
+                            val ch = event.unicodeChar
+                            if (ch >= 32 && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+                                ui.appendLauncherText(String(Character.toChars(ch)))
+                                return true
+                            }
+                        }
+                    }
+                }
+                return false
+            }
             // Kickoff/KRunner may not hold focus yet; type into their field.
-            val field = kickoff?.search ?: krunner?.search ?: overviewSearch
+            val field = overviewSearch
             if (field != null && down && !field.isFocused && event.unicodeChar > 0 && !event.isCtrlPressed && !event.isMetaPressed) {
                 field.requestFocus()
                 field.append(String(Character.toChars(event.unicodeChar)))
@@ -4659,16 +3703,22 @@ internal abstract class CompositedWindowShell(
             return false
         }
         // Everything else belongs to the active application window.
-        activeLinuxContainer()?.let { id ->
-            forwardLinuxKey(id, event)
-            return true
-        }
         val target = windows.firstOrNull { it.id == activeId && !it.minimized }?.displayId ?: return false
         if (target < 0) return false
-        // Keys already addressed to the active application must reach its IME
+        // Keys already addressed to the active application must reach its IME/input
         // unchanged; reinjecting them duplicates input and can move display focus.
         if (runCatching { getEventDisplay.invoke(event) as Int }.getOrNull() == target) return false
         injectKey(event, target)
+        if (down) {
+            if (event.repeatCount > 0) {
+                // Hardware keyboard is generating its own repeats; disable software repeater to prevent double keys.
+                cancelHeldKeyRepeat()
+            } else {
+                heldKeyTemplate = KeyEvent(event)
+                heldKeyDisplayId = target
+                keyRepeater.onKeyDown(event.keyCode, event.repeatCount)
+            }
+        }
         return true
     }
     // endregion
@@ -4697,13 +3747,15 @@ internal abstract class CompositedWindowShell(
         }
 
         private fun picture(w: Int, h: Int): Bitmap? {
+            val key = (w.toLong() shl 32) or h.toLong()
+            bitmaps[key]?.let { if (!it.isRecycled) return it }
+            bitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
+            bitmaps.clear()
             if (settings.wallpaper == "system") {
                 val source = system ?: run { loadSystemWallpaper(); return null }
-                return bitmaps.getOrPut((w.toLong() shl 32) or h.toLong()) { centerCrop(source, w, h) }
+                return centerCrop(source, w, h).also { bitmaps[key] = it }
             }
-            return bitmaps.getOrPut((w.toLong() shl 32) or h.toLong()) {
-                if (book) BookTheme.wallpaper(w, h, palette.dark) else PlasmaWallpaper.render(w, h)
-            }
+            return BookTheme.wallpaper(w, h, palette.dark).also { bitmaps[key] = it }
         }
 
         /** [source] scaled to cover [w]×[h], cut to it around the centre. */
@@ -4757,12 +3809,19 @@ internal abstract class CompositedWindowShell(
             return android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use(android.graphics.BitmapFactory::decodeStream)
         }
 
+        private val singleOutput = Rect()
+
         override fun onDraw(canvas: Canvas) {
-            val screens = outputs.ifEmpty { listOf(Rect(0, 0, width, height)) }
             canvas.drawColor(if (settings.wallpaper == "system") 0xFF101418.toInt() else 0xFF000000.toInt())
-            screens.forEach { output ->
-                val picture = picture(output.width().coerceAtLeast(1), output.height().coerceAtLeast(1)) ?: return@forEach
-                canvas.drawBitmap(picture, output.left.toFloat(), output.top.toFloat(), null)
+            if (outputs.isEmpty()) {
+                singleOutput.set(0, 0, width, height)
+                val picture = picture(singleOutput.width().coerceAtLeast(1), singleOutput.height().coerceAtLeast(1)) ?: return
+                canvas.drawBitmap(picture, 0f, 0f, null)
+            } else {
+                outputs.forEach { output ->
+                    val picture = picture(output.width().coerceAtLeast(1), output.height().coerceAtLeast(1)) ?: return@forEach
+                    canvas.drawBitmap(picture, output.left.toFloat(), output.top.toFloat(), null)
+                }
             }
         }
 
@@ -4787,11 +3846,7 @@ internal abstract class CompositedWindowShell(
     private fun showDesktopMenu(rawX: Float, rawY: Float) {
         if (book) {
             val icons = BookStore.flag(service, BookStore.DESKTOP_ICONS, true)
-            val linux = desktopContainer() != null
             showMenu(listOfNotNull(
-                if (linux) MenuItem(tr("uiNewFolder"), Glyph.PLUS) {
-                    bookUi?.newLinuxFolder(RectF(rawX, rawY, rawX + 1, rawY + 1))
-                } else null,
                 MenuItem(tr("uiAddWidgets"), Glyph.PLUS) { openWidgetGallery() },
                 MenuItem(tr("uiWallpaperStyle"), Glyph.WALLPAPER) { openBookSettings("style") },
                 MenuItem(if (icons) tr("uiHideDesktopIcons") else tr("uiShowDesktopIcons87d001c7"),

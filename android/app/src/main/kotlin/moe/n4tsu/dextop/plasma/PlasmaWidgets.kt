@@ -20,7 +20,7 @@ import android.widget.LinearLayout
 
 internal fun t(key: String): String = moe.n4tsu.dextop.NativeStrings.text(key)
 
-/** Rounded Plasma dialog/popup background with the Breeze outline. */
+/** Rounded popup container with outline and outside-tap / Escape dismissal. */
 @SuppressLint("ViewConstructor")
 internal class PlasmaPopupFrame(
     context: Context,
@@ -64,7 +64,7 @@ internal class PlasmaPopupFrame(
     }
 }
 
-/** List item used by Kickoff, KRunner and context menus. */
+/** List row used by the overview search results. */
 @SuppressLint("ViewConstructor")
 internal class PlasmaRow(
     context: Context,
@@ -167,7 +167,6 @@ internal class PlasmaRow(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!enabledRow) return true
-        // The release of a right-click belongs to its menu, not to this row's click.
         if (secondaryGesture) {
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) secondaryGesture = false
             return true
@@ -196,80 +195,6 @@ internal class PlasmaRow(
     fun activate() = onClick()
 }
 
-/** Kickoff "Favorites" grid tile: large icon with a two-line label. */
-@SuppressLint("ViewConstructor")
-internal class PlasmaGridTile(
-    context: Context,
-    private val palette: PlasmaPalette,
-    private val icon: Drawable?,
-    private val label: String,
-    private val onRightClick: (Float, Float) -> Unit,
-    private val onClick: () -> Unit,
-) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = PlasmaTheme.sans }
-    private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f }
-    private var hover = 0f
-    private var animator: ValueAnimator? = null
-    private val box = RectF()
-
-    init {
-        setOnHoverListener { _, event ->
-            val target = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) 0f else 1f
-            if (target != hover) {
-                animator?.cancel()
-                animator = ValueAnimator.ofFloat(hover, target).apply {
-                    duration = PlasmaTheme.SHORT_MS
-                    addUpdateListener { hover = it.animatedValue as Float; invalidate() }
-                    start()
-                }
-            }
-            false
-        }
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        box.set(density * 3, density * 3, width - density * 3, height - density * 3)
-        if (hover > 0f) {
-            bg.color = PlasmaTheme.withAlpha(palette.accent, (0x33 * hover).toInt())
-            canvas.drawRoundRect(box, density * 5, density * 5, bg)
-            stroke.color = PlasmaTheme.withAlpha(palette.accent, (0xAA * hover).toInt())
-            canvas.drawRoundRect(box, density * 5, density * 5, stroke)
-        }
-        val size = density * 48
-        box.set(width / 2f - size / 2f, density * 10, width / 2f + size / 2f, density * 10 + size)
-        canvas.drawIcon(icon, box)
-        paint.textSize = density * 12
-        paint.color = palette.text
-        val lines = TextUtilsCompat.wrapTwoLines(label, paint, width - density * 10)
-        lines.forEachIndexed { index, line ->
-            canvas.drawText(line, width / 2f, density * (74 + index * 15), paint)
-        }
-    }
-
-    /** The release of a right-click belongs to its menu, not to this item's click. */
-    private var secondaryGesture = false
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (secondaryGesture) {
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) secondaryGesture = false
-            return true
-        }
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
-                secondaryGesture = true
-                onRightClick(event.rawX, event.rawY); return true
-            }
-            MotionEvent.ACTION_UP -> if (event.x in 0f..width.toFloat() && event.y in 0f..height.toFloat()) {
-                if (event.eventTime - event.downTime > 600) onRightClick(event.rawX, event.rawY) else onClick()
-            }
-        }
-        return true
-    }
-}
-
 internal object TextUtilsCompat {
     fun ellipsize(text: String, paint: Paint, width: Float): String {
         if (width <= 0f) return ""
@@ -289,7 +214,7 @@ internal object TextUtilsCompat {
     }
 }
 
-/** Plasma search field: rounded, with the search glyph and an accent focus ring. */
+/** Overview search field with rounded outline and accent focus ring. */
 @SuppressLint("ViewConstructor")
 internal class PlasmaSearchField(
     context: Context,
@@ -331,151 +256,6 @@ internal class PlasmaSearchField(
         glyph.draw(canvas)
         super.onDraw(canvas)
     }
-}
-
-/** Breeze slider: thin groove, accent fill and a round handle. */
-@SuppressLint("ViewConstructor")
-internal class PlasmaSlider(
-    context: Context,
-    private val palette: PlasmaPalette,
-    var value: Float,
-    private val onChange: (Float, Boolean) -> Unit,
-) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), (28 * density).toInt())
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val left = density * 10
-        val right = width - density * 10
-        val cy = height / 2f
-        paint.color = PlasmaTheme.withAlpha(palette.text, 0x33)
-        canvas.drawRoundRect(left, cy - density * 2, right, cy + density * 2, density * 2, density * 2, paint)
-        val x = left + (right - left) * value.coerceIn(0f, 1f)
-        paint.color = palette.accent
-        canvas.drawRoundRect(left, cy - density * 2, x, cy + density * 2, density * 2, density * 2, paint)
-        paint.color = palette.viewBackground
-        canvas.drawCircle(x, cy, density * 8, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = density * 1.2f
-        paint.color = palette.accent
-        canvas.drawCircle(x, cy, density * 8, paint)
-        paint.style = Paint.Style.FILL
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val left = density * 10
-        val right = width - density * 10
-        value = ((event.x - left) / (right - left)).coerceIn(0f, 1f)
-        invalidate()
-        val finished = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
-        onChange(value, finished)
-        return true
-    }
-}
-
-/** Simple push button styled like a Breeze QtQuick button. */
-@SuppressLint("ViewConstructor")
-internal class PlasmaButton(
-    context: Context,
-    private val palette: PlasmaPalette,
-    private val glyph: Glyph?,
-    private val label: String,
-    private val flat: Boolean = true,
-    private val vertical: Boolean = false,
-    private val onClick: () -> Unit,
-) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = PlasmaTheme.sans }
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f }
-    private val icon = glyph?.let { GlyphDrawable(it, palette.text, 1.6f) }
-    private var hover = 0f
-    private var pressed = false
-    private var animator: ValueAnimator? = null
-    private val box = RectF()
-    var focusedButton = false
-        set(value) { field = value; invalidate() }
-
-    init {
-        setOnHoverListener { _, event ->
-            val target = if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) 0f else 1f
-            animator?.cancel()
-            animator = ValueAnimator.ofFloat(hover, target).apply {
-                duration = PlasmaTheme.SHORT_MS
-                addUpdateListener { hover = it.animatedValue as Float; invalidate() }
-                start()
-            }
-            false
-        }
-    }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        paint.textSize = 13f * density
-        val textWidth = paint.measureText(label)
-        val width = if (vertical) maxOf(textWidth + 24 * density, 96 * density)
-        else textWidth + (if (icon != null) 42 else 24) * density
-        val height = if (vertical) 104 * density else 32 * density
-        setMeasuredDimension(
-            resolveSize(width.toInt(), widthMeasureSpec),
-            resolveSize(height.toInt(), heightMeasureSpec),
-        )
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        box.set(1f, 1f, width - 1f, height - 1f)
-        val radius = if (vertical) density * 8 else density * 4
-        val fillAlpha = when {
-            pressed -> 0x66
-            !flat -> 0x18 + (0x1B * hover).toInt()
-            else -> (0x33 * hover).toInt()
-        }
-        paint.color = if (flat || pressed || hover > 0f) PlasmaTheme.withAlpha(palette.accent, fillAlpha)
-        else PlasmaTheme.withAlpha(palette.text, fillAlpha)
-        canvas.drawRoundRect(box, radius, radius, paint)
-        if (!flat || hover > 0f || focusedButton) {
-            stroke.color = if (hover > 0f || focusedButton) palette.accent else palette.separator
-            canvas.drawRoundRect(box, radius, radius, stroke)
-        }
-        paint.color = palette.text
-        paint.textSize = 13f * density
-        if (vertical) {
-            val size = 44 * density
-            icon?.setBounds((width / 2f - size / 2f).toInt(), (18 * density).toInt(), (width / 2f + size / 2f).toInt(), (18 * density + size).toInt())
-            icon?.draw(canvas)
-            paint.textAlign = Paint.Align.CENTER
-            canvas.drawText(label, width / 2f, height - 18 * density, paint)
-        } else {
-            var x = 12 * density
-            icon?.let {
-                val size = 16 * density
-                it.setBounds(x.toInt(), (height / 2f - size / 2f).toInt(), (x + size).toInt(), (height / 2f + size / 2f).toInt())
-                it.draw(canvas)
-                x += size + 8 * density
-            }
-            paint.textAlign = Paint.Align.LEFT
-            canvas.drawText(label, x, height / 2f - (paint.descent() + paint.ascent()) / 2f, paint)
-        }
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { pressed = true; invalidate() }
-            MotionEvent.ACTION_UP -> {
-                pressed = false
-                invalidate()
-                if (event.x in 0f..width.toFloat() && event.y in 0f..height.toFloat()) onClick()
-            }
-            MotionEvent.ACTION_CANCEL -> { pressed = false; invalidate() }
-        }
-        return true
-    }
-
-    fun click() = onClick()
 }
 
 internal fun verticalLayout(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }

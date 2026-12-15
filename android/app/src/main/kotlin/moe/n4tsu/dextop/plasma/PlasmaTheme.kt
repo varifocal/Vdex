@@ -125,6 +125,48 @@ internal object PlasmaTheme {
     }
 }
 
+
+/**
+ * Three-tier performance profile for the Plasma / Dextop Book desktop:
+ * - EYECANDY: Material 3 Expressive spring physics and expressive motion.
+ * - NORMAL: Full Dextop Book composited shell with zero motion/expressive animations.
+ * - PERFORMANCE: Native single-display SurfaceFlinger compositing (no double TextureView).
+ */
+internal enum class PlasmaPerformanceMode(val key: String) {
+    EYECANDY("eyecandy"),
+    NORMAL("normal"),
+    PERFORMANCE("performance");
+
+    val expressiveMotion: Boolean get() = this == EYECANDY
+    val nativeCompositing: Boolean get() = this == PERFORMANCE
+
+    companion object {
+        fun fromKey(raw: String?): PlasmaPerformanceMode = when (raw?.lowercase()) {
+            "normal" -> NORMAL
+            "performance" -> PERFORMANCE
+            else -> EYECANDY
+        }
+    }
+}
+
+/** Material 3 Expressive spring physics and emphasized easing curves. */
+internal object M3ExpressiveMotion {
+    const val FAST_SPATIAL_DAMPING = 0.6f
+    const val FAST_SPATIAL_STIFFNESS = 800f
+    const val DEFAULT_SPATIAL_DAMPING = 0.8f
+    const val DEFAULT_SPATIAL_STIFFNESS = 380f
+    const val SLOW_SPATIAL_DAMPING = 0.8f
+    const val SLOW_SPATIAL_STIFFNESS = 200f
+    const val FAST_EFFECTS_DAMPING = 1.0f
+    const val FAST_EFFECTS_STIFFNESS = 3800f
+    const val DEFAULT_EFFECTS_DAMPING = 1.0f
+    const val DEFAULT_EFFECTS_STIFFNESS = 1600f
+
+    val emphasized = PathInterpolator(0.2f, 0f, 0f, 1f)
+    val emphasizedDecelerate = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
+    val emphasizedAccelerate = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
+}
+
 /** User preferences for the Dextop window manager, stored by Flutter. */
 internal data class PlasmaSettings(
     val colorScheme: String = "dark",
@@ -138,6 +180,8 @@ internal data class PlasmaSettings(
     val trayNetworkType: Boolean = true,
     /** The charge in percent under the battery icon. */
     val trayBatteryPercent: Boolean = true,
+    val performanceMode: PlasmaPerformanceMode = PlasmaPerformanceMode.EYECANDY,
+    val windowShadows: Boolean = true,
 ) {
     /** Stores these settings where Flutter's settings page reads them. */
     fun save(context: Context) {
@@ -151,11 +195,13 @@ internal data class PlasmaSettings(
             .putString("flutter.plasma_wallpaper", wallpaper)
             .putBoolean("flutter.plasma_tray_network_type", trayNetworkType)
             .putBoolean("flutter.plasma_tray_battery_percent", trayBatteryPercent)
+            .putString("flutter.plasma_performance_mode", performanceMode.key)
+            .putBoolean("flutter.plasma_window_shadows", windowShadows)
             .apply()
     }
 
     /** Returns a duration scaled by the animation slider; 0 disables animation. */
-    fun duration(base: Long): Long = if (animationSpeed <= 0f) 0L else (base / animationSpeed).toLong()
+    fun duration(base: Long): Long = if (performanceMode != PlasmaPerformanceMode.EYECANDY || animationSpeed <= 0f) 0L else (base / animationSpeed).toLong()
 
     companion object {
         private const val PREFS = "FlutterSharedPreferences"
@@ -177,6 +223,8 @@ internal data class PlasmaSettings(
                 wallpaper = prefs.getString("flutter.plasma_wallpaper", "plasma") ?: "plasma",
                 trayNetworkType = prefs.getBoolean("flutter.plasma_tray_network_type", true),
                 trayBatteryPercent = prefs.getBoolean("flutter.plasma_tray_battery_percent", true),
+                performanceMode = PlasmaPerformanceMode.fromKey(prefs.getString("flutter.plasma_performance_mode", null)),
+                windowShadows = prefs.getBoolean("flutter.plasma_window_shadows", true),
             )
         }
 
@@ -201,7 +249,11 @@ internal object WindowManagerSelection {
         return normalize(preferences.getString(KEY, null))
     }
 
-    internal fun normalize(value: String?): String = if (value == SYSTEM) SYSTEM else DEXTOP_BOOK
+    internal fun normalize(value: String?): String = when (value) {
+        SYSTEM -> SYSTEM
+        null, DEXTOP_BOOK, DEXTOP_PLASMA, DEXTOP_PLASMA_V2 -> DEXTOP_BOOK
+        else -> DEXTOP_BOOK
+    }
 
     /** Whether Dextop Book owns the display rather than the Android desktop. */
     fun isPlasma(context: Context): Boolean = current(context) != SYSTEM
