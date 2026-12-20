@@ -1,3 +1,4 @@
+import 'package:free_dextop/expressive/vdex_typography.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -24,15 +25,17 @@ class DextopSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final style = theme.textTheme.labelLarge?.copyWith(
-      fontSize: 14,
-      color: theme.colorScheme.primary,
-      fontWeight: FontWeight.w500,
-      letterSpacing: 0.1,
-    );
     return Padding(
       padding: padding,
-      child: Text(title, style: style),
+      child: ExpressiveFlexText(
+        title,
+        fontSize: 14.5,
+        baseWeight: 620,
+        activeWeight: 720,
+        baseWidth: 104,
+        baseRound: 55,
+        color: theme.colorScheme.primary,
+      ),
     );
   }
 }

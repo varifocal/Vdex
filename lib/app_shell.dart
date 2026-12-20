@@ -12,9 +12,6 @@ class _DextopAppState extends State<DextopApp> {
   bool? setupCompleted;
   bool? desktopWindow;
 
-  /// Setup skipped from its first page to use only Linux (the Android execution mode):
-  /// the home screen opens with the Dextop desktop features locked until setup is done.
-  var linuxOnly = false;
 
   /// Shown on an external display (DeX, Dextop's desktop): a window with a title bar
   /// and no status bar, although Android still reports a status bar inset.
@@ -58,8 +55,6 @@ class _DextopAppState extends State<DextopApp> {
   Future<void> loadSetupState() async {
     final preferences = await SharedPreferences.getInstance();
     final completed = preferences.getBool('setup_completed') ?? false;
-    final onlyLinux =
-        !completed && (preferences.getBool('linux_only_mode') ?? false);
     if (!completed) {
       // Mark the current gesture guide as known as soon as a fresh 1.1.0+
       // installation starts. Updated installations already have setup marked
@@ -72,16 +67,8 @@ class _DextopAppState extends State<DextopApp> {
     if (mounted) {
       setState(() {
         setupCompleted = completed;
-        linuxOnly = onlyLinux;
       });
     }
-  }
-
-  /// Leaves the Linux-only home for Dextop's full setup.
-  Future<void> startFullSetup() async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('linux_only_mode', false);
-    if (mounted) setState(() => linuxOnly = false);
   }
 
   Future<void> loadThemeMode() async {
@@ -123,21 +110,27 @@ class _DextopAppState extends State<DextopApp> {
         dextopMaterialUiLocalizations,
       ],
       supportedLocales: AppLocalizations.supportedLocales,
-      home: setupCompleted == null || desktopWindow == null
-          ? const Scaffold(body: Center(child: M3ELoadingIndicator()))
-          : setupCompleted == false && !linuxOnly
-          ? DextopSetupPage(
-              onCompleted: () => setState(() => setupCompleted = true),
-              onLinuxOnly: () => setState(() => linuxOnly = true),
-            )
-          : HomeScreen(
-              key: ValueKey(setupCompleted == false ? 'home-linux' : 'home'),
-              themeMode: themeMode,
-              onThemeModeChanged: setThemeMode,
-              desktopWindow: desktopWindow!,
-              linuxOnly: setupCompleted == false,
-              onStartSetup: startFullSetup,
-            ),
+      home: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 300),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        child: setupCompleted == null || desktopWindow == null
+            ? const Scaffold(
+                key: ValueKey('loading'),
+                body: Center(child: M3ELoadingIndicator()),
+              )
+            : setupCompleted == false
+            ? DextopSetupPage(
+                key: const ValueKey('setup'),
+                onCompleted: () => setState(() => setupCompleted = true),
+              )
+            : HomeScreen(
+                key: const ValueKey('home'),
+                themeMode: themeMode,
+                onThemeModeChanged: setThemeMode,
+                desktopWindow: desktopWindow!,
+              ),
+      ),
     );
   }
 }
@@ -460,15 +453,6 @@ class NativeBridge {
       workspaceMagnificationPercent,
       magnifyWindowsWithDisplay,
     );
-    AppAnalytics.event('desktop_start', {
-      'orientation': portrait ? 'portrait' : 'landscape',
-      'secure_display': secure,
-      'resolution': '${workspaceDisplay.$1}x${workspaceDisplay.$2}',
-      'density': workspaceDisplay.$3,
-      'dynamic_resolution': profile.isDevice,
-      'workspace_magnification': workspaceMagnificationPercent,
-      'magnify_windows_with_display': magnifyWindowsWithDisplay,
-    });
     await channel.invokeMethod('start', {
       'width': workspaceDisplay.$1,
       'height': workspaceDisplay.$2,

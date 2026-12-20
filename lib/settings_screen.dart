@@ -21,57 +21,48 @@ extension _SettingsContent on _HomeScreenState {
                   M3EListItem(
                     leading: const DextopIconBadge(M3EIcons.palette_outlined),
                     headline: l.theme,
-                    trailing: SizedBox(
-                      width: 196,
+                    trailing: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 196),
                       child: rootMyGalaxyThemeSwitch(l, compact: true),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              DextopSection(l.display),
               DextopGroup(
                 children: [
                   _categoryTile(
                     M3EIcons.display_settings_outlined,
                     l.display,
                     currentLocalizations().uiSecureDisplayFoldable,
-                    _unlessLinuxOnly(() => _openDisplaySettings(l)),
-                  ),
-                  if (carCompanionInstalled)
-                    _categoryTile(
-                      M3EIcons.directions_car_outlined,
-                      l.autoSettingsTitle,
-                      l.autoSettingsDescription,
-                      _unlessLinuxOnly(
-                        () => Navigator.of(context)
-                            .push(dextopRoute<void>(const AutoSettingsPage())),
-                      ),
-                    ),
-                  _categoryTile(
-                    M3EIcons.mouse_outlined,
-                    l.mouseSettingsTitle,
-                    l.mouseSettingsDescription,
-                    _unlessLinuxOnly(() => _openMouseSettings(l)),
-                  ),
-                  _categoryTile(
-                    M3EIcons.keyboard_alt_outlined,
-                    l.keyboardSettingsTitle,
-                    l.keyboardSettingsDescription,
-                    _unlessLinuxOnly(
-                      () => Navigator.of(context).push(
-                        dextopRoute<void>(
-                          KeyboardSettingsPage(isRunning: active),
-                        ),
-                      ),
-                    ),
+                    () => _openDisplaySettings(l),
                   ),
                   _categoryTile(
                     M3EIcons.apps_outlined,
                     currentLocalizations().uiAppLauncherSettings,
                     currentLocalizations()
                         .uiManageLaunchedAppsAndConfigurations,
-                    _unlessLinuxOnly(
-                      () => _openFeatureCategory('apps', launcherOnly: true),
+                    () => _openFeatureCategory('apps', launcherOnly: true),
+                  ),
+                ],
+              ),
+              DextopSection(currentLocalizations().uiInputAndGestures),
+              DextopGroup(
+                children: [
+                  _categoryTile(
+                    M3EIcons.mouse_outlined,
+                    l.mouseSettingsTitle,
+                    l.mouseSettingsDescription,
+                    () => _openMouseSettings(l),
+                  ),
+                  _categoryTile(
+                    M3EIcons.keyboard_alt_outlined,
+                    l.keyboardSettingsTitle,
+                    l.keyboardSettingsDescription,
+                    () => Navigator.of(context).push(
+                      dextopRoute<void>(
+                        KeyboardSettingsPage(isRunning: active),
+                      ),
                     ),
                   ),
                   _categoryTile(
@@ -79,25 +70,38 @@ extension _SettingsContent on _HomeScreenState {
                     currentLocalizations().uiInputAndGestures,
                     currentLocalizations()
                         .uiTapPressAndHoldMultiFingerOperation,
-                    _unlessLinuxOnly(() => _openFeatureCategory('interaction')),
+                    () => _openFeatureCategory('interaction'),
                   ),
-                  _categoryTile(
-                    M3EIcons.monitor_heart_outlined,
-                    currentLocalizations().uiConditionAndDiagnosis,
-                    currentLocalizations().uiPerformanceCompatibility,
-                    _unlessLinuxOnly(() => _openFeatureCategory('status')),
-                  ),
+                ],
+              ),
+              DextopSection(l.system),
+              DextopGroup(
+                children: [
                   _categoryTile(
                     M3EIcons.devices_outlined,
                     currentLocalizations().uiTerminalAndPermissions,
                     currentLocalizations()
                         .uiDeviceInformationDesktopModeAccessibility,
-                    _unlessLinuxOnly(() => _openDeviceSettings(l)),
+                    () => _openDeviceSettings(l),
+                  ),
+                  _categoryTile(
+                    M3EIcons.monitor_heart_outlined,
+                    currentLocalizations().uiConditionAndDiagnosis,
+                    currentLocalizations().uiPerformanceCompatibility,
+                    () => _openFeatureCategory('status'),
+                  ),
+                  _categoryTile(
+                    M3EIcons.fact_check_outlined,
+                    currentLocalizations().deviceReport,
+                    currentLocalizations().deviceReportDescription,
+                    () => Navigator.of(
+                      context,
+                    ).push(dextopRoute<void>(const DeviceReportPage())),
                   ),
                   _categoryTile(
                     M3EIcons.info_outline_rounded,
                     l.appInfo,
-                    appVersion.isEmpty ? 'Dextop' : 'Dextop $appVersion',
+                    appVersion.isEmpty ? 'Vdex' : 'Vdex $appVersion',
                     () => Navigator.of(context).push(
                       dextopRoute<void>(
                         AppInfoPage(
@@ -110,6 +114,7 @@ extension _SettingsContent on _HomeScreenState {
                           onCheck: () => _checkForUpdates(manual: true),
                           onShowUpdate: _showUpdateDialog,
                           isRunning: active,
+                          showSamsungSettings: windowManager == 'system',
                           onExperimentalFeaturesChanged: _loadHomeSelections,
                           receivePreReleases: receivePreReleases,
                           onReceivePreReleasesChanged: isPlayDistribution
@@ -119,19 +124,6 @@ extension _SettingsContent on _HomeScreenState {
                       ),
                     ),
                     badge: updateAvailable ? l.updateAvailable : null,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              DextopGroup(
-                children: [
-                  _categoryTile(
-                    M3EIcons.fact_check_outlined,
-                    currentLocalizations().deviceReport,
-                    currentLocalizations().deviceReportDescription,
-                    () =>
-                        Navigator.of(context)
-                            .push(dextopRoute<void>(const DeviceReportPage())),
                   ),
                 ],
               ),
@@ -150,13 +142,7 @@ extension _SettingsContent on _HomeScreenState {
         l.display,
         currentLocalizations().uiSecureDisplayFoldable,
       ),
-      if (carCompanionInstalled)
-        (
-          'auto',
-          M3EIcons.directions_car_outlined,
-          l.autoSettingsTitle,
-          l.autoSettingsDescription,
-        ),
+
       (
         'mouse',
         M3EIcons.mouse_outlined,
@@ -197,14 +183,18 @@ extension _SettingsContent on _HomeScreenState {
         'about',
         M3EIcons.info_outline_rounded,
         l.appInfo,
-        appVersion.isEmpty ? 'Dextop' : 'Dextop $appVersion',
+        appVersion.isEmpty ? 'Vdex' : 'Vdex $appVersion',
       ),
     ];
     final colors = Theme.of(context).colorScheme;
     return LayoutBuilder(
       key: const ValueKey('desktop-settings'),
       builder: (context, constraints) {
-        final selected = switch (desktopSettingsSection) {
+        final activeSection =
+            desktopSettingsSection == 'samsung' && windowManager != 'system'
+            ? 'display'
+            : desktopSettingsSection;
+        final selected = switch (activeSection) {
           'samsung' => (
             'samsung',
             M3EIcons.desktop_windows_outlined,
@@ -217,12 +207,15 @@ extension _SettingsContent on _HomeScreenState {
             currentLocalizations().diagnosticLog,
             '',
           ),
-          _ => sections.firstWhere((item) => item.$1 == desktopSettingsSection),
+          _ => sections.firstWhere(
+            (item) => item.$1 == activeSection,
+            orElse: () => sections.first,
+          ),
         };
         return Row(
           children: [
             SizedBox(
-              width: constraints.maxWidth >= 1200 ? 276 : 240,
+              width: constraints.maxWidth >= 900 ? 276 : 248,
               child: DecoratedBox(
                 decoration: BoxDecoration(color: colors.surfaceContainerLow),
                 child: SafeArea(
@@ -253,20 +246,10 @@ extension _SettingsContent on _HomeScreenState {
                                     (desktopSettingsSection == 'samsung' ||
                                         desktopSettingsSection ==
                                             'diagnostics'));
-                            final enabled =
-                                !widget.linuxOnly || item.$1 == 'about';
-                            final fg = !enabled
-                                ? colors.onSurfaceVariant.withValues(
-                                    alpha: 0.38,
-                                  )
-                                : isSelected
+                            final fg = isSelected
                                 ? colors.onSecondaryContainer
                                 : colors.onSurface;
-                            final iconColor = !enabled
-                                ? colors.onSurfaceVariant.withValues(
-                                    alpha: 0.38,
-                                  )
-                                : isSelected
+                            final iconColor = isSelected
                                 ? colors.onSecondaryContainer
                                 : colors.onSurfaceVariant;
                             return Padding(
@@ -278,12 +261,9 @@ extension _SettingsContent on _HomeScreenState {
                                 shape: const StadiumBorder(),
                                 clipBehavior: Clip.antiAlias,
                                 child: InkWell(
-                                  onTap: enabled
-                                      ? () => mutate(
-                                          () =>
-                                              desktopSettingsSection = item.$1,
-                                        )
-                                      : null,
+                                  onTap: () => mutate(
+                                    () => desktopSettingsSection = item.$1,
+                                  ),
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 16,
@@ -351,6 +331,9 @@ extension _SettingsContent on _HomeScreenState {
                       ),
                       child: AnimatedSwitcher(
                         duration: const Duration(milliseconds: 240),
+                        reverseDuration: const Duration(milliseconds: 140),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
                         transitionBuilder: (child, animation) => FadeTransition(
                           opacity: animation,
                           child: SlideTransition(
@@ -390,6 +373,9 @@ extension _SettingsContent on _HomeScreenState {
                     Expanded(
                       child: AnimatedSwitcher(
                         duration: const Duration(milliseconds: 240),
+                        reverseDuration: const Duration(milliseconds: 140),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
                         transitionBuilder: (child, animation) => FadeTransition(
                           opacity: animation,
                           child: SlideTransition(
@@ -435,7 +421,7 @@ extension _SettingsContent on _HomeScreenState {
             ),
           ],
         ),
-        'auto' => const AutoSettingsPage(embedded: true),
+
         'keyboard' => KeyboardSettingsPage(embedded: true, isRunning: active),
         'mouse' => MouseSettingsPage(
           bridge: bridge,
@@ -475,8 +461,10 @@ extension _SettingsContent on _HomeScreenState {
           onShowUpdate: _showUpdateDialog,
           embedded: true,
           isRunning: active,
-          onOpenSamsungSettings: () =>
-              mutate(() => desktopSettingsSection = 'samsung'),
+          showSamsungSettings: windowManager == 'system',
+          onOpenSamsungSettings: windowManager == 'system'
+              ? () => mutate(() => desktopSettingsSection = 'samsung')
+              : null,
           onOpenDiagnosticLog: () =>
               mutate(() => desktopSettingsSection = 'diagnostics'),
           onExperimentalFeaturesChanged: _loadHomeSelections,
@@ -485,7 +473,7 @@ extension _SettingsContent on _HomeScreenState {
               ? null
               : _setReceivePreReleases,
         ),
-        'samsung' => SamsungDesktopSettingsPage(
+        'samsung' when windowManager == 'system' => SamsungDesktopSettingsPage(
           bridge: bridge,
           isRunning: active,
           embedded: true,
@@ -496,9 +484,6 @@ extension _SettingsContent on _HomeScreenState {
         ),
       };
 
-  /// Settings that need Dextop's setup are unavailable while only Linux is set up.
-  VoidCallback? _unlessLinuxOnly(VoidCallback action) =>
-      widget.linuxOnly ? null : action;
 
   M3EListItem _categoryTile(
     IconData icon,
@@ -540,7 +525,6 @@ extension _SettingsContent on _HomeScreenState {
   }
 
   void _openDisplaySettings(AppLocalizations l) {
-    AppAnalytics.screen('display_settings');
     Navigator.of(context).push(
       dextopRoute<void>(
         StatefulBuilder(
@@ -558,7 +542,6 @@ extension _SettingsContent on _HomeScreenState {
   }
 
   void _openMouseSettings(AppLocalizations l) {
-    AppAnalytics.screen('mouse_settings');
     Navigator.of(context).push(
       dextopRoute<void>(MouseSettingsPage(bridge: bridge, isRunning: active)),
     );
@@ -596,17 +579,6 @@ extension _SettingsContent on _HomeScreenState {
             supportingText: _windowManagerLabel(l, windowManager),
             onTap: () => _selectWindowManager(context, l, updateRoute),
           ),
-          if (windowManager != 'system')
-            M3EListItem(
-              leading: const Icon(M3EIcons.palette_outlined),
-              headline: localText(context, 'uiDextopBook'),
-              supportingText: localText(
-                context,
-                'uiAppearanceTaskbarAndStartMenu',
-              ),
-              onTap: () => Navigator.of(context)
-                  .push(dextopRoute<void>(BookSettingsPage(bridge: bridge))),
-            ),
           M3EListItem(
             leading: const Icon(M3EIcons.cast_rounded),
             headline: currentLocalizations().castMode,
@@ -615,7 +587,70 @@ extension _SettingsContent on _HomeScreenState {
                 : currentLocalizations().castModeSimple,
             onTap: () => _selectCastMode(context, updateRoute),
           ),
+          M3EListItem(
+            leading: const Icon(M3EIcons.connected_tv_outlined),
+            headline: 'Wireless Display (Miracast / Smart View)',
+            supportingText:
+                'Connect to Miracast TVs and monitors via Samsung Smart View or system Cast',
+            onTap: () => const MethodChannel(
+              'app.freedextop/display',
+            ).invokeMethod<bool>('openWirelessDisplay'),
+          ),
         ],
+      ),
+      const SizedBox(height: 12),
+      AnimatedSize(
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeInOutCubicEmphasized,
+        alignment: Alignment.topCenter,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 240),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          layoutBuilder: (currentChild, previousChildren) => Stack(
+            alignment: Alignment.topCenter,
+            children: [
+              ...previousChildren,
+              ?currentChild,
+            ],
+          ),
+          child: windowManager == 'system'
+              ? DextopGroup(
+                  key: const ValueKey('mode-dex'),
+                  children: [
+                    M3EListItem(
+                      leading: const Icon(M3EIcons.desktop_windows_rounded),
+                      headline: 'Samsung DeX settings',
+                      supportingText:
+                          'Configure taskbar, freeform windows, and Samsung desktop behavior',
+                      onTap: () => Navigator.of(context).push(
+                        dextopRoute<void>(
+                          SamsungDesktopSettingsPage(
+                            bridge: bridge,
+                            isRunning: active,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : DextopGroup(
+                  key: const ValueKey('mode-book'),
+                  children: [
+                    M3EListItem(
+                      leading: const Icon(M3EIcons.palette_outlined),
+                      headline: 'Vdex Book',
+                      supportingText: localText(
+                        context,
+                        'uiAppearanceTaskbarAndStartMenu',
+                      ),
+                      onTap: () => Navigator.of(context).push(
+                        dextopRoute<void>(BookSettingsPage(bridge: bridge)),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
       ),
       const SizedBox(height: 12),
       DextopFeaturesPage(
@@ -658,9 +693,9 @@ extension _SettingsContent on _HomeScreenState {
 
   String _windowManagerLabel(AppLocalizations l, String value) =>
       switch (value) {
-        'dextop_plasma' => 'Dextop Book',
-        'dextop_plasma_v2' => 'Dextop Book',
-        'dextop_book' => 'Dextop Book',
+        'dextop_plasma' => 'Vdex Book',
+        'dextop_plasma_v2' => 'Vdex Book',
+        'dextop_book' => 'Vdex Book',
         _ => l.windowManagerSystem,
       };
 
@@ -692,7 +727,7 @@ extension _SettingsContent on _HomeScreenState {
                   value: 'dextop_book',
                   groupValue: windowManager,
                   allowReselect: true,
-                  title: localText(context, 'uiDextopBook'),
+                  title: 'Vdex Book',
                   subtitle: localText(
                     context,
                     'uiAMaterial3ExpressiveDesktopDateAndStatusOnTopADockAtTheBottomCentre',
@@ -807,7 +842,6 @@ extension _SettingsContent on _HomeScreenState {
   }
 
   void _openDeviceSettings(AppLocalizations l) {
-    AppAnalytics.screen('device_and_permissions');
     Navigator.of(context).push(
       dextopRoute<void>(
         Scaffold(
@@ -1014,19 +1048,6 @@ class _MouseSettingsPageState extends State<MouseSettingsPage> {
     });
   }
 
-  Future<void> _setPointerProfile(String value) async {
-    final previous = pointerProfile;
-    setState(() => pointerProfile = value);
-    await prefs?.setString('virtual_pointer_profile', value);
-    try {
-      await widget.bridge.setVirtualPointerProfile(value);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => pointerProfile = previous);
-      M3ESnackbar.show(context, message: error.toString());
-    }
-  }
-
   void _setNaturalScroll(bool value) {
     setState(() => naturalScroll = value);
     unawaited(prefs?.setBool('virtual_mouse_natural_scroll', value));
@@ -1084,11 +1105,6 @@ class _MouseSettingsPageState extends State<MouseSettingsPage> {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final colors = Theme.of(context).colorScheme;
-    final profileOptions = {
-      'touchpad': l.virtualTouchpad,
-      'mouse': l.virtualPointerMouse,
-      'software': l.virtualPointerSoftware,
-    };
     final scrollOptions = {
       true: l.virtualMouseNaturalScroll,
       false: l.virtualMouseStandardScroll,
@@ -1098,39 +1114,7 @@ class _MouseSettingsPageState extends State<MouseSettingsPage> {
       children: [
         DextopGroup(
           children: [
-            M3EListItem(
-              leading: const Icon(M3EIcons.mouse_outlined),
-              headline: l.virtualPointerProfile,
-              supportingText: switch (pointerProfile) {
-                'touchpad' => l.virtualTouchpadDescription,
-                'mouse' => l.virtualPointerMouseDescription,
-                _ => l.virtualPointerSoftwareDescription,
-              },
-              supportingMaxLines: null,
-              enabled: !loading,
-              trailing: DextopDropdownButton(
-                label: profileOptions[pointerProfile] ?? l.virtualTouchpad,
-                enabled: !loading,
-                onPressed: loading
-                    ? null
-                    : () => _pickOption<String>(
-                        title: l.virtualPointerProfile,
-                        icon: M3EIcons.mouse_outlined,
-                        value: pointerProfile,
-                        options: profileOptions,
-                        onChanged: _setPointerProfile,
-                      ),
-              ),
-              onTap: loading
-                  ? null
-                  : () => _pickOption<String>(
-                      title: l.virtualPointerProfile,
-                      icon: M3EIcons.mouse_outlined,
-                      value: pointerProfile,
-                      options: profileOptions,
-                      onChanged: _setPointerProfile,
-                    ),
-            ),
+
             M3EListItem(
               leading: const Icon(M3EIcons.swap_vert_rounded),
               headline: l.virtualMouseScrollDirection,

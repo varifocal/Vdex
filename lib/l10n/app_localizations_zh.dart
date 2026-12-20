@@ -1048,7 +1048,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get uiGitHub => 'GitHub';
 
   @override
-  String get uiGitHubRepository => 'NarYuki/Dextop';
+  String get uiGitHubRepository => 'varifocal/Vdex';
 
   @override
   String get diagnosticLog => '运行日志和设备诊断';

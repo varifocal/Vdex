@@ -1,3 +1,4 @@
+import 'dart:ui' show FontVariation;
 import 'package:flutter/material.dart' as fm;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -136,40 +137,105 @@ class DextopExpressive extends StatelessWidget {
       colorScheme: scheme,
       useMaterial3: true,
       scaffoldBackgroundColor: scheme.surface,
+      fontFamily: 'GoogleSansFlex',
       textTheme: const mui.TextTheme(
         displaySmall: TextStyle(
-          fontSize: 34,
-          height: 1.15,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.5,
+          fontFamily: 'GoogleSansFlex',
+          fontSize: 36,
+          height: 1.12,
+          fontWeight: FontWeight.w400,
+          letterSpacing: -0.6,
+          fontVariations: [
+            FontVariation('wght', 760),
+            FontVariation('wdth', 106),
+            FontVariation('ROND', 75),
+            FontVariation('opsz', 36),
+          ],
         ),
         headlineMedium: TextStyle(
-          fontSize: 27,
-          height: 1.22,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.25,
+          fontFamily: 'GoogleSansFlex',
+          fontSize: 28,
+          height: 1.2,
+          fontWeight: FontWeight.w400,
+          letterSpacing: -0.35,
+          fontVariations: [
+            FontVariation('wght', 700),
+            FontVariation('wdth', 104),
+            FontVariation('ROND', 65),
+            FontVariation('opsz', 28),
+          ],
         ),
         headlineSmall: TextStyle(
+          fontFamily: 'GoogleSansFlex',
           fontSize: 22,
-          height: 1.26,
-          fontWeight: FontWeight.w600,
+          height: 1.24,
+          fontWeight: FontWeight.w400,
+          fontVariations: [
+            FontVariation('wght', 650),
+            FontVariation('wdth', 102),
+            FontVariation('ROND', 55),
+            FontVariation('opsz', 22),
+          ],
         ),
         titleLarge: TextStyle(
+          fontFamily: 'GoogleSansFlex',
           fontSize: 20,
-          height: 1.28,
-          fontWeight: FontWeight.w600,
+          height: 1.26,
+          fontWeight: FontWeight.w400,
+          fontVariations: [
+            FontVariation('wght', 640),
+            FontVariation('wdth', 102),
+            FontVariation('ROND', 50),
+            FontVariation('opsz', 20),
+          ],
         ),
         titleMedium: TextStyle(
+          fontFamily: 'GoogleSansFlex',
           fontSize: 16,
-          height: 1.35,
-          fontWeight: FontWeight.w600,
+          height: 1.34,
+          fontWeight: FontWeight.w400,
+          fontVariations: [
+            FontVariation('wght', 600),
+            FontVariation('wdth', 100),
+            FontVariation('ROND', 45),
+            FontVariation('opsz', 16),
+          ],
         ),
-        bodyLarge: TextStyle(fontSize: 16, height: 1.4),
-        bodyMedium: TextStyle(fontSize: 14, height: 1.38),
-        labelLarge: TextStyle(
-          fontSize: 13.5,
+        bodyLarge: TextStyle(
+          fontFamily: 'GoogleSansFlex',
+          fontSize: 16,
+          height: 1.4,
+          fontWeight: FontWeight.w400,
+          fontVariations: [
+            FontVariation('wght', 440),
+            FontVariation('wdth', 100),
+            FontVariation('ROND', 25),
+            FontVariation('opsz', 16),
+          ],
+        ),
+        bodyMedium: TextStyle(
+          fontFamily: 'GoogleSansFlex',
+          fontSize: 14,
           height: 1.38,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w400,
+          fontVariations: [
+            FontVariation('wght', 430),
+            FontVariation('wdth', 100),
+            FontVariation('ROND', 20),
+            FontVariation('opsz', 14),
+          ],
+        ),
+        labelLarge: TextStyle(
+          fontFamily: 'GoogleSansFlex',
+          fontSize: 13.5,
+          height: 1.35,
+          fontWeight: FontWeight.w400,
+          fontVariations: [
+            FontVariation('wght', 620),
+            FontVariation('wdth', 104),
+            FontVariation('ROND', 60),
+            FontVariation('opsz', 14),
+          ],
         ),
       ),
       cardTheme: mui.CardThemeData(
@@ -177,6 +243,16 @@ class DextopExpressive extends StatelessWidget {
         color: scheme.surfaceContainerLow,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      ),
+      pageTransitionsTheme: const mui.PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: DextopPageTransitionsBuilder(),
+          TargetPlatform.iOS: DextopPageTransitionsBuilder(),
+          TargetPlatform.linux: DextopPageTransitionsBuilder(),
+          TargetPlatform.macOS: DextopPageTransitionsBuilder(),
+          TargetPlatform.windows: DextopPageTransitionsBuilder(),
+          TargetPlatform.fuchsia: DextopPageTransitionsBuilder(),
+        },
       ),
     );
   }
@@ -275,9 +351,73 @@ class EnsureDextopExpressive extends StatelessWidget {
 bool dextopWide(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= 840;
 
-/// Opens [page] as an expressive route.
-Route<T> dextopRoute<T>(Widget page) =>
-    mui.MaterialPageRoute<T>(builder: (_) => page);
+/// Default Material 3 Expressive shared-axis transition for all routes.
+class DextopPageTransitionsBuilder extends mui.PageTransitionsBuilder {
+  const DextopPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final slideCurve = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeInOutCubicEmphasized,
+      reverseCurve: Curves.easeInOutCubicEmphasized.flipped,
+    );
+    final fadeCurve = CurvedAnimation(
+      parent: animation,
+      curve: const Interval(0.18, 1.0, curve: Curves.easeOutCubic),
+      reverseCurve: const Interval(0.0, 0.75, curve: Curves.easeInCubic),
+    );
+    final offset = Tween<Offset>(
+      begin: const Offset(0.06, 0),
+      end: Offset.zero,
+    ).animate(slideCurve);
+    final scale = Tween<double>(begin: 0.985, end: 1.0).animate(slideCurve);
+    return FadeTransition(
+      opacity: fadeCurve,
+      child: SlideTransition(
+        position: offset,
+        child: ScaleTransition(scale: scale, child: child),
+      ),
+    );
+  }
+}
+
+/// Opens [page] with a Material 3 Expressive shared-axis horizontal transition.
+Route<T> dextopRoute<T>(Widget page) => PageRouteBuilder<T>(
+  transitionDuration: const Duration(milliseconds: 320),
+  reverseTransitionDuration: const Duration(milliseconds: 260),
+  pageBuilder: (context, animation, secondaryAnimation) => page,
+  transitionsBuilder: (context, animation, secondaryAnimation, child) {
+    final slideCurve = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeInOutCubicEmphasized,
+      reverseCurve: Curves.easeInOutCubicEmphasized.flipped,
+    );
+    final fadeCurve = CurvedAnimation(
+      parent: animation,
+      curve: const Interval(0.18, 1.0, curve: Curves.easeOutCubic),
+      reverseCurve: const Interval(0.0, 0.75, curve: Curves.easeInCubic),
+    );
+    final offset = Tween<Offset>(
+      begin: const Offset(0.08, 0),
+      end: Offset.zero,
+    ).animate(slideCurve);
+    final scale = Tween<double>(begin: 0.985, end: 1.0).animate(slideCurve);
+    return FadeTransition(
+      opacity: fadeCurve,
+      child: SlideTransition(
+        position: offset,
+        child: ScaleTransition(scale: scale, child: child),
+      ),
+    );
+  },
+);
 
 /// The expressive widgets use a separate localization type from Flutter.
 const LocalizationsDelegate<mui.MaterialLocalizations>

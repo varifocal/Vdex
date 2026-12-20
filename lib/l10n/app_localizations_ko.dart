@@ -1067,7 +1067,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get uiGitHub => 'GitHub';
 
   @override
-  String get uiGitHubRepository => 'NarYuki/Dextop';
+  String get uiGitHubRepository => 'varifocal/Vdex';
 
   @override
   String get diagnosticLog => '작동 로그 및 기기 진단';

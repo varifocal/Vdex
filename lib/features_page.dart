@@ -2,12 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
-import 'package:free_dextop/analytics_service.dart';
 import 'package:free_dextop/expressive/dextop_expressive.dart';
 import 'package:free_dextop/expressive/dextop_widgets.dart';
 import 'package:free_dextop/l10n/current_localizations.dart';
 import 'package:free_dextop/l10n/app_localizations.dart';
-import 'package:free_dextop/setup_page.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -48,6 +46,8 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
   var foldableLaptopMode = false;
   var foldableDevice = false;
   var coverDisplayEnabled = false;
+  var opaqueDexPanels = true;
+  var perfOverlayEnabled = false;
   var threeFingerGesture = 'menu';
   var twoFingerGesture = 'right_click';
   var longPressGesture = 'drag';
@@ -125,11 +125,6 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
   @override
   void initState() {
     super.initState();
-    AppAnalytics.screen(
-      widget.launcherOnly
-          ? 'app_launcher'
-          : 'features_${widget.category ?? 'all'}',
-    );
     WidgetsBinding.instance.addPostFrameCallback((_) => load());
     if (widget.category == 'status') {
       metricsTimer = Timer.periodic(
@@ -202,6 +197,9 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
       foldableLaptopMode = savedLaptopMode ?? false;
       foldableDevice = isFoldableDevice;
       coverDisplayEnabled = resolvedCoverDisplay;
+      opaqueDexPanels = preferences.getBool('opaque_dex_panels') ?? true;
+      perfOverlayEnabled =
+          preferences.getBool('perf_overlay_enabled') ?? false;
       threeFingerGesture =
           preferences.getString('gesture_three_finger') ?? 'menu';
       // Rotation is no longer offered as a gesture.
@@ -729,11 +727,17 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
     setState(() => foldableLaptopMode = value);
   }
 
-  Future<void> updateCoverDisplay(bool value) async {
+  Future<void> updateOpaqueDexPanels(bool value) async {
     final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('cover_display_enabled', value);
-    await preferences.remove('experimental_cover_display');
-    if (mounted) setState(() => coverDisplayEnabled = value);
+    await preferences.setBool('opaque_dex_panels', value);
+    if (mounted) setState(() => opaqueDexPanels = value);
+  }
+
+  Future<void> updatePerfOverlay(bool value) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool('perf_overlay_enabled', value);
+    await channel.invokeMethod<void>('refreshSdexOverlays');
+    if (mounted) setState(() => perfOverlayEnabled = value);
   }
 
   Future<void> updateSecondaryGesture(String key, String value) async {
@@ -777,19 +781,6 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
     setState(() => penDirectInput = value);
   }
 
-  Future<void> reviewThreeFingerGesture() async {
-    final l = AppLocalizations.of(context);
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => GestureDemoFlow(
-          title: l.reviewThreeFingerGesture,
-          back: l.back,
-          done: l.done,
-        ),
-      ),
-    );
-  }
 
   Future<void> _openWorkspaceMenu(int index, Map<String, dynamic> ws) async {
     final action = await M3EBottomSheet.show<String>(
@@ -1095,35 +1086,43 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
             ],
             if (!widget.launcherOnly &&
                 (widget.category == null || widget.category == 'display')) ...[
-              const DextopSection('Foldable'),
+              const DextopSection('Desktop & overlays'),
               DextopGroup(
                 children: [
                   DextopToggle(
-                    value: foldableAuto,
-                    onChanged: updateFoldable,
-                    icon: M3EIcons.devices_fold_rounded,
-                    title: currentLocalizations()
-                        .uiAutomaticSwitchingAccordingToOpenClosedState,
-                    subtitle: currentLocalizations()
-                        .uiAutomaticallyUsesMeasuredResolutionForOpenAnd,
+                    value: perfOverlayEnabled,
+                    onChanged: updatePerfOverlay,
+                    icon: M3EIcons.monitor_heart_outlined,
+                    title: 'Live performance overlay',
+                    subtitle:
+                        'Always-on-top Material 3 Expressive HUD showing live FPS, CPU, GPU, SoC temp, and RAM',
                   ),
                   DextopToggle(
-                    value: foldableLaptopMode,
-                    onChanged: updateFoldableLaptopMode,
-                    icon: M3EIcons.laptop_chromebook_rounded,
-                    title: currentLocalizations().foldableLaptopMode,
+                    value: opaqueDexPanels,
+                    onChanged: updateOpaqueDexPanels,
+                    icon: M3EIcons.desktop_windows_rounded,
+                    title: 'Opaque DeX taskbar & panels',
                     subtitle:
-                        currentLocalizations().foldableLaptopModeDescription,
+                        'Fix transparent taskbar, app launcher, and notification shade backgrounds on One UI 8',
+                  ),
+                  M3EListItem(
+                    leading: const Icon(M3EIcons.mouse_outlined),
+                    headline: 'Toggle Direct Game Mouse Mode',
+                    supportingText:
+                        'Raw relative mouse passthrough for 3D/FPS games (hotkey: Ctrl+Alt+G)',
+                    onTap: () => channel.invokeMethod<bool>(
+                      'toggleGameMouseMode',
+                    ),
                   ),
                   if (foldableDevice)
                     DextopToggle(
-                      value: coverDisplayEnabled,
-                      enabled: !widget.isRunning,
-                      onChanged: widget.isRunning ? null : updateCoverDisplay,
-                      icon: M3EIcons.flip_to_back_rounded,
-                      title: currentLocalizations().nativeCoverDisplay,
-                      subtitle:
-                          currentLocalizations().nativeCoverDisplayDescription,
+                      value: foldableAuto,
+                      onChanged: updateFoldable,
+                      icon: M3EIcons.devices_fold_rounded,
+                      title: currentLocalizations()
+                          .uiAutomaticSwitchingAccordingToOpenClosedState,
+                      subtitle: currentLocalizations()
+                          .uiAutomaticallyUsesMeasuredResolutionForOpenAnd,
                     ),
                 ],
               ),
@@ -1154,13 +1153,7 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
                       supportingText:
                           currentLocalizations().uiShowActionOverlay,
                       supportingMaxLines: null,
-                      trailing: M3EButton.tonal(
-                        size: M3EButtonSize.xs,
-                        onPressed: reviewThreeFingerGesture,
-                        icon: const Icon(M3EIcons.replay_rounded, size: 16),
-                        label: Text(AppLocalizations.of(context).review),
-                      ),
-                      onTap: reviewThreeFingerGesture,
+
                     )
                   else
                     _gestureTile(
@@ -1420,7 +1413,7 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
     return {
           'shizuku': currentLocalizations().uiShizukuConnection.replaceAll(
             'Shizuku',
-            '${diagnostics['privilegeProviderName'] ?? 'Stellar'}',
+            'Shizuku',
           ),
           'secureSettings': currentLocalizations().uiSecureSettingsPermission,
           'accessibility': currentLocalizations().uiAccessibilityServices,

@@ -1101,7 +1101,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get uiGitHub => 'GitHub';
 
   @override
-  String get uiGitHubRepository => 'NarYuki/Dextop';
+  String get uiGitHubRepository => 'varifocal/Vdex';
 
   @override
   String get diagnosticLog => 'Operation log and device diagnostics';

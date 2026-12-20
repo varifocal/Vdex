@@ -143,36 +143,7 @@ class _OverlayMenuState extends State<OverlayMenu> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 18),
-                        Text(
-                          currentLocalizations().uiTrackpad,
-                          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            color: colors.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        DextopChoiceGroup<bool>(
-                          choices: [
-                            (
-                              false,
-                              currentLocalizations().uiCursor,
-                              M3EIcons.mouse_rounded,
-                            ),
-                            (
-                              true,
-                              currentLocalizations().uiTap,
-                              M3EIcons.touch_app_rounded,
-                            ),
-                          ],
-                          selected: direct,
-                          onSelected: (value) {
-                            setState(() => direct = value);
-                            channel.invokeMethod('setTouchMode', {
-                              'direct': direct,
-                            });
-                          },
-                        ),
+
                         const SizedBox(height: 18),
                         DextopGroup(
                           color: colors.surfaceContainer,
