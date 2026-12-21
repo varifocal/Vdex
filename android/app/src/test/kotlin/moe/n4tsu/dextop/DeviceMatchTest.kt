@@ -29,9 +29,12 @@ class DeviceMatchTest {
         }
     }
 
-    @Test fun galaxyStartsOnDeX() {
+    @Test fun galaxyStartsOnDeXWithHighRefresh() {
         val galaxy = DeviceIdentity("samsung", "samsung", "SM-S942Z", "m1q", "m1q", "samsung/m1q/build", 37)
-        assertEquals("system", DesktopEnvironmentRegistry.resolve(galaxy).defaultWindowManager)
+        val profile = DesktopEnvironmentRegistry.resolve(galaxy)
+        assertEquals("system", profile.defaultWindowManager)
+        assertFalse(profile.directPlasmaDisplay)
+        assertTrue(profile.maxRateApplicationDisplays)
     }
 
     @Test fun bookIsTheDefaultOnXperiaAndOtherDevices() {

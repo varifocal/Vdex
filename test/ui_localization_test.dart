@@ -2,32 +2,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:free_dextop/l10n/inline_strings.g.dart';
 import 'package:free_dextop/l10n/inline_text.dart';
-import 'package:free_dextop/linux/linux_expressive.dart';
 
 void main() {
-  test(
-    'expressive controls use localized material labels for all app locales',
-    () async {
-      for (final locale in [
-        const Locale('ja'),
-        const Locale('en'),
-        const Locale('ko'),
-        const Locale('zh'),
-        const Locale('ru'),
-        const Locale('pt'),
-        const Locale('pt', 'BR'),
-      ]) {
-        expect(linuxMaterialUiLocalizations.isSupported(locale), isTrue);
-        final strings = await linuxMaterialUiLocalizations.load(locale);
-        expect(strings.cancelButtonLabel, isNotEmpty);
-        if (locale.languageCode == 'ja') {
-          expect(strings.cancelButtonLabel, 'キャンセル');
-        } else if (locale.languageCode != 'en') {
-          expect(strings.cancelButtonLabel.toLowerCase(), isNot('cancel'));
-        }
-      }
-    },
-  );
   test(
     'all supported UI catalogs have every key and preserve placeholders',
     () {

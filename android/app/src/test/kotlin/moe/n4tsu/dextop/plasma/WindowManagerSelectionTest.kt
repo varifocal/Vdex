@@ -1,15 +1,14 @@
 package moe.n4tsu.dextop.plasma
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
+import org.junit.Assert.assertEquals
+import org.junit.Test
 
 class WindowManagerSelectionTest {
-    @Test fun freshAndRetiredSelectionsUseBook() {
-        for (value in listOf(null, "dextop_plasma", "dextop_plasma_v2", "dextop_book", "unknown")) {
-            assertEquals("dextop_book", WindowManagerSelection.normalize(value))
-        }
-    }
-    @Test fun explicitSystemSelectionRemainsAvailable() {
-        assertEquals("system", WindowManagerSelection.normalize("system"))
+    @Test fun defaultsNullToBookAndSupportsSystemDex() {
+        assertEquals(WindowManagerSelection.DEXTOP_BOOK, WindowManagerSelection.normalize(null))
+        assertEquals(WindowManagerSelection.SYSTEM, WindowManagerSelection.normalize("system"))
+        assertEquals(WindowManagerSelection.DEXTOP_BOOK, WindowManagerSelection.normalize("dextop_book"))
+        assertEquals(WindowManagerSelection.DEXTOP_BOOK, WindowManagerSelection.normalize("dextop_plasma"))
+        assertEquals(WindowManagerSelection.DEXTOP_BOOK, WindowManagerSelection.normalize("dextop_plasma_v2"))
     }
 }

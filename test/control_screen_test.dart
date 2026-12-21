@@ -1,3 +1,4 @@
+import 'package:free_dextop/expressive/vdex_typography.dart';
 import 'package:free_dextop/main.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -37,8 +38,8 @@ void main() {
     for (var frame = 0; frame < 12; frame++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
-    expect(find.text('Dextop'), findsWidgets);
-    expect(find.text('Dextop is ready'), findsOneWidget);
+    expect(find.byType(VdexWordmark), findsWidgets);
+    expect(find.text('Vdex is ready'), findsOneWidget);
     expect(find.text('Start'), findsOneWidget);
     expect(find.textContaining('Shizuku'), findsNothing);
   });
