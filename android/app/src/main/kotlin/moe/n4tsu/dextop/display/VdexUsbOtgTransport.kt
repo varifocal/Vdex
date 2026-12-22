@@ -287,11 +287,16 @@ object VdexUsbOtgTransport {
         private val one = ByteArray(1)
         override fun read(): Int = if (read(one, 0, 1) == 1) one[0].toInt() and 0xFF else -1
         override fun read(b: ByteArray, off: Int, len: Int): Int {
-            val chunk = len.coerceAtMost(16_384)
-            val tmp = if (off == 0) b else ByteArray(chunk)
-            val n = conn.bulkTransfer(ep, tmp, chunk, 5_000)
+            val chunk = len.coerceAtMost(65_536)
+            val n = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                conn.bulkTransfer(ep, b, off, chunk, 5_000)
+            } else {
+                val tmp = if (off == 0) b else ByteArray(chunk)
+                val r = conn.bulkTransfer(ep, tmp, chunk, 5_000)
+                if (off != 0 && r > 0) System.arraycopy(tmp, 0, b, off, r)
+                r
+            }
             if (n < 0) throw IOException("USB OTG bulk read error ($n)")
-            if (off != 0 && n > 0) System.arraycopy(tmp, 0, b, off, n)
             return n
         }
     }
@@ -309,9 +314,13 @@ object VdexUsbOtgTransport {
             var pos = off
             var remaining = len
             while (remaining > 0) {
-                val chunk = remaining.coerceAtMost(16_384)
-                val slice = if (pos == 0 && chunk == b.size) b else b.copyOfRange(pos, pos + chunk)
-                val n = conn.bulkTransfer(ep, slice, chunk, 5_000)
+                val chunk = remaining.coerceAtMost(65_536)
+                val n = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    conn.bulkTransfer(ep, b, pos, chunk, 5_000)
+                } else {
+                    val slice = if (pos == 0 && chunk == b.size) b else b.copyOfRange(pos, pos + chunk)
+                    conn.bulkTransfer(ep, slice, chunk, 5_000)
+                }
                 if (n < 0) throw IOException("USB OTG bulk write error ($n)")
                 pos += n
                 remaining -= n

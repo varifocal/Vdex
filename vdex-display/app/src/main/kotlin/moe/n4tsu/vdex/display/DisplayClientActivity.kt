@@ -228,11 +228,23 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (running.compareAndSet(false, true)) {
+            val frame = holder.surfaceFrame
             val dm = resources.displayMetrics
-            streamWidth = (dm.widthPixels and 1.inv()).coerceAtLeast(640)
-            streamHeight = (dm.heightPixels and 1.inv()).coerceAtLeast(360)
+            val rawW = when {
+                frame != null && frame.width() >= 320 -> frame.width()
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> windowManager.currentWindowMetrics.bounds.width()
+                else -> dm.widthPixels
+            }
+            val rawH = when {
+                frame != null && frame.height() >= 240 -> frame.height()
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> windowManager.currentWindowMetrics.bounds.height()
+                else -> dm.heightPixels
+            }
+            streamWidth = (rawW and 1.inv()).coerceAtLeast(640)
+            streamHeight = (rawH and 1.inv()).coerceAtLeast(360)
             liveResolutionState.value = "${streamWidth}×${streamHeight}"
             val dpi = dm.densityDpi.coerceIn(120, 480)
+            Log.i(TAG, "Surface created: ${streamWidth}x${streamHeight}@${dpi}dpi; connecting to $hostIp:$hostPort")
             Thread({ streamLoop(holder.surface, streamWidth, streamHeight, dpi) }, "vdex-display-rx").start()
         }
     }
@@ -374,6 +386,9 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun streamLoop(surface: Surface, reqWidth: Int, reqHeight: Int, dpi: Int) {
+        if (usbOtgMode) {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+        }
         var disconnectReason: String? = null
         try {
             val input: DataInputStream
@@ -412,14 +427,15 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
 
             val flags = (if (wantAudio) VdexDisplayProtocol.FLAG_WANT_AUDIO else 0) or
                 (if (mirrorMode) VdexDisplayProtocol.FLAG_MIRROR_MODE else 0)
-            val targetFps = if (requestedFps in 30..90) {
+            val targetFps = if (requestedFps in 30..60) {
                 requestedFps
             } else {
                 runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.refreshRate else null
-                }.getOrNull()?.toInt()?.coerceIn(30, 90) ?: 60
+                }.getOrNull()?.toInt()?.coerceIn(30, 60) ?: 60
             }
-            val hs = VdexDisplayProtocol.ClientHandshake(reqWidth, reqHeight, dpi, targetFps, flags)
+            val (fitW, fitH) = fitDecoderGeometry(reqWidth, reqHeight)
+            val hs = VdexDisplayProtocol.ClientHandshake(fitW, fitH, dpi, targetFps, flags)
             synchronized(output) {
                 if (txCipher != null) {
                     val buf = ByteArrayOutputStream(32)
@@ -437,15 +453,22 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             }
 
-            val activeDecoder = createLowLatencyDecoder(surface, reqWidth, reqHeight)
-            decoder = activeDecoder
-            lastTelemetryAtMs = SystemClock.elapsedRealtime()
-            decodedFramesWindow.set(0)
-            receivedBytesWindow.set(0)
-            val outputThread = Thread({ drainDecoderLoop(activeDecoder) }, "vdex-decode-out").apply { start() }
+            var activeDecoder: MediaCodec? = null
+            var outputThread: Thread? = null
+            fun ensureDecoder(w: Int, h: Int): MediaCodec {
+                activeDecoder?.let { return it }
+                val started = createLowLatencyDecoder(surface, w, h, targetFps)
+                synchronized(codecLock) { decoder = started }
+                activeDecoder = started
+                lastTelemetryAtMs = SystemClock.elapsedRealtime()
+                decodedFramesWindow.set(0)
+                receivedBytesWindow.set(0)
+                outputThread = Thread({ drainDecoderLoop(started) }, "vdex-decode-out").apply { start() }
+                return started
+            }
 
             var scratch = ByteArray(131_072)
-            var firstVideoSeen = false
+            var firstFrameQueued = false
             while (running.get() && (usbOtgMode || socket?.isClosed == false)) {
                 val header = VdexDisplayProtocol.readPacketHeader(input)
                 if (header.length > scratch.size) scratch = ByteArray(header.length)
@@ -468,24 +491,28 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                             val bb = ByteBuffer.wrap(payload, 0, payloadLen)
                             streamWidth = bb.int
                             streamHeight = bb.int
+                            Log.i(TAG, "Received DISPLAY_META: ${streamWidth}x${streamHeight}")
                             runOnUiThread { liveResolutionState.value = "${streamWidth}×${streamHeight}" }
+                            ensureDecoder(streamWidth, streamHeight)
                         }
                     }
                     VdexDisplayProtocol.TYPE_VIDEO_CONFIG, VdexDisplayProtocol.TYPE_VIDEO_FRAME -> {
-                        if (!firstVideoSeen) {
-                            firstVideoSeen = true
-                            runOnUiThread { phaseState.value = StreamPhase.STREAMING }
+                        val isConfig = header.type == VdexDisplayProtocol.TYPE_VIDEO_CONFIG
+                        if (isConfig) {
+                            Log.i(TAG, "Received VIDEO_CONFIG ($payloadLen bytes)")
+                        } else if (!firstFrameQueued) {
+                            firstFrameQueued = true
+                            Log.i(TAG, "Queued first VIDEO_FRAME ($payloadLen bytes)")
                         }
-                        val inIndex = activeDecoder.dequeueInputBuffer(10_000L)
+                        val dec = ensureDecoder(streamWidth.takeIf { it >= 320 } ?: fitW, streamHeight.takeIf { it >= 240 } ?: fitH)
+                        val inIndex = dec.dequeueInputBuffer(if (usbOtgMode) 2_000L else 10_000L)
                         if (inIndex >= 0) {
-                            val buf = activeDecoder.getInputBuffer(inIndex)
+                            val buf = dec.getInputBuffer(inIndex)
                             buf?.clear()
                             buf?.put(payload, 0, payloadLen)
-                            val codecFlags = if (header.type == VdexDisplayProtocol.TYPE_VIDEO_CONFIG) {
-                                MediaCodec.BUFFER_FLAG_CODEC_CONFIG
-                            } else 0
-                            activeDecoder.queueInputBuffer(inIndex, 0, payloadLen, header.ptsUs, codecFlags)
-                        } else if (header.type == VdexDisplayProtocol.TYPE_VIDEO_FRAME) {
+                            val codecFlags = if (isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+                            dec.queueInputBuffer(inIndex, 0, payloadLen, header.ptsUs, codecFlags)
+                        } else if (!isConfig) {
                             sendEncodedInput { VdexDisplayProtocol.writeRequestIdr(it) }
                         }
                     }
@@ -501,8 +528,8 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                 }
             }
-            outputThread.interrupt()
-            runCatching { outputThread.join(300L) }
+            outputThread?.interrupt()
+            runCatching { outputThread?.join(300L) }
             if (running.get()) {
                 disconnectReason = "Host closed connection"
             }
@@ -521,38 +548,93 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun createLowLatencyDecoder(surface: Surface, width: Int, height: Int): MediaCodec {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_MAX_WIDTH, maxOf(width, 1920))
-            setInteger(MediaFormat.KEY_MAX_HEIGHT, maxOf(height, 1080))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+    private fun fitDecoderGeometry(reqW: Int, reqH: Int): Pair<Int, Int> {
+        val probe = runCatching { MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC) }.getOrNull()
+        val caps = probe?.let { c ->
+            try {
+                c.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { c.release() }
             }
-            setInteger(MediaFormat.KEY_PRIORITY, 0)
-            setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
         }
-        val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        var w = (reqW and 15.inv()).coerceAtLeast(320)
+        var h = (reqH and 15.inv()).coerceAtLeast(240)
+        if (caps == null) return w to h
+        val maxW = caps.supportedWidths.upper
+        val maxH = caps.supportedHeights.upper
+        if (w > maxW || h > maxH) {
+            val scale = minOf(maxW.toFloat() / w, maxH.toFloat() / h)
+            w = ((w * scale).toInt() and 15.inv()).coerceAtLeast(320)
+            h = ((h * scale).toInt() and 15.inv()).coerceAtLeast(240)
+        }
+        var attempts = 0
+        while (!caps.isSizeSupported(w, h) && attempts < 12) {
+            w = ((w * 0.9f).toInt() and 15.inv()).coerceAtLeast(320)
+            h = ((h * 0.9f).toInt() and 15.inv()).coerceAtLeast(240)
+            attempts++
+        }
+        return w to h
+    }
+
+    private fun tryStartDecoder(
+        codecName: String?,
+        surface: Surface,
+        width: Int,
+        height: Int,
+        targetFps: Int,
+        lowLatency: Boolean,
+    ): MediaCodec? {
+        val codec = runCatching {
+            if (codecName != null) MediaCodec.createByCodecName(codecName)
+            else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        }.getOrNull() ?: return null
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            if (lowLatency) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(targetFps, 60))
+            }
+        }
         return try {
             codec.configure(format, surface, null, 0)
             codec.start()
+            Log.i(TAG, "H.264 decoder started: ${codec.name} ${width}x${height} lowLatency=$lowLatency")
             codec
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.w(TAG, "Decoder ${codec.name} (${width}x${height}, lowLatency=$lowLatency) failed: ${e.message}")
             runCatching { codec.release() }
-            val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
-            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                configure(fallback, surface, null, 0)
-                start()
-            }
+            null
         }
     }
 
+    private fun createLowLatencyDecoder(surface: Surface, width: Int, height: Int, targetFps: Int): MediaCodec {
+        tryStartDecoder(null, surface, width, height, targetFps, lowLatency = true)?.let { return it }
+        tryStartDecoder(null, surface, width, height, targetFps, lowLatency = false)?.let { return it }
+        tryStartDecoder("c2.android.avc.decoder", surface, width, height, targetFps, lowLatency = false)?.let { return it }
+        error("No working H.264 decoder available for ${width}x${height}")
+    }
+
     private fun drainDecoderLoop(codec: MediaCodec) {
+        if (usbOtgMode) {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+        }
         val info = MediaCodec.BufferInfo()
+        val pollUs = if (usbOtgMode) 2_000L else 12_000L
+        var renderedFirst = false
         try {
             while (running.get()) {
-                val outIndex = codec.dequeueOutputBuffer(info, 16_000L)
+                val outIndex = codec.dequeueOutputBuffer(info, pollUs)
                 if (outIndex >= 0) {
                     codec.releaseOutputBuffer(outIndex, true)
+                    if (!renderedFirst) {
+                        renderedFirst = true
+                        Log.i(TAG, "First H.264 frame rendered to SurfaceView!")
+                        runOnUiThread { phaseState.value = StreamPhase.STREAMING }
+                    }
                     decodedFramesWindow.incrementAndGet()
                     val now = SystemClock.elapsedRealtime()
                     val elapsed = now - lastTelemetryAtMs
@@ -569,7 +651,8 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                 }
             }
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            if (running.get()) Log.w(TAG, "Decoder drain ended: ${e.message}")
         }
     }
 
@@ -579,7 +662,7 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                 48_000,
                 AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(3840)
+            ).coerceAtLeast(if (usbOtgMode) 3840 * 2 else 3840 * 4)
             AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()

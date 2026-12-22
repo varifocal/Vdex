@@ -1357,6 +1357,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var overlayTextInputActive = false
     private var cursorX = 960f
     private var cursorY = 540f
+    private var pointerOnSecondaryDisplay = false
+    private var secondaryCursorX = 0f
+    private var secondaryCursorY = 0f
+    private var secondaryMouseDownTime = 0L
     private var lastX = 0f
     private var lastY = 0f
     private var touchStartX = 0f
@@ -3114,7 +3118,115 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             if (event.action == KeyEvent.ACTION_DOWN) plasmaShell?.onVolumeChanged()
             return true
         }
+        if (active && pointerOnSecondaryDisplay) {
+            val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
+            if (secId > 0 && secId != targetDisplayId) {
+                inputDispatcher.send(event, secId, waitForResult = false)
+                return true
+            } else {
+                pointerOnSecondaryDisplay = false
+            }
+        }
         return plasmaShell?.handleKey(event) == true || forwardKeyEvent(event)
+    }
+
+    private fun routeMouseToSecondaryDisplay(event: MotionEvent, dx: Float, dy: Float): Boolean {
+        val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
+        if (secId <= 0 || secId == targetDisplayId) {
+            pointerOnSecondaryDisplay = false
+            return false
+        }
+        val (secW, secH) = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDimensions() ?: return false
+        val pos = moe.n4tsu.dextop.display.VdexDisplayHost.secondaryPosition()
+        val hostW = targetWidth.coerceAtLeast(1).toFloat()
+        val hostH = targetHeight.coerceAtLeast(1).toFloat()
+
+        if (!pointerOnSecondaryDisplay) {
+            val entered = when (pos) {
+                "left" -> cursorX <= 3f && dx < 0f
+                "top" -> cursorY <= 3f && dy < 0f
+                "bottom" -> cursorY >= hostH - 4f && dy > 0f
+                else -> cursorX >= hostW - 4f && dx > 0f
+            }
+            if (!entered) return false
+            pointerOnSecondaryDisplay = true
+            when (pos) {
+                "left" -> {
+                    secondaryCursorX = (secW - 5).coerceAtLeast(0).toFloat()
+                    secondaryCursorY = ((cursorY / hostH) * secH).coerceIn(0f, (secH - 1).toFloat())
+                }
+                "top" -> {
+                    secondaryCursorX = ((cursorX / hostW) * secW).coerceIn(0f, (secW - 1).toFloat())
+                    secondaryCursorY = (secH - 5).coerceAtLeast(0).toFloat()
+                }
+                "bottom" -> {
+                    secondaryCursorX = ((cursorX / hostW) * secW).coerceIn(0f, (secW - 1).toFloat())
+                    secondaryCursorY = 4f
+                }
+                else -> {
+                    secondaryCursorX = 4f
+                    secondaryCursorY = ((cursorY / hostH) * secH).coerceIn(0f, (secH - 1).toFloat())
+                }
+            }
+            Log.i(logTag, "Pointer crossed onto secondary displayId=$secId ($pos)")
+            return true
+        }
+
+        secondaryCursorX += dx
+        secondaryCursorY += dy
+        val exited = when (pos) {
+            "left" -> secondaryCursorX >= secW
+            "top" -> secondaryCursorY >= secH
+            "bottom" -> secondaryCursorY < 0f
+            else -> secondaryCursorX < 0f
+        }
+        if (exited) {
+            pointerOnSecondaryDisplay = false
+            when (pos) {
+                "left" -> {
+                    cursorX = 5f
+                    cursorY = ((secondaryCursorY / secH.coerceAtLeast(1)) * hostH).coerceIn(0f, hostH - 1f)
+                }
+                "top" -> {
+                    cursorX = ((secondaryCursorX / secW.coerceAtLeast(1)) * hostW).coerceIn(0f, hostW - 1f)
+                    cursorY = 5f
+                }
+                "bottom" -> {
+                    cursorX = ((secondaryCursorX / secW.coerceAtLeast(1)) * hostW).coerceIn(0f, hostW - 1f)
+                    cursorY = hostH - 6f
+                }
+                else -> {
+                    cursorX = hostW - 6f
+                    cursorY = ((secondaryCursorY / secH.coerceAtLeast(1)) * hostH).coerceIn(0f, hostH - 1f)
+                }
+            }
+            Log.i(logTag, "Pointer returned to host displayId=$targetDisplayId")
+            return false
+        }
+
+        secondaryCursorX = secondaryCursorX.coerceIn(0f, (secW - 1).coerceAtLeast(1).toFloat())
+        secondaryCursorY = secondaryCursorY.coerceIn(0f, (secH - 1).coerceAtLeast(1).toFloat())
+        val now = SystemClock.uptimeMillis()
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN || secondaryMouseDownTime == 0L) secondaryMouseDownTime = now
+        val props = arrayOf(MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply {
+            x = secondaryCursorX
+            y = secondaryCursorY
+            pressure = if (event.buttonState != 0) 1f else 0f
+            setAxisValue(MotionEvent.AXIS_VSCROLL, event.getAxisValue(MotionEvent.AXIS_VSCROLL))
+            setAxisValue(MotionEvent.AXIS_HSCROLL, event.getAxisValue(MotionEvent.AXIS_HSCROLL))
+        })
+        val me = MotionEvent.obtain(
+            secondaryMouseDownTime, now, action, 1, props, coords,
+            0, event.buttonState, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
+        )
+        inputDispatcher.send(me, secId, waitForResult = false)
+        me.recycle()
+        return true
     }
 
     private fun applyCarCompanionKeyFilter() {
@@ -3136,6 +3248,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (!active || !routePhysicalMouseToDextop || !event.isFromSource(InputDevice.SOURCE_MOUSE)) return
         val relativeX = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
         val relativeY = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+        if (routeMouseToSecondaryDisplay(event, relativeX, relativeY)) return
         when {
             relativeX != 0f || relativeY != 0f -> {
                 if (hostPointerCaptureForGame && plasmaShell?.handleHostCapturedMouse(event, relativeX, relativeY) == true) {

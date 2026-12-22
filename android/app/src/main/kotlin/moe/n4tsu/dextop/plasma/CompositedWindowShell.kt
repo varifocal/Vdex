@@ -2171,8 +2171,33 @@ internal abstract class CompositedWindowShell(
         snapPreview.show(null)
         val zone = snapZone
         snapZone = TileZone.NONE
+
+        // Cross-display window drag: if a secondary Vdex Display is connected and the user
+        // drops the window on the configured edge, move its Android task to that display.
+        val secDisplayId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
+        if (secDisplayId > 0 && secDisplayId != displayId && window.displayId >= 0) {
+            val output = outputAt(rawX.roundToInt(), rawY.roundToInt())
+            val edgeMargin = dp(28)
+            val crossedEdge = when (moe.n4tsu.dextop.display.VdexDisplayHost.secondaryPosition()) {
+                "left" -> rawX <= output.left + edgeMargin
+                "top" -> rawY <= output.top + edgeMargin
+                "bottom" -> rawY >= output.bottom - edgeMargin
+                else -> rawX >= output.right - edgeMargin
+            }
+            if (crossedEdge) {
+                val appDisplayId = window.displayId
+                wmExecutor.execute {
+                    val task = runCatching { bridge.tasks(appDisplayId).firstOrNull() }.getOrNull()
+                    if (task != null && bridge.moveTaskToDisplay(task, secDisplayId)) {
+                        runCatching { bridge.focusDisplay(secDisplayId) }
+                        root.post { closeWindowNow(window) }
+                    }
+                }
+                return
+            }
+        }
+
         if (zone != TileZone.NONE) tile(window, zone, snapArea)
-        updateOccludedDisplays()
         updateOccludedDisplays()
         updatePanelFloat()
     }

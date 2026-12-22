@@ -24,6 +24,8 @@ class _VdexDisplayCardState extends State<VdexDisplayCard>
   bool _running = false;
   bool _connected = false;
   bool _mirrorMode = false;
+  bool _companionOnly = false;
+  String _position = 'right';
   bool _busy = false;
   int _port = 47920;
   int _bitrateMbps = 10;
@@ -87,6 +89,8 @@ class _VdexDisplayCardState extends State<VdexDisplayCard>
       _running = raw['running'] == true;
       _connected = raw['connected'] == true;
       _mirrorMode = raw['mirrorMode'] == true;
+      _companionOnly = raw['companionOnly'] == true;
+      _position = (raw['position'] as String?) ?? _position;
       _port = (raw['port'] as int?) ?? 47920;
       _bitrateMbps = (raw['bitrateMbps'] as int?) ?? _bitrateMbps;
       _clientAddress = (raw['clientAddress'] as String?) ?? '';
@@ -120,6 +124,8 @@ class _VdexDisplayCardState extends State<VdexDisplayCard>
           {
             'mirrorMode': _mirrorMode,
             'bitrateMbps': _bitrateMbps,
+            'companionOnly': _companionOnly && !_mirrorMode,
+            'position': _position,
             if (customPass.isNotEmpty) 'password': customPass,
           },
         );
@@ -401,8 +407,70 @@ class _VdexDisplayCardState extends State<VdexDisplayCard>
             selected: _mirrorMode,
             onSelected: _running
                 ? null
-                : (mirror) => setState(() => _mirrorMode = mirror),
+                : (mirror) => setState(() {
+                      _mirrorMode = mirror;
+                      if (mirror) _companionOnly = false;
+                    }),
           ),
+          if (!_mirrorMode) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Render on companion only',
+                          style: textTheme.labelLarge?.copyWith(
+                            color: scheme.onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          'Start desktop on secondary device without rendering locally',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: _companionOnly,
+                    onChanged: _running
+                        ? null
+                        : (v) => setState(() => _companionOnly = v),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            DextopChoiceGroup<String>(
+              choices: const [
+                ('left', 'Left', M3EIcons.arrow_back_rounded),
+                ('right', 'Right', M3EIcons.arrow_forward_rounded),
+                ('top', 'Top', M3EIcons.arrow_upward_rounded),
+                ('bottom', 'Bottom', M3EIcons.arrow_downward_rounded),
+              ],
+              selected: _position,
+              onSelected: (pos) async {
+                setState(() => _position = pos);
+                try {
+                  await _channel.invokeMethod<String>(
+                    'setDisplaySharePosition',
+                    {'position': pos},
+                  );
+                } catch (_) {}
+              },
+            ),
+          ],
         ],
       ),
     );

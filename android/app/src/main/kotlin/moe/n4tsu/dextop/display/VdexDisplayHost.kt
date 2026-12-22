@@ -28,6 +28,13 @@ import android.view.Surface
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import moe.n4tsu.dextop.InputDispatcher
+import moe.n4tsu.dextop.MirrorAttachRequest
+import moe.n4tsu.dextop.MirrorAttachment
+import moe.n4tsu.dextop.MirrorService
+import moe.n4tsu.dextop.OwnedVirtualDisplay
+import moe.n4tsu.dextop.PrivilegedAccess
+import moe.n4tsu.dextop.VirtualDisplayPlatform
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -44,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
 
@@ -61,6 +69,8 @@ class VdexDisplayHost(
 ) {
     companion object {
         private const val TAG = "VdexDisplayHost"
+        private const val PREFS_NAME = "vdex_display_prefs"
+        private const val KEY_POSITION = "secondary_position"
         private const val INJECT_INPUT_EVENT_MODE_ASYNC = 0
         private const val MAX_AUTH_FAILURES = 5
         private const val AUTH_LOCKOUT_MS = 30_000L
@@ -73,16 +83,64 @@ class VdexDisplayHost(
             mirrorMode: Boolean = false,
             bitrateMbps: Int = 10,
             password: String? = null,
+            companionOnly: Boolean = false,
+            position: String? = null,
         ): Map<String, Any> {
             stop(context)
             val appCtx = context.applicationContext
+            if (!position.isNullOrBlank()) {
+                setPosition(appCtx, position)
+            }
             val host = VdexDisplayHost(appCtx)
             activeHost = host
-            host.startServer(mirrorMode = mirrorMode, bitrateMbps = bitrateMbps, password = password)
+            host.startServer(
+                mirrorMode = mirrorMode,
+                bitrateMbps = bitrateMbps,
+                password = password,
+                companionOnly = companionOnly,
+            )
             if (host.running.get()) {
                 VdexDisplayService.start(appCtx)
             }
             return host.status()
+        }
+
+        fun setPosition(context: Context, position: String): String {
+            val normalized = when (position.lowercase()) {
+                "left", "right", "top", "bottom" -> position.lowercase()
+                else -> "right"
+            }
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_POSITION, normalized)
+                .apply()
+            activeHost?.displayPosition = normalized
+            return normalized
+        }
+
+        fun getPosition(context: Context): String =
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_POSITION, "right")
+                ?: "right"
+
+        /** Returns the active independent secondary display ID when connected, or -1. */
+        fun activeSecondaryDisplayId(): Int {
+            val h = activeHost ?: return -1
+            if (!h.running.get() || !h.sessionActive.get() || h.mirrorModeEnabled) return -1
+            return h.streamedDisplayId.takeIf { it > 0 } ?: -1
+        }
+
+        /** Returns the configured edge ("right", "left", "top", "bottom") of the secondary display. */
+        fun secondaryPosition(): String = activeHost?.displayPosition ?: "right"
+
+        /** Returns the real pixel dimensions (width, height) of the active secondary display, or null. */
+        fun activeSecondaryDimensions(): Pair<Int, Int>? {
+            val h = activeHost ?: return null
+            val id = activeSecondaryDisplayId()
+            if (id <= 0) return null
+            return h.targetDisplayDimensions(id, h.streamedWidth.coerceAtLeast(1280), h.streamedHeight.coerceAtLeast(720))
         }
 
         fun stop(context: Context? = null) {
@@ -100,6 +158,8 @@ class VdexDisplayHost(
                 "port" to VdexDisplayProtocol.DEFAULT_PORT,
                 "addresses" to localIpv4Addresses(),
                 "mirrorMode" to false,
+                "companionOnly" to false,
+                "position" to getPosition(context),
                 "clientAddress" to "",
                 "password" to "",
                 "secured" to true,
@@ -175,12 +235,30 @@ class VdexDisplayHost(
     @Volatile private var clientSocket: Socket? = null
     @Volatile private var connectedClientAddress: String = ""
     @Volatile private var mirrorModeEnabled: Boolean = false
+    @Volatile private var companionOnlyEnabled: Boolean = false
+    @Volatile private var startedHeadlessDesktop: Boolean = false
+    @Volatile private var displayPosition: String = getPosition(context)
     @Volatile private var targetBitrateBps: Int = 10_000_000
     @Volatile private var sessionPassword: String = ""
     @Volatile private var streamedDisplayId: Int = -1
+    @Volatile private var streamedWidth: Int = 1280
+    @Volatile private var streamedHeight: Int = 720
     @Volatile private var activeEncoder: MediaCodec? = null
     @Volatile private var virtualDisplay: VirtualDisplay? = null
+    @Volatile private var activeOwnedDisplay: OwnedVirtualDisplay? = null
+    @Volatile private var activeMirrorAttachment: MirrorAttachment? = null
     @Volatile private var readyPresentation: Presentation? = null
+    @Volatile private var audioCaptureProcess: moe.shizuku.server.IRemoteProcess? = null
+    private val encodedFrameCount = AtomicLong(0L)
+    private val firstTouchLogged = AtomicBoolean(false)
+    private val privilegedAccess = PrivilegedAccess(TAG)
+    private val privilegedInputDispatcher by lazy {
+        InputDispatcher(privilegedAccess) { _, displayId, accepted, failure ->
+            if (!accepted && failure != null && inputErrorLogged.compareAndSet(false, true)) {
+                Log.w(TAG, "Privileged input injection failed on display $displayId: ${failure.message}")
+            }
+        }
+    }
 
     private var nsdManager: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
@@ -200,9 +278,11 @@ class VdexDisplayHost(
         InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
     }
 
-    fun startServer(mirrorMode: Boolean, bitrateMbps: Int, password: String? = null) {
+    fun startServer(mirrorMode: Boolean, bitrateMbps: Int, password: String? = null, companionOnly: Boolean = false) {
         if (!running.compareAndSet(false, true)) return
         mirrorModeEnabled = mirrorMode
+        companionOnlyEnabled = companionOnly && !mirrorMode
+        displayPosition = getPosition(context)
         targetBitrateBps = (bitrateMbps.coerceIn(2, 30)) * 1_000_000
         val cleanPass = password?.trim().orEmpty()
         sessionPassword = if (cleanPass.isNotEmpty()) cleanPass else VdexDisplayProtocol.generatePairingPassword(6)
@@ -211,6 +291,7 @@ class VdexDisplayHost(
         activeTransport = ""
         connectionState = "listening"
         inputErrorLogged.set(false)
+        firstTouchLogged.set(false)
         VdexUsbOtgTransport.registerPermissionReceiver(context)
         val boundLatch = CountDownLatch(1)
         acceptThread = Thread({ acceptLoop(boundLatch) }, "vdex-display-accept").apply { start() }
@@ -221,7 +302,7 @@ class VdexDisplayHost(
         }
         Thread({ registerNsd() }, "vdex-nsd-start").start()
         otgThread = Thread({ usbOtgLoop() }, "vdex-display-otg").apply { start() }
-        Log.i(TAG, "Vdex Display host started on port $port (mirror=$mirrorMode, auth=VDX2+AES256-GCM, lan=${localIpv4Addresses()})")
+        Log.i(TAG, "Vdex Display host started on port $port (mirror=$mirrorMode, companionOnly=$companionOnlyEnabled, pos=$displayPosition, lan=${localIpv4Addresses()})")
     }
 
     fun stopServer() {
@@ -255,6 +336,8 @@ class VdexDisplayHost(
         "port" to port,
         "addresses" to localIpv4Addresses(),
         "mirrorMode" to mirrorModeEnabled,
+        "companionOnly" to companionOnlyEnabled,
+        "position" to displayPosition,
         "clientAddress" to connectedClientAddress,
         "displayId" to streamedDisplayId,
         "password" to sessionPassword,
@@ -460,6 +543,16 @@ class VdexDisplayHost(
                 readyPresentation?.dismiss()
                 val displayCtx = context.createDisplayContext(display)
                 val pres = object : Presentation(displayCtx, display) {
+                    private var clockView: TextView? = null
+                    private val clockTick = object : Runnable {
+                        override fun run() {
+                            val now = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                                .format(java.util.Date())
+                            clockView?.text = now
+                            if (isShowing) mainHandler.postDelayed(this, 1000L)
+                        }
+                    }
+
                     override fun onCreate(savedInstanceState: Bundle?) {
                         super.onCreate(savedInstanceState)
                         val box = LinearLayout(context).apply {
@@ -469,29 +562,254 @@ class VdexDisplayHost(
                         }
                         val title = TextView(context).apply {
                             text = "Vdex Display"
-                            textSize = 26f
+                            textSize = 28f
                             setTextColor(Color.parseColor("#E6E0E9"))
                             gravity = Gravity.CENTER
                         }
                         val sub = TextView(context).apply {
-                            text = if (secured) "Secured (AES-256-GCM) · ${width}x${height}" else "USB OTG · ${width}x${height}"
-                            textSize = 14f
+                            text = if (secured) "Secured (AES-256-GCM) · ${width}×${height}" else "USB OTG · ${width}×${height}"
+                            textSize = 15f
                             setTextColor(Color.parseColor("#CAC4D0"))
                             gravity = Gravity.CENTER
                             setPadding(0, 12, 0, 0)
                         }
+                        val clock = TextView(context).apply {
+                            textSize = 18f
+                            setTextColor(Color.parseColor("#D0BCFF"))
+                            gravity = Gravity.CENTER
+                            setPadding(0, 18, 0, 0)
+                        }
+                        clockView = clock
                         box.addView(title)
                         box.addView(sub)
+                        box.addView(clock)
                         setContentView(box)
+                        clockTick.run()
+                    }
+
+                    override fun onStop() {
+                        mainHandler.removeCallbacks(clockTick)
+                        super.onStop()
                     }
                 }
-                pres.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-                pres.show()
-                readyPresentation = pres
+                // Try standard Presentation window first; fall back to TYPE_APPLICATION_OVERLAY if needed.
+                val shown = runCatching {
+                    pres.show()
+                    true
+                }.getOrElse {
+                    runCatching {
+                        pres.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                        pres.show()
+                        true
+                    }.getOrDefault(false)
+                }
+                if (shown) {
+                    readyPresentation = pres
+                    Log.i(TAG, "Ready surface shown on display ${display.displayId}")
+                } else {
+                    Log.w(TAG, "Ready presentation could not be shown on display ${display.displayId}")
+                }
             }.onFailure {
-                Log.d(TAG, "Ready presentation skipped: ${it.message}")
+                Log.w(TAG, "Ready presentation skipped: ${it.message}")
             }
         }
+    }
+
+    private fun attachStreamDisplay(
+        displayName: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+        fps: Int,
+        wantMirror: Boolean,
+        inputSurface: Surface,
+        secured: Boolean,
+    ): Int {
+        val activeDesktopId = MirrorService.activeDisplayId()
+        val canUseShizuku = privilegedAccess.isAvailable()
+
+        // Companion-only headless mode: start the full Vdex desktop directly onto the encoder surface
+        // without rendering any overlay on the host tablet!
+        if (companionOnlyEnabled && !wantMirror) {
+            val latch = CountDownLatch(1)
+            var headlessDisplayId = -1
+            mainHandler.post {
+                MirrorService.launch(
+                    context = context,
+                    width = width,
+                    height = height,
+                    density = dpi,
+                    secure = false,
+                    decorations = true,
+                    autoOnly = true,
+                    autoSurface = inputSurface,
+                    forceFreeform = false,
+                ) { res ->
+                    res.onSuccess { map ->
+                        headlessDisplayId = (map["displayId"] as? Number)?.toInt() ?: MirrorService.activeDisplayId()
+                        startedHeadlessDesktop = true
+                    }.onFailure { err ->
+                        Log.w(TAG, "Companion-only headless desktop launch failed: ${err.message}")
+                    }
+                    latch.countDown()
+                }
+            }
+            latch.await(4, TimeUnit.SECONDS)
+            if (headlessDisplayId >= 0) {
+                Log.i(TAG, "Streaming companion-only headless desktop displayId=$headlessDisplayId (${width}x${height}@${fps})")
+                return headlessDisplayId
+            }
+        }
+
+        if (canUseShizuku) {
+            val platform = runCatching { VirtualDisplayPlatform.inspect() }.getOrNull()
+            val displayService = runCatching {
+                privilegedAccess.service("display", VirtualDisplayPlatform.MANAGER_INTERFACE)
+            }.getOrNull()
+
+            if (platform != null && displayService != null) {
+                // Mirror mode ONLY when explicitly requested: mirror active desktop if running, else Display 0.
+                if (wantMirror) {
+                    val sourceId = if (activeDesktopId >= 0) activeDesktopId else Display.DEFAULT_DISPLAY
+                    val req = MirrorAttachRequest(
+                        displayId = sourceId,
+                        host = null,
+                        destinationSurface = inputSurface,
+                        hostWidth = width,
+                        hostHeight = height,
+                        contentWidth = width,
+                        contentHeight = height,
+                        contentDensity = dpi,
+                    )
+                    val attachment = runCatching {
+                        platform.open(displayService, req, inputSurface, requestMaximumRefreshRate = false, trusted = true)
+                    }.getOrElse { firstErr ->
+                        Log.w(TAG, "Trusted mirror attach rejected (${firstErr.message}); retrying untrusted")
+                        runCatching {
+                            platform.open(displayService, req, inputSurface, requestMaximumRefreshRate = false, trusted = false)
+                        }.getOrNull()
+                    }
+                    if (attachment != null) {
+                        activeMirrorAttachment = attachment
+                        Log.i(TAG, "Streaming live mirror of displayId=$sourceId (${width}x${height}@${fps})")
+                        return sourceId
+                    }
+                }
+
+                // Secondary display mode: ALWAYS create an independent trusted, public, decorated secondary display.
+                val owned = runCatching {
+                    platform.openOwned(
+                        context = context,
+                        service = displayService,
+                        surface = inputSurface,
+                        width = width,
+                        height = height,
+                        density = dpi,
+                        decorations = true,
+                        publicDisplay = true,
+                        name = displayName,
+                        requestedRefreshRate = fps.toFloat(),
+                    )
+                }.onFailure { err ->
+                    Log.w(TAG, "Privileged secondary display creation failed (${err.message}); falling back")
+                }.getOrNull()
+
+                if (owned != null) {
+                    activeOwnedDisplay = owned
+                    Log.i(TAG, "Streaming independent secondary displayId=${owned.displayId} (${width}x${height}@${fps}, pos=$displayPosition)")
+                    mainHandler.postDelayed({
+                        if (running.get() && sessionActive.get() && encodedFrameCount.get() == 0L) {
+                            val dm = context.getSystemService(DisplayManager::class.java)
+                            val disp = dm?.getDisplay(owned.displayId)
+                            if (disp != null) {
+                                showReadySurface(disp, width, height, secured)
+                            }
+                        }
+                    }, 600L)
+                    return owned.displayId
+                }
+            }
+        }
+
+        // Unprivileged fallback when Shizuku is unavailable.
+        val vd = createVirtualDisplayCompat(displayName, width, height, dpi, inputSurface)
+        virtualDisplay = vd
+        val displayId = vd.display.displayId
+        showReadySurface(vd.display, width, height, secured)
+        Log.i(TAG, "Streaming fallback VirtualDisplay displayId=$displayId (${width}x${height}@${fps})")
+        return displayId
+    }
+
+    private fun startAudioStreamThread(
+        output: DataOutputStream,
+        txCipher: VdexDisplayProtocol.AesGcmCipher?,
+    ): Thread? {
+        if (!privilegedAccess.isAvailable()) return null
+        val apkPath = runCatching { context.applicationInfo.sourceDir }.getOrNull().orEmpty()
+        if (apkPath.isEmpty()) return null
+        return Thread({
+            var proc: moe.shizuku.server.IRemoteProcess? = null
+            try {
+                val binder = rikka.shizuku.Shizuku.getBinder() ?: return@Thread
+                val service = moe.shizuku.server.IShizukuService.Stub.asInterface(binder)
+                proc = service.newProcess(
+                    arrayOf(
+                        "app_process",
+                        "-Djava.class.path=$apkPath",
+                        "/system/bin",
+                        "moe.n4tsu.dextop.display.PrivilegedAudioCapture",
+                    ),
+                    null,
+                    null,
+                )
+                audioCaptureProcess = proc
+                val stream = android.os.ParcelFileDescriptor.AutoCloseInputStream(proc.inputStream)
+                val pcmBuf = ByteArray(3840) // 20ms @ 48kHz stereo 16-bit
+                Log.i(TAG, "Privileged audio capture started (48kHz stereo PCM)")
+                while (running.get() && sessionActive.get()) {
+                    var filled = 0
+                    while (filled < pcmBuf.size && running.get() && sessionActive.get()) {
+                        val n = stream.read(pcmBuf, filled, pcmBuf.size - filled)
+                        if (n <= 0) {
+                            filled = -1
+                            break
+                        }
+                        filled += n
+                    }
+                    if (filled <= 0) break
+                    val ptsUs = SystemClock.elapsedRealtimeNanos() / 1000L
+                    synchronized(output) {
+                        VdexDisplayProtocol.writeSecurePacket(
+                            output,
+                            VdexDisplayProtocol.TYPE_AUDIO_PCM,
+                            ptsUs,
+                            pcmBuf,
+                            0,
+                            filled,
+                            cipher = txCipher,
+                        )
+                    }
+                }
+            } catch (e: Throwable) {
+                if (running.get() && sessionActive.get()) {
+                    Log.w(TAG, "Audio capture stream ended: ${e.message}")
+                }
+            } finally {
+                runCatching { proc?.destroy() }
+                if (audioCaptureProcess === proc) audioCaptureProcess = null
+            }
+        }, "vdex-display-audio").apply { start() }
+    }
+
+    private fun targetDisplayDimensions(displayId: Int, fallbackW: Int, fallbackH: Int): Pair<Int, Int> {
+        val dm = context.getSystemService(DisplayManager::class.java) ?: return fallbackW to fallbackH
+        val display = dm.getDisplay(displayId) ?: return fallbackW to fallbackH
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(metrics)
+        val rw = metrics.widthPixels.takeIf { it > 0 } ?: fallbackW
+        val rh = metrics.heightPixels.takeIf { it > 0 } ?: fallbackH
+        return rw to rh
     }
 
     private fun handleStreamSession(
@@ -507,44 +825,61 @@ class VdexDisplayHost(
         } else {
             VdexDisplayProtocol.readHandshake(input)
         }
-        val width = VdexDisplayProtocol.alignEven(hs.width)
-        val height = VdexDisplayProtocol.alignEven(hs.height)
+        val reqWidth = VdexDisplayProtocol.alignEven(hs.width)
+        val reqHeight = VdexDisplayProtocol.alignEven(hs.height)
         val dpi = hs.dpi.coerceIn(120, 480)
-        val fps = hs.fps.coerceIn(30, 90)
-        Log.i(TAG, "Client connected $connectedClientAddress ${width}x${height}@${fps}dpi=$dpi (aesGcm=${txCipher != null})")
+        val reqFps = hs.fps.coerceIn(30, 60)
+        val wantMirror = mirrorModeEnabled || hs.mirrorMode
+        Log.i(TAG, "Client connected $connectedClientAddress req=${reqWidth}x${reqHeight}@${reqFps}dpi=$dpi mirror=$wantMirror (aesGcm=${txCipher != null})")
 
-        val encoder = createLowLatencyEncoder(width, height, fps, targetBitrateBps)
-        val inputSurface: Surface = encoder.createInputSurface()
-        encoder.start()
-        // Immediately request a sync IDR keyframe so the receiver renders frame 1 with zero wait
+        encodedFrameCount.set(0L)
+        val isUsbOtg = txCipher == null
+        val effectiveBitrate = if (isUsbOtg) maxOf(targetBitrateBps, 24_000_000) else targetBitrateBps
+        val (encoder, width, height, fps, inputSurface) = createAndStartEncoder(
+            reqWidth, reqHeight, reqFps, effectiveBitrate, usbOtgTurbo = isUsbOtg,
+        )
+        streamedWidth = width
+        streamedHeight = height
         runCatching {
             encoder.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
         }
         activeEncoder = encoder
 
-        val vd = createVirtualDisplayCompat(displayName, width, height, dpi, inputSurface)
-        virtualDisplay = vd
-        val displayId = vd.display.displayId
+        val displayId = attachStreamDisplay(
+            displayName = displayName,
+            width = width,
+            height = height,
+            dpi = dpi,
+            fps = fps,
+            wantMirror = wantMirror,
+            inputSurface = inputSurface,
+            secured = txCipher != null,
+        )
         streamedDisplayId = displayId
         connectionState = "streaming"
         lastError = ""
-        showReadySurface(vd.display, width, height, secured = txCipher != null)
 
         val meta = ByteBuffer.allocate(13).apply {
             putInt(width)
             putInt(height)
             putInt(dpi)
-            put(if (mirrorModeEnabled || hs.mirrorMode) 1.toByte() else 0.toByte())
+            put(if (wantMirror) 1.toByte() else 0.toByte())
         }.array()
         synchronized(output) {
             VdexDisplayProtocol.writeSecurePacket(output, VdexDisplayProtocol.TYPE_DISPLAY_META, 0L, meta, cipher = txCipher)
         }
 
         val inputThread = Thread({
+            if (isUsbOtg) runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
             readInputLoop(input, displayId, width, height, rxCipher)
         }, "vdex-display-input").apply { start() }
 
-        streamVideoLoop(encoder, output, txCipher)
+        val audioThread = if (hs.wantAudio) startAudioStreamThread(output, txCipher) else null
+
+        if (isUsbOtg) runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+        streamVideoLoop(encoder, output, txCipher, dequeueTimeoutUs = if (isUsbOtg) 2_000L else 12_000L)
+        audioThread?.interrupt()
+        runCatching { audioCaptureProcess?.destroy() }
         inputThread.interrupt()
     }
 
@@ -563,10 +898,29 @@ class VdexDisplayHost(
                 } catch (_: Throwable) {
                     break
                 }
+                val incomingIp = sock.inetAddress?.hostAddress.orEmpty()
                 if (!sessionActive.compareAndSet(false, true)) {
-                    Log.w(TAG, "Rejecting extra client ${sock.inetAddress?.hostAddress}: session already active")
-                    runCatching { sock.close() }
-                    continue
+                    val canTakeOver = incomingIp == connectedClientAddress ||
+                        incomingIp == "127.0.0.1" ||
+                        incomingIp == "::1" ||
+                        connectedClientAddress.isEmpty()
+                    if (canTakeOver) {
+                        Log.i(TAG, "Replacing stale session ($connectedClientAddress) for reconnecting client $incomingIp")
+                        runCatching { clientSocket?.close() }
+                        var waited = 0
+                        while (!sessionActive.compareAndSet(false, true) && waited < 25) {
+                            try { Thread.sleep(25L) } catch (_: InterruptedException) { break }
+                            waited++
+                        }
+                        if (!sessionActive.get()) {
+                            runCatching { sock.close() }
+                            continue
+                        }
+                    } else {
+                        Log.w(TAG, "Rejecting extra client $incomingIp: session already active ($connectedClientAddress)")
+                        runCatching { sock.close() }
+                        continue
+                    }
                 }
                 Thread({
                     try {
@@ -623,65 +977,131 @@ class VdexDisplayHost(
         }
     }
 
-    private fun createLowLatencyEncoder(width: Int, height: Int, fps: Int, bitrate: Int): MediaCodec {
-        val fullFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+    private data class StartedEncoder(
+        val codec: MediaCodec,
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val inputSurface: Surface,
+    )
+
+    private fun fitEncoderGeometry(codec: MediaCodec, reqW: Int, reqH: Int, reqFps: Int): Triple<Int, Int, Int> {
+        val caps = runCatching {
+            codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
+        }.getOrNull() ?: return Triple(reqW and 15.inv(), reqH and 15.inv(), reqFps.coerceIn(30, 60))
+
+        var w = (reqW and 15.inv()).coerceAtLeast(320)
+        var h = (reqH and 15.inv()).coerceAtLeast(240)
+        val maxW = caps.supportedWidths.upper
+        val maxH = caps.supportedHeights.upper
+        if (w > maxW || h > maxH) {
+            val scale = minOf(maxW.toFloat() / w, maxH.toFloat() / h)
+            w = ((w * scale).toInt() and 15.inv()).coerceAtLeast(320)
+            h = ((h * scale).toInt() and 15.inv()).coerceAtLeast(240)
+        }
+        var attempts = 0
+        while (!caps.isSizeSupported(w, h) && attempts < 12) {
+            w = ((w * 0.9f).toInt() and 15.inv()).coerceAtLeast(320)
+            h = ((h * 0.9f).toInt() and 15.inv()).coerceAtLeast(240)
+            attempts++
+        }
+        val maxFps = runCatching {
+            caps.getSupportedFrameRatesFor(w, h).upper.toInt()
+        }.getOrDefault(60)
+        val safeFps = reqFps.coerceIn(30, maxFps.coerceIn(30, 60))
+        return Triple(w, h, safeFps)
+    }
+
+    private fun tryStartEncoder(
+        codecName: String?,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int,
+        lowLatency: Boolean,
+        usbOtgTurbo: Boolean = false,
+    ): StartedEncoder? {
+        val codec = runCatching {
+            if (codecName != null) MediaCodec.createByCodecName(codecName)
+            else MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        }.getOrNull() ?: return null
+        val (w, h, safeFps) = fitEncoderGeometry(codec, width, height, fps)
+        val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-            setInteger(MediaFormat.KEY_PRIORITY, 0)
-            setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+            setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (usbOtgTurbo) 1 else 2)
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, if (usbOtgTurbo) 16_666L else 100_000L)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setInteger(MediaFormat.KEY_LATENCY, 0)
-                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (lowLatency) {
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, if (usbOtgTurbo) minOf(safeFps * 2, 120) else safeFps)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LATENCY, 0)
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
             }
         }
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         return try {
-            codec.configure(fullFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            codec
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surface = codec.createInputSurface()
+            codec.start()
+            Log.i(TAG, "H.264 encoder started: ${codec.name} ${w}x${h}@${safeFps} ${bitrate / 1_000_000}Mbps lowLatency=$lowLatency otgTurbo=$usbOtgTurbo")
+            StartedEncoder(codec, w, h, safeFps, surface)
         } catch (e: Throwable) {
-            Log.w(TAG, "Low-latency encoder format rejected (${e.message}); falling back to baseline")
+            Log.w(TAG, "Encoder ${codec.name} (${w}x${h}@${safeFps}, lowLatency=$lowLatency) failed: ${e.message}")
             runCatching { codec.release() }
-            val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
-            }
-            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            }
+            null
         }
+    }
+
+    private fun createAndStartEncoder(
+        reqWidth: Int,
+        reqHeight: Int,
+        reqFps: Int,
+        bitrate: Int,
+        usbOtgTurbo: Boolean = false,
+    ): StartedEncoder {
+        // 1. Hardware low-latency at fitted native resolution
+        tryStartEncoder(null, reqWidth, reqHeight, reqFps, bitrate, lowLatency = true, usbOtgTurbo = usbOtgTurbo)?.let { return it }
+        // 2. Hardware baseline at fitted native resolution
+        tryStartEncoder(null, reqWidth, reqHeight, reqFps, bitrate, lowLatency = false, usbOtgTurbo = usbOtgTurbo)?.let { return it }
+        // 3. Hardware baseline at 720p-class resolution (leaves VPU budget for loopback decoding)
+        val scale720 = minOf(1280f / reqWidth, 800f / reqHeight, 1f)
+        val w720 = ((reqWidth * scale720).toInt() and 15.inv()).coerceAtLeast(640)
+        val h720 = ((reqHeight * scale720).toInt() and 15.inv()).coerceAtLeast(360)
+        tryStartEncoder(null, w720, h720, minOf(reqFps, 60), minOf(bitrate, 12_000_000), lowLatency = false, usbOtgTurbo = usbOtgTurbo)?.let { return it }
+        // 4. Software AVC fallback
+        tryStartEncoder("c2.android.avc.encoder", w720, h720, 30, minOf(bitrate, 6_000_000), lowLatency = false)?.let { return it }
+        error("No working H.264 encoder available")
     }
 
     private fun streamVideoLoop(
         encoder: MediaCodec,
         output: DataOutputStream,
         txCipher: VdexDisplayProtocol.AesGcmCipher?,
+        dequeueTimeoutUs: Long = 12_000L,
     ) {
         val info = MediaCodec.BufferInfo()
         var scratch = ByteArray(131_072)
         while (running.get() && sessionActive.get()) {
-            val outIndex = encoder.dequeueOutputBuffer(info, 16_000L)
+            val outIndex = encoder.dequeueOutputBuffer(info, dequeueTimeoutUs)
             when {
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val fmt = encoder.outputFormat
-                    val csd0 = fmt.getByteBuffer("csd-0")
-                    val csd1 = fmt.getByteBuffer("csd-1")
+                    val csd0 = fmt.getByteBuffer("csd-0")?.duplicate()
+                    val csd1 = fmt.getByteBuffer("csd-1")?.duplicate()
                     if (csd0 != null) {
                         val b0 = ByteArray(csd0.remaining()).also { csd0.get(it) }
                         val b1 = if (csd1 != null) ByteArray(csd1.remaining()).also { csd1.get(it) } else ByteArray(0)
                         val combined = ByteArray(b0.size + b1.size)
                         System.arraycopy(b0, 0, combined, 0, b0.size)
                         System.arraycopy(b1, 0, combined, b0.size, b1.size)
+                        Log.i(TAG, "Sending H.264 CSD config (${combined.size} bytes)")
                         synchronized(output) {
                             VdexDisplayProtocol.writeSecurePacket(
                                 output,
@@ -701,7 +1121,8 @@ class VdexDisplayHost(
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
                             buf.get(scratch, 0, info.size)
-                            val packetType = if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            val packetType = if (isConfig) {
                                 VdexDisplayProtocol.TYPE_VIDEO_CONFIG
                             } else {
                                 VdexDisplayProtocol.TYPE_VIDEO_FRAME
@@ -716,6 +1137,12 @@ class VdexDisplayHost(
                                     info.size,
                                     cipher = txCipher,
                                 )
+                            }
+                            if (!isConfig) {
+                                val count = encodedFrameCount.incrementAndGet()
+                                if (count == 1L) {
+                                    Log.i(TAG, "First H.264 video frame sent (${info.size} bytes, flags=${info.flags})")
+                                }
                             }
                         }
                     } finally {
@@ -746,9 +1173,10 @@ class VdexDisplayHost(
                     VdexDisplayProtocol.INPUT_TOUCH -> {
                         val ev = VdexDisplayProtocol.readTouch(frameInput)
                         val now = SystemClock.uptimeMillis()
-                        if (ev.actionMasked == MotionEvent.ACTION_DOWN) touchDownTime = now
+                        if (ev.actionMasked == MotionEvent.ACTION_DOWN || touchDownTime == 0L) touchDownTime = now
                         val count = ev.pointers.size
                         if (count > 0) {
+                            val (targetW, targetH) = targetDisplayDimensions(displayId, width, height)
                             val props = Array(count) { i ->
                                 MotionEvent.PointerProperties().apply {
                                     id = ev.pointers[i].id
@@ -757,9 +1185,13 @@ class VdexDisplayHost(
                             }
                             val coords = Array(count) { i ->
                                 MotionEvent.PointerCoords().apply {
-                                    x = ev.pointers[i].normX * width
-                                    y = ev.pointers[i].normY * height
-                                    pressure = ev.pointers[i].pressure
+                                    x = (ev.pointers[i].normX * targetW).coerceIn(0f, (targetW - 1).coerceAtLeast(1).toFloat())
+                                    y = (ev.pointers[i].normY * targetH).coerceIn(0f, (targetH - 1).coerceAtLeast(1).toFloat())
+                                    pressure = if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                                        0f
+                                    } else {
+                                        ev.pointers[i].pressure.coerceAtLeast(1f)
+                                    }
                                     size = 1f
                                 }
                             }
@@ -775,14 +1207,15 @@ class VdexDisplayHost(
                     VdexDisplayProtocol.INPUT_MOUSE -> {
                         val ev = VdexDisplayProtocol.readMouse(frameInput)
                         val now = SystemClock.uptimeMillis()
-                        if (ev.actionMasked == MotionEvent.ACTION_DOWN) touchDownTime = now
+                        if (ev.actionMasked == MotionEvent.ACTION_DOWN || touchDownTime == 0L) touchDownTime = now
+                        val (targetW, targetH) = targetDisplayDimensions(displayId, width, height)
                         val props = arrayOf(MotionEvent.PointerProperties().apply {
                             id = 0
                             toolType = MotionEvent.TOOL_TYPE_MOUSE
                         })
                         val coords = arrayOf(MotionEvent.PointerCoords().apply {
-                            x = ev.normX * width
-                            y = ev.normY * height
+                            x = (ev.normX * targetW).coerceIn(0f, (targetW - 1).coerceAtLeast(1).toFloat())
+                            y = (ev.normY * targetH).coerceIn(0f, (targetH - 1).coerceAtLeast(1).toFloat())
                             pressure = if (ev.buttonState != 0) 1f else 0f
                             setAxisValue(MotionEvent.AXIS_VSCROLL, ev.vScroll)
                             setAxisValue(MotionEvent.AXIS_HSCROLL, ev.hScroll)
@@ -818,6 +1251,19 @@ class VdexDisplayHost(
     }
 
     private fun injectToDisplay(event: InputEvent, displayId: Int) {
+        // Avoid infinite self-injection feedback loop when mirroring display 0 locally on 127.0.0.1.
+        if (displayId == Display.DEFAULT_DISPLAY &&
+            (connectedClientAddress == "127.0.0.1" || connectedClientAddress == "::1")
+        ) {
+            return
+        }
+        if (privilegedAccess.isAvailable()) {
+            val ok = privilegedInputDispatcher.send(event, displayId, waitForResult = false)
+            if (firstTouchLogged.compareAndSet(false, true)) {
+                Log.i(TAG, "Injected first remote input on displayId=$displayId accepted=$ok")
+            }
+            return
+        }
         runCatching {
             setDisplayIdMethod.invoke(event, displayId)
             injectMethod.invoke(inputService, event, INJECT_INPUT_EVENT_MODE_ASYNC)
@@ -830,10 +1276,20 @@ class VdexDisplayHost(
 
     private fun releaseStreamResources() {
         streamedDisplayId = -1
+        runCatching { audioCaptureProcess?.destroy() }
+        audioCaptureProcess = null
+        if (startedHeadlessDesktop) {
+            startedHeadlessDesktop = false
+            mainHandler.post { runCatching { MirrorService.stopActive() } }
+        }
         mainHandler.post {
             runCatching { readyPresentation?.dismiss() }
             readyPresentation = null
         }
+        runCatching { activeMirrorAttachment?.release() }
+        activeMirrorAttachment = null
+        runCatching { activeOwnedDisplay?.attachment?.release() }
+        activeOwnedDisplay = null
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { activeEncoder?.stop() }
