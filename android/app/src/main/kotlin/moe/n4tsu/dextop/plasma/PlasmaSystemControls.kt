@@ -181,12 +181,29 @@ internal class PlasmaSystemControls(
             else -> Transport.OTHER
         }
         val wifiLevel = if (transport == Transport.WIFI) {
-            caps?.signalStrength?.takeIf { it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED }?.let(::rssiLevel) ?: 1f
+            val rssi = caps?.signalStrength?.takeIf { it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED && it > -127 }
+                ?: runCatching { @Suppress("DEPRECATION") wifi.connectionInfo?.rssi?.takeIf { it > -127 } }.getOrNull()
+                ?: runCatching {
+                    val out = run("sh", "-c", "dumpsys wifi | grep -m 1 'IsPrimary: 1'").orEmpty()
+                    Regex("RSSI:\\s*(-?\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > -127 }
+                }.getOrNull()
+            rssi?.let(::rssiLevel) ?: 1f
         } else {
             null
         }
         val telephony = runCatching { context.getSystemService(TelephonyManager::class.java) }.getOrNull()
-        val cellularLevel = runCatching { telephony?.signalStrength?.level?.let { it / 4f } }.getOrNull()
+        val cellularLevel = runCatching {
+            // Samsung One UI reports accurate 5G/LTE bars in SignalBarInfo (0..5) even when
+            // Android's generic SignalStrength.level stays stuck at 1.
+            val sigLine = run("sh", "-c", "dumpsys telephony.registry | grep -m 2 'mSignalStrength='").orEmpty()
+            val samsungBar = Regex("SignalBarInfo\\{[^}]*Level=(\\d+)").find(sigLine)?.groupValues?.get(1)?.toIntOrNull()
+            val genericBar = Regex("\\blevel\\s*=\\s*(\\d+)").find(sigLine)?.groupValues?.get(1)?.toIntOrNull()
+            when {
+                samsungBar != null -> (samsungBar / 5f).coerceIn(0f, 1f)
+                genericBar != null -> (genericBar / 4f).coerceIn(0f, 1f)
+                else -> telephony?.signalStrength?.level?.let { (it / 4f).coerceIn(0f, 1f) }
+            }
+        }.getOrNull() ?: runCatching { telephony?.signalStrength?.level?.let { (it / 4f).coerceIn(0f, 1f) } }.getOrNull()
         val simPresent = runCatching {
             val slots = telephony?.activeModemCount ?: 0
             (0 until slots).any { telephony?.getSimState(it) == TelephonyManager.SIM_STATE_READY }
@@ -582,7 +599,24 @@ internal class PlasmaSystemControls(
                 hasTorch = hasTorch(),
             )
         }.distinctBy { it.id }
-        return if (parsed.isNotEmpty()) parsed else QuickSettingsLayout.defaultTiles
+        val base = if (parsed.isNotEmpty()) parsed else QuickSettingsLayout.defaultTiles.filter { spec ->
+            when (spec.id) {
+                "mobile_data" -> hasTelephony()
+                "bluetooth" -> hasBluetooth()
+                "torch" -> hasTorch()
+                else -> true
+            }
+        }
+        // On Samsung One UI, Wi-Fi and Bluetooth sit side-by-side as 2x1 pills on the top row.
+        if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+            val top = buildList {
+                add(QsTileSpec("wifi", 2))
+                if (hasBluetooth()) add(QsTileSpec("bluetooth", 2))
+            }
+            val topIds = top.map { it.id }.toSet()
+            return top + base.filterNot { it.id in topIds }
+        }
+        return base
     }
 
     fun torchEnabled(): Boolean = torchEnabledState
@@ -674,7 +708,27 @@ internal class PlasmaSystemControls(
     }
 
     /** Triggers any installed OEM or third-party TileService via privileged `cmd statusbar click-tile`. */
-    fun clickOemTile(component: String): Boolean =
-        run("cmd", "statusbar", "click-tile", component) != null
+    fun clickOemTile(component: String): Boolean {
+        val raw = component.removePrefix("custom(").removeSuffix(")")
+        // Try both component form and custom(...) form across AOSP and One UI 8 SystemUI.
+        return run("cmd", "statusbar", "click-tile", raw) != null ||
+            run("cmd", "statusbar", "click-tile", "custom($raw)") != null
+    }
+
+    /** Reads live ON/OFF state for known Samsung/AOSP OEM tiles when backed by system/global/secure settings. */
+    fun readOemTileState(component: String): Boolean {
+        val c = component.lowercase()
+        return when {
+            "dolby" in c -> readSetting("system", "dolby_enable") == "1"
+            "batterymode" in c || "powersaving" in c -> readSetting("global", "low_power") == "1"
+            "bluelight" in c || "eyecomfort" in c -> readSetting("system", "blue_light_filter") == "1"
+            "extradim" in c || "reduce_bright" in c -> readSetting("secure", "reduce_bright_colors_activated") == "1"
+            "mctileservice" in c || "inputshare" in c -> readSetting("system", "multi_control_enabled") == "1"
+            else -> false
+        }
+    }
+
+    private fun readSetting(table: String, key: String): String =
+        run("settings", "get", table, key)?.trim().orEmpty()
     // endregion
 }

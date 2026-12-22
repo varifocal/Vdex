@@ -6,83 +6,75 @@
 
 # Vdex
 
-A modern, high-performance **desktop mode for Android tablets and phones**, powered directly by **Shizuku**. Run the full **Vdex Book** windowed desktop environment directly on your device screen, or stream a low-latency encrypted secondary display to any other Android phone, tablet, or Android TV using the companion **Vdex Display** app.
+Desktop mode for Android tablets and phones, powered by Shizuku.
 
----
+Vdex runs a windowed desktop shell (**Vdex Book**) directly on your device screen or hands off to **Samsung DeX** on One UI devices. It also includes a companion receiver app (`vdex-display/`) for streaming a secondary display to another Android phone, tablet, or TV over LAN or USB.
 
 ## Screenshots
 
 <p align="center">
-  <img src="./docs/screenshots/home-tablet-dark.png" width="49%" alt="Vdex Home — Tablet Dark" />
-  <img src="./docs/screenshots/home-tablet-light.png" width="49%" alt="Vdex Home — Tablet Light" />
+  <img src="./docs/screenshots/book-multitasking-dark.png" width="49%" alt="Vdex Book multi-window desktop" />
+  <img src="./docs/screenshots/book-game-overlay-dark.png" width="49%" alt="Game Capture overlay editor over Silver Palace" />
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/book-qs-notifications-dark.png" width="56%" alt="Vdex Book — Unified Quick Settings & Notifications Panel" />
-  <img src="./docs/screenshots/home-phone-dark.png" width="24%" alt="Vdex Home — Phone Dark" />
+  <img src="./docs/screenshots/book-qs-notifications-dark.png" width="49%" alt="Unified Quick Settings and Notifications panel" />
+  <img src="./docs/screenshots/book-launcher-dark.png" width="49%" alt="App launcher and desktop settings" />
 </p>
 
 <p align="center">
-  <img src="./docs/screenshots/book-settings-dark.png" width="82%" alt="Vdex Book — Settings & Customization" />
+  <img src="./docs/screenshots/dex-mode-dark.png" width="49%" alt="Samsung DeX mode" />
+  <img src="./docs/screenshots/book-settings-dark.png" width="49%" alt="Vdex Book settings" />
 </p>
 
----
+<p align="center">
+  <img src="./docs/screenshots/home-tablet-dark.png" width="49%" alt="Vdex home screen" />
+  <img src="./docs/screenshots/settings-tablet-dark.png" width="49%" alt="Vdex settings screen" />
+</p>
 
-## Highlights
+## What it does
 
-### Vdex Book Desktop
-- **Material 3 Expressive UI:** Spring-physics transitions, dynamic Material You color schemes, and **Google Sans Flex** variable-axis typography across every menu, popup, panel, and settings page.
-- **Unified Quick Settings & Notifications:** Side-by-side notifications and Quick Settings panel with dynamic stock OEM tile discovery, live media player controls, AOSP-style tile press physics, and a full-panel power menu.
-- **Desktop-class window management:** Single-click focus, 4-quadrant & third/center snapping, shared-seam dual resize, left/right titlebar buttons, double-click titlebar actions, focus-follows-mouse, inactive window opacity, pin-on-top, and **Force Fullscreen** (`F11`) with a 2-second top-edge hover titlebar reveal.
-- **App Launcher & Menus:** Instant-typing App Launcher with All/Pinned/Recent filters, live KRunner-style math calculator, icon pack support, and rich context menus.
-- **Keyboard & Mouse Capture:** Direct mouse and keyboard pass-through (`Ctrl+Alt+G`) with automatic focus handling for in-app text fields, plus Win11/KDE shortcuts (`Super+Up/Down/D/M/L/E/I/A`, `Alt+F4`, `F11`, `PrintScreen`).
+### Vdex Book
+- Windowed Android apps on a direct `VirtualDisplay` with snapping, tiling, resize handles, minimize/maximize, pin-on-top, and Force Fullscreen (`F11`) with a 2-second top-edge hover reveal.
+- Unified Quick Settings and Notifications panel pulling stock OEM tiles, live brightness/volume sliders, media controls, full-width notification cards, and 2-second incoming notification toasts.
+- App launcher with instant search, pinned apps, keyboard arrow navigation, inline math calculation, and Google search fallback.
+- Native C++20 `evdev`/`uinput` input engine (`android/app/src/main/cpp/`) for physical mouse/keyboard routing and touch gestures.
 
-### Gaming Mode (`Ctrl+Shift+G`)
-- **Zero-overhead focus:** Forces the active game fullscreen while hiding all Vdex Book UI chrome (status bar, dock, desktop icons, widgets, wallpaper, and other windows) and detaching background `VirtualDisplay` surfaces so 100% of GPU/CPU goes to the game.
-- **RAM & System Tuning:** Reclaims cached background RAM (`am kill-all`), enables Android Game Mode performance + fixed performance clocks via Shizuku, and sets Android system animation scales to `0x` while gaming.
-- **Crash-safe restore:** Persists your original animation scales and power state before entering, automatically restoring everything on exit (or on next launch if interrupted). The 2-second top-edge hover titlebar stays available so you can exit anytime.
+### Game Capture & Gaming Mode
+- Game Capture uses kernel `EVIOCGRAB` via Shizuku to lock the physical mouse for 360-degree camera aim, 8-way WASD movement (with Gacha center-to-edge stick drag), custom key-to-touch bindings, hold-`Alt` free-cursor touch, and a live overlay editor.
+- Gaming Mode (`Ctrl+Shift+G`) hides desktop chrome, detaches background displays, kills cached background processes, sets system animation scales to `0x`, and restores everything when you exit.
 
-### Vdex Display Companion (`vdex-display/`)
-A standalone **Jetpack Compose + Material 3 Expressive** receiver APK for phones, tablets, and Android TV (`LEANBACK_LAUNCHER`):
-- **Encrypted OTA streaming:** VDX2 mutual challenge-response authentication (`PBKDF2-HMAC-SHA256` + `HMAC-SHA256` proofs) with per-IP brute-force lockout and **AES-256-GCM** encryption for all video, audio, clipboard, and reverse input frames.
-- **Ultra-low-latency pipeline:** Zero-copy `VirtualDisplay` → hardware H.264 `MediaCodec` (`KEY_LATENCY = 0`, `KEY_LOW_LATENCY = 1`, `KEY_MAX_B_FRAMES = 0`, on-demand IDR) + 48 kHz stereo PCM audio.
-- **Flexible connections:** Auto-discovery over Wi-Fi LAN (`_vdex._tcp.` via NSD + JmDNS), recent hosts, manual `IP:port`, and wired USB OTG (AOA 2.0) or `adb reverse`.
-- **Live floating HUD:** Collapsible M3E telemetry pill (3-finger tap to toggle) showing live resolution, FPS, and bitrate, with one-tap keyframe refresh and disconnect.
+### Vdex Display (`vdex-display/`)
+- Standalone Jetpack Compose receiver APK for phones, tablets, and Android TV.
+- Streams hardware-encoded H.264 video and 48 kHz PCM audio over AES-256-GCM encrypted LAN or USB OTG connections.
+- Hidden by default in the host app: open **Settings -> App info** and tap the app logo 10 times to unlock it permanently.
 
----
+## Getting started
 
-## Quick Start
+1. Install and start [Shizuku](https://shizuku.rikka.app/) via Wireless Debugging or ADB.
+2. Grab `Vdex-arm64-release.apk` from [Releases](https://github.com/varifocal/Vdex/releases) and grant Shizuku + overlay permissions.
+3. Pick a resolution and tap **Start**.
 
-1. Install **Shizuku** on your host Android device and start it via Wireless Debugging or ADB.
-2. Install the **Vdex** arm64 APK on your host device and grant Shizuku + overlay permissions.
-3. Choose your display profile on the Vdex Home screen and tap **Start** to launch **Vdex Book**.
-4. *(Optional)* Install **Vdex Display** on a second Android phone, tablet, or Android TV, tap **Share** on the Vdex Home screen, and connect over Wi-Fi LAN or USB OTG.
+Requires Android 13 or later (`arm64-v8a`).
 
----
+## Building
 
-## Building from Source
-
-### Main App (Flutter + Android)
+Main app (Flutter + Android + C++20 NDK):
 
 ```bash
 flutter pub get
-flutter analyze --no-fatal-infos --no-fatal-warnings
-flutter test
-cd android && ./gradlew :app:testGithubDebugUnitTest
-cd .. && flutter build apk --release --flavor github --target-platform android-arm64
+flutter build apk --release --flavor github --target-platform android-arm64
 ```
 
-### Companion Receiver App (`vdex-display/`)
+Companion display receiver:
 
 ```bash
 cd android
-./gradlew -p ../vdex-display :app:testDebugUnitTest :app:assembleRelease
+./gradlew -p ../vdex-display :app:assembleRelease
 ```
 
----
+## Credits & license
 
-## Credits & License
+Vdex is maintained by **varifocal** and built on [Dextop](https://github.com/n4tsu) by **NarYuki (n4tsu)**. Game input mapping takes inspiration from KeySync and XtMapper.
 
-Vdex builds upon the open-source foundation of **Dextop** by **NarYuki (NARI)** and contributors.
-
-Licensed under the **GNU General Public License / AGPL** — see [LICENSE](LICENSE). Google Sans Flex is bundled under the SIL Open Font License 1.1.
+Licensed under **GNU AGPL-3.0-or-later** ([LICENSE](LICENSE)). Google Sans Flex is bundled under the SIL Open Font License 1.1.

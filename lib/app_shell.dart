@@ -16,6 +16,8 @@ class _DextopAppState extends State<DextopApp> {
   /// Shown on an external display (DeX, Dextop's desktop): a window with a title bar
   /// and no status bar, although Android still reports a status bar inset.
   bool externalDisplay = false;
+  bool systemPromptActive = false;
+  String systemPromptDetail = '';
 
   @override
   void initState() {
@@ -26,13 +28,28 @@ class _DextopAppState extends State<DextopApp> {
     windowModeSubscription = NativeDisplayEvents.stream
         .where((call) => call.method == 'windowModeChanged')
         .listen((_) => loadLaunchContext());
+    systemPromptSubscription = NativeDisplayEvents.stream
+        .where((call) => call.method == 'systemPromptChanged')
+        .listen((call) {
+          final args = call.arguments is Map ? call.arguments as Map : const {};
+          final active = args['active'] == true;
+          final detail = (args['detail'] as String?) ?? '';
+          if (mounted) {
+            setState(() {
+              systemPromptActive = active;
+              systemPromptDetail = detail;
+            });
+          }
+        });
   }
 
   StreamSubscription<MethodCall>? windowModeSubscription;
+  StreamSubscription<MethodCall>? systemPromptSubscription;
 
   @override
   void dispose() {
     windowModeSubscription?.cancel();
+    systemPromptSubscription?.cancel();
     super.dispose();
   }
 
@@ -111,10 +128,17 @@ class _DextopAppState extends State<DextopApp> {
       ],
       supportedLocales: AppLocalizations.supportedLocales,
       home: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 300),
+        duration: const Duration(milliseconds: 260),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
-        child: setupCompleted == null || desktopWindow == null
+        child: systemPromptActive
+            ? _SystemPromptBackdrop(
+                key: const ValueKey('system-prompt'),
+                detail: systemPromptDetail,
+                onReturnToDesktop: () =>
+                    NativeBridge.channel.invokeMethod('dismissSystemPrompt'),
+              )
+            : setupCompleted == null || desktopWindow == null
             ? const Scaffold(
                 key: ValueKey('loading'),
                 body: Center(child: M3ELoadingIndicator()),
@@ -130,6 +154,74 @@ class _DextopAppState extends State<DextopApp> {
                 onThemeModeChanged: setThemeMode,
                 desktopWindow: desktopWindow!,
               ),
+      ),
+    );
+  }
+}
+
+class _SystemPromptBackdrop extends StatelessWidget {
+  const _SystemPromptBackdrop({
+    super.key,
+    required this.detail,
+    required this.onReturnToDesktop,
+  });
+
+  final String detail;
+  final VoidCallback onReturnToDesktop;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Scaffold(
+      backgroundColor: cs.primaryContainer,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Padding(
+              padding: const EdgeInsets.all(28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  VdexLogoMark(
+                    size: 64,
+                    badged: true,
+                    badgeColor: cs.primary,
+                    color: cs.onPrimary,
+                    borderRadius: 20,
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    'System prompt active',
+                    textAlign: TextAlign.center,
+                    style: text.headlineSmall?.copyWith(
+                      color: cs.onPrimaryContainer,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    detail.isNotEmpty
+                        ? 'Take action on the $detail dialog above. Your Vdex desktop is paused cleanly in the background.'
+                        : 'Take action on the Android system prompt above. Your Vdex desktop is still running in the background.',
+                    textAlign: TextAlign.center,
+                    style: text.bodyMedium?.copyWith(
+                      color: cs.onPrimaryContainer.withValues(alpha: 0.84),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  M3EButton.filled(
+                    size: M3EButtonSize.md,
+                    onPressed: onReturnToDesktop,
+                    icon: const Icon(M3EIcons.desktop_windows_rounded, size: 20),
+                    label: const Text('Return to Vdex'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

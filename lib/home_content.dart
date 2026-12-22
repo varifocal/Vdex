@@ -32,8 +32,10 @@ extension _HomeContent on _HomeScreenState {
 
         final leftColumn = <Widget>[
           _displayCard(),
-          const SizedBox(height: 16),
-          workspacePanel(),
+          if (vdexDisplayUnlocked) ...[
+            const SizedBox(height: 16),
+            workspacePanel(),
+          ],
           if (error != null) ...[
             const SizedBox(height: 16),
             errorPanel(),
@@ -41,7 +43,10 @@ extension _HomeContent on _HomeScreenState {
         ];
 
         final rightColumn = <Widget>[
-          const VdexDisplayCard(),
+          if (vdexDisplayUnlocked)
+            const VdexDisplayCard()
+          else
+            workspacePanel(),
         ];
 
         return CustomScrollView(
@@ -51,14 +56,22 @@ extension _HomeContent on _HomeScreenState {
               M3EAppBar.sliver(
                 pinned: true,
                 variant: M3EAppBarVariant.small,
-                title: const VdexWordmark(size: 26),
+                title: const VdexLogoMark(
+                  size: 32,
+                  badged: true,
+                  borderRadius: 10,
+                ),
                 actions: actions,
               )
             else
               M3EAppBar.sliver(
                 pinned: true,
                 variant: M3EAppBarVariant.largeFlexible,
-                title: const VdexWordmark(size: 32),
+                title: const VdexLogoMark(
+                  size: 38,
+                  badged: true,
+                  borderRadius: 12,
+                ),
                 actions: actions,
               ),
             SliverPadding(
@@ -217,7 +230,7 @@ extension _HomeContent on _HomeScreenState {
         : hasExistingSession
         ? currentLocalizations().uiThereIsAnExistingSession
         : ready
-        ? 'Vdex is ready'
+        ? 'Ready to launch'
         : currentLocalizations().uiPreparationIsRequired;
 
     final isWarning = pointerDegraded ||

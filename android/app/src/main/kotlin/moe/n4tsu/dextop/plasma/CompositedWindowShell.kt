@@ -117,9 +117,16 @@ internal abstract class CompositedWindowShell(
     private val bridge = TaskBridge(host::privilegedService, TAG)
     private val appRepository = PlasmaAppRepository(service)
     private val prefs = service.getSharedPreferences(if (autoMode) "dextop_auto_runtime" else PREFS, Context.MODE_PRIVATE)
-    private val wmExecutor = Executors.newSingleThreadExecutor { Thread(it, "DextopPlasmaV2WM") }
-    private val inputExecutor = Executors.newSingleThreadExecutor { Thread(it, "DextopPlasmaV2Input") }
-    private val systemExecutor = Executors.newSingleThreadExecutor { Thread(it, "DextopPlasmaV2System") }
+    private fun safeSingleExecutor(name: String): java.util.concurrent.ExecutorService =
+        java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+            java.util.concurrent.LinkedBlockingQueue(),
+            { Thread(it, name) },
+            java.util.concurrent.ThreadPoolExecutor.DiscardPolicy(),
+        )
+    private val wmExecutor = safeSingleExecutor("DextopPlasmaV2WM")
+    private val inputExecutor = safeSingleExecutor("DextopPlasmaV2Input")
+    private val systemExecutor = safeSingleExecutor("DextopPlasmaV2System")
     private val systemControls by lazy { PlasmaSystemControls(service) { arguments -> host.privilegedCommand(*arguments) } }
     private val gamingMode by lazy { GamingModeController(service, systemExecutor) { arguments -> host.privilegedCommand(*arguments) } }
     private var gamingAutoCaptured = false
@@ -144,6 +151,7 @@ internal abstract class CompositedWindowShell(
             .getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
     }
     private val setEventDisplay by lazy { InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType) }
+    private val motionFactory = MotionEventFactory()
     private val getEventDisplay by lazy { InputEvent::class.java.getMethod("getDisplayId") }
     private val windowService by lazy { host.privilegedService("window", "android.view.IWindowManager") }
 
@@ -701,6 +709,7 @@ internal abstract class CompositedWindowShell(
         if (!running) return
         running = false
         if (gamingMode.isActive) gamingMode.exit()
+        detachGameControls()
         releaseDirectInputCapture()
         cancelHeldKeyRepeat()
         handler.removeCallbacksAndMessages(null)
@@ -828,13 +837,14 @@ internal abstract class CompositedWindowShell(
             // devices (Samsung) deliver hardware keys to this focused overlay
             // instead; route them to the active/captured window like the service does.
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                ((capturedInputWindowId >= 0 ||
+                ((capturedInputWindowId >= 0 || gameControlWindowId >= 0 ||
                     event.keyCode in setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN,
                         KeyEvent.KEYCODE_VOLUME_MUTE)) && handleKey(event)) ||
                     super.dispatchKeyEvent(event)
 
             override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon =
-                android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_ARROW)
+                super.onResolvePointerIcon(event, pointerIndex)
+                    ?: android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_ARROW)
         }.apply {
             clipChildren = false
             isFocusable = true
@@ -918,12 +928,13 @@ internal abstract class CompositedWindowShell(
         window.view.x = (frame.left - grip).toFloat()
         window.view.y = (frame.top - grip).toFloat()
         // KWin "Scale" open effect, with live content; Book's is Material's emphasized decelerate.
-        window.view.alpha = 0f
-        window.view.scaleX = if (book) .92f else .86f
-        window.view.scaleY = if (book) .92f else .86f
-        window.view.animate().alpha(1f).scaleX(1f).scaleY(1f)
-            .setDuration(settings.duration(if (book) 320L else PlasmaTheme.LONG_MS + 60))
-            .setInterpolator(if (book) BOOK_DECELERATE else PlasmaTheme.outCubic).start()
+        if (settings.duration(PlasmaTheme.SHORT_MS) > 0L) {
+            window.view.alpha = 0f
+            window.view.animate().alpha(1f)
+                .setDuration(settings.duration(120L))
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .start()
+        }
         activate(window)
         return window
     }
@@ -966,6 +977,7 @@ internal abstract class CompositedWindowShell(
                 window.displayId = created.displayId
                 wmExecutor.execute {
                     showImeInside(created.displayId)
+                    syncDisplayOrientation(created.displayId)
                     if (fullscreenAppDisplays) useFullscreenWindowing(created.displayId)
                 }
                 host.log("Plasma v2 window ${window.id} display=${created.displayId} ${w}x$h pkg=${window.packageName}")
@@ -994,14 +1006,14 @@ internal abstract class CompositedWindowShell(
                 closeWindowNow(window)
                 return
             }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         if (newInstance) intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         startIntentOnDisplay(intent, window.displayId)
     }
 
     private fun startIntentOnDisplay(intent: Intent, targetDisplay: Int) {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val options = ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplay)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        val options = ActivityOptions.makeCustomAnimation(service, 0, 0).setLaunchDisplayId(targetDisplay)
         val direct = runCatching { service.startActivity(intent, options.toBundle()) }
         if (direct.isFailure) {
             // The window display is owned by the privileged runtime; launch as
@@ -1158,6 +1170,9 @@ internal abstract class CompositedWindowShell(
     private fun closeWindowNow(window: V2Window) {
         if (window.closing) return
         window.closing = true
+        if (gameControlWindowId == window.id) detachGameControls()
+        if (mouseAsTouchWindowId == window.id) { mouseAsTouchWindowId = -1; mouseAsTouchActive = false }
+        if (capturedInputWindowId == window.id) releaseDirectInputCapture()
         windows.remove(window)
         if (autoMode) {
             workspace.remove(window.id)
@@ -1243,7 +1258,6 @@ internal abstract class CompositedWindowShell(
      * maximum-refresh-rate option is on; null keeps the 60 Hz default.
      */
     private fun applicationDisplayRefreshRate(): Float? {
-        if (!maxRateAppDisplays) return null
         val panel = service.getSystemService(DisplayManager::class.java)
             .getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return null
         val mode = panel.mode
@@ -1259,10 +1273,41 @@ internal abstract class CompositedWindowShell(
     override fun openNotification(item: DextopNotification) {
         dismissPopup()
         val intent = item.contentIntent ?: DextopNotificationListener.contentIntent(item.key)
-        if (intent != null) {
-            runCatching { intent.send() }
-        } else if (item.owner.isNotEmpty()) {
+        val existingWin = if (item.owner.isNotEmpty()) {
+            windows.firstOrNull { !it.closing && it.packageName == item.owner && it.displayId > 0 }
+        } else null
+        if (existingWin != null) {
+            activate(existingWin)
+            if (intent != null) {
+                runCatching {
+                    val opts = android.app.ActivityOptions.makeBasic().apply {
+                        launchDisplayId = existingWin.displayId
+                        if (android.os.Build.VERSION.SDK_INT >= 34) {
+                            setPendingIntentBackgroundActivityStartMode(
+                                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                            )
+                        }
+                    }.toBundle()
+                    intent.send(service, 0, null, null, null, null, opts)
+                }
+            }
+            return
+        }
+        if (item.owner.isNotEmpty()) {
             launch(item.owner)
+            return
+        }
+        if (intent != null) {
+            runCatching {
+                val opts = android.app.ActivityOptions.makeBasic().apply {
+                    if (android.os.Build.VERSION.SDK_INT >= 34) {
+                        setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                        )
+                    }
+                }.toBundle()
+                intent.send(service, 0, null, null, null, null, opts)
+            }.onFailure { runCatching { intent.send() } }
         }
     }
 
@@ -1277,6 +1322,128 @@ internal abstract class CompositedWindowShell(
     private var capturedButtons = 0
     private var lastAutoFocusEditableAt = 0L
     private var lastAutoFocusEditableDisplay = -1
+
+    @Volatile private var gameControlWindowId = -1
+    @Volatile private var mouseAsTouchWindowId = -1
+    private var mouseAsTouchDownTime = 0L
+    private var mouseAsTouchActive = false
+    private var gameKeymapProfile: GameKeymapProfile? = null
+    private var gameOverlayView: GameOverlayView? = null
+    private var gameCapture: GameCaptureEngine? = null
+
+    private fun setGameCapture(window: V2Window, enabled: Boolean, openEditor: Boolean = false) {
+        if (!enabled) {
+            detachGameControls()
+            return
+        }
+        val sameWindow = gameControlWindowId == window.id
+        if (!sameWindow) detachGameControls()
+        releaseDirectInputCapture()
+        activate(window)
+
+        val profile = (if (sameWindow) gameKeymapProfile else null)
+            ?: GameKeymapStore.load(service, window.packageName)
+        gameKeymapProfile = profile
+        gameControlWindowId = window.id
+
+        val overlay = gameOverlayView ?: GameOverlayView(
+            context = displayContext,
+            darkTheme = palette.dark,
+            onSaveProfile = { saved ->
+                gameKeymapProfile = saved
+                GameKeymapStore.save(service, saved)
+                gameCapture?.configure(saved, window.displayWidth, window.displayHeight)
+            },
+            onCloseEditor = {
+                if (gameControlWindowId == window.id) {
+                    gameCapture?.setMouseLocked(true)
+                }
+            },
+            onShieldMouseEvent = { ev ->
+                gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
+                gameCapture?.handleMouse(ev, isCaptured = false) == true
+            },
+        ).also {
+            gameOverlayView = it
+            window.view.contentFrame.addView(it, FrameLayout.LayoutParams(-1, -1))
+            it.bringToFront()
+        }
+
+        fun syncPointerLock(locked: Boolean) {
+            host.setHostPointerCapture(locked)
+            if (locked) {
+                // Keep focus on Display 0 so AccessibilityInputFilter intercepts WASD/keys.
+                window.view.content.pointerIcon = android.view.PointerIcon.getSystemIcon(
+                    displayContext,
+                    android.view.PointerIcon.TYPE_NULL,
+                )
+            } else {
+                window.view.content.pointerIcon = android.view.PointerIcon.getSystemIcon(
+                    displayContext,
+                    android.view.PointerIcon.TYPE_ARROW,
+                )
+            }
+            gameKeymapProfile?.let { p -> overlay.updateState(p, active = true, locked = locked) }
+        }
+
+        val engine = gameCapture ?: GameCaptureEngine(
+            injectTouch = { ev ->
+                val target = window.displayId
+                // Zero-latency direct touch injection: never stall on bridge.tasks() / focusDisplay()
+                if (target >= 0) injectAsync(ev, target, ensureFocus = false)
+                else ev.recycle()
+            },
+            handler = handler,
+            onCaptureLockChanged = { locked -> handler.post { syncPointerLock(locked) } },
+        ).also { gameCapture = it }
+        engine.configure(profile, window.displayWidth, window.displayHeight)
+
+        if (openEditor) {
+            engine.setMouseLocked(false)
+            overlay.updateState(profile, active = true, locked = false)
+            overlay.setEditMode(true)
+        } else {
+            overlay.setEditMode(false)
+            engine.setMouseLocked(true)
+            syncPointerLock(true)
+        }
+        host.log("Game capture enabled editor=$openEditor window=${window.id} pkg=${window.packageName}")
+    }
+
+    private fun toggleMouseAsTouch(window: V2Window) {
+        if (mouseAsTouchWindowId == window.id) {
+            mouseAsTouchWindowId = -1
+            mouseAsTouchActive = false
+            host.log("Mouse as touch disabled for window ${window.id}")
+        } else {
+            mouseAsTouchWindowId = window.id
+            mouseAsTouchActive = false
+            host.log("Mouse as touch enabled for window ${window.id}")
+        }
+    }
+
+    private fun detachGameControls() {
+        val prevId = gameControlWindowId
+        gameCapture?.releaseAll()
+        gameCapture = null
+        gameOverlayView?.let { v ->
+            (v.parent as? android.view.ViewGroup)?.removeView(v)
+        }
+        gameOverlayView = null
+        gameControlWindowId = -1
+        gameKeymapProfile = null
+        if (prevId >= 0) {
+            host.setHostPointerCapture(false)
+            windows.firstOrNull { it.id == prevId }?.let { win ->
+                win.view.content.pointerIcon = android.view.PointerIcon.getSystemIcon(
+                    displayContext,
+                    android.view.PointerIcon.TYPE_ARROW,
+                )
+                runCatching { win.view.content.releasePointerCapture() }
+            }
+            host.log("Game capture detached from window $prevId")
+        }
+    }
 
     private fun toggleDirectInputCapture(window: V2Window) {
         if (capturedInputWindowId == window.id) {
@@ -1313,9 +1480,53 @@ internal abstract class CompositedWindowShell(
             capturedInputWindowId = -1
             capturedButtons = 0
         }
+        // Do NOT unlock gameCapture here: Capture uses kernel EVIOCGRAB on Display 0,
+        // which deliberately shifts window focus to Display 0 (causing V2WindowView
+        // onWindowFocusChanged(false) -> captureLost). Only Alt / ~ / Esc / Stop unlocks it.
+    }
+
+    override fun resolvePointerIconType(x: Float, y: Float): Int {
+        if (!running || autoMode) return android.view.PointerIcon.TYPE_ARROW
+        if (gameControlWindowId >= 0 && gameCapture?.mouseLocked == true && gameOverlayView?.editMode != true) {
+            return android.view.PointerIcon.TYPE_NULL
+        }
+        if (popup != null || overviewActive) return android.view.PointerIcon.TYPE_ARROW
+        val ordered = windows.filter { isShown(it) }
+            .sortedByDescending { windowsLayer.indexOfChild(it.view) }
+        for (win in ordered) {
+            val v = win.view
+            val lx = x - v.x
+            val ly = y - v.y
+            if (lx >= 0f && ly >= 0f && lx < v.width && ly < v.height) {
+                return v.pointerIconTypeAt(lx, ly)
+            }
+        }
+        return android.view.PointerIcon.TYPE_ARROW
+    }
+
+    override fun handleRawMouseEvent(dx: Int, dy: Int, buttonCode: Int, buttonValue: Int): Boolean {
+        if (gameControlWindowId < 0 || gameOverlayView?.editMode == true) return false
+        val win = windows.firstOrNull { it.id == gameControlWindowId && isShown(it) } ?: return false
+        gameCapture?.updateDisplaySize(win.displayWidth, win.displayHeight)
+        return gameCapture?.handleRawMouse(dx, dy, buttonCode, buttonValue) == true
+    }
+
+    override fun handleHostCapturedMouse(event: MotionEvent, dx: Float, dy: Float): Boolean {
+        if (gameControlWindowId < 0 || gameOverlayView?.editMode == true) return false
+        val win = windows.firstOrNull { it.id == gameControlWindowId && isShown(it) } ?: return false
+        gameCapture?.updateDisplaySize(win.displayWidth, win.displayHeight)
+        if (dx != 0f || dy != 0f) gameCapture?.applyCrosshairDelta(dx, dy)
+        if (event.actionMasked != MotionEvent.ACTION_MOVE && event.actionMasked != MotionEvent.ACTION_HOVER_MOVE) {
+            gameCapture?.handleMouse(event, isCaptured = true)
+        }
+        return true
     }
 
     override fun forwardCapturedInput(window: V2Window, event: MotionEvent) {
+        if (gameControlWindowId == window.id && gameOverlayView?.editMode != true) {
+            gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
+            if (gameCapture?.handleMouse(event, isCaptured = true) == true) return
+        }
         if (capturedInputWindowId != window.id) return
         val target = window.displayId
         if (target < 0 || overviewActive) return
@@ -1348,26 +1559,21 @@ internal abstract class CompositedWindowShell(
             MotionEvent.ACTION_MOVE -> if (capturedButtons != 0) MotionEvent.ACTION_MOVE else MotionEvent.ACTION_HOVER_MOVE
             else -> event.actionMasked
         }
-        val props = arrayOf(MotionEvent.PointerProperties().apply {
-            id = 0
-            toolType = MotionEvent.TOOL_TYPE_MOUSE
-        })
-        val coords = arrayOf(MotionEvent.PointerCoords().apply {
-            x = capturedCursorX
-            y = capturedCursorY
-            pressure = if (capturedButtons != 0) 1f else 0f
-            size = 1f
-            setAxisValue(MotionEvent.AXIS_RELATIVE_X, dx)
-            setAxisValue(MotionEvent.AXIS_RELATIVE_Y, dy)
-            if (action == MotionEvent.ACTION_SCROLL) {
-                setAxisValue(MotionEvent.AXIS_VSCROLL, event.getAxisValue(MotionEvent.AXIS_VSCROLL))
-                setAxisValue(MotionEvent.AXIS_HSCROLL, event.getAxisValue(MotionEvent.AXIS_HSCROLL))
-            }
-        })
-        val synth = MotionEvent.obtain(
-            event.downTime, event.eventTime, action, 1, props, coords,
-            event.metaState, capturedButtons, 1f, 1f, event.deviceId, 0,
-            InputDevice.SOURCE_MOUSE, event.flags,
+        val synth = motionFactory.obtainMouseEvent(
+            downTime = event.downTime,
+            eventTime = event.eventTime,
+            action = action,
+            x = capturedCursorX,
+            y = capturedCursorY,
+            pressure = if (capturedButtons != 0) 1f else 0f,
+            metaState = event.metaState,
+            buttonState = capturedButtons,
+            deviceId = event.deviceId,
+            flags = event.flags,
+            relX = dx,
+            relY = dy,
+            vScroll = if (action == MotionEvent.ACTION_SCROLL) event.getAxisValue(MotionEvent.AXIS_VSCROLL) else 0f,
+            hScroll = if (action == MotionEvent.ACTION_SCROLL) event.getAxisValue(MotionEvent.AXIS_HSCROLL) else 0f,
         )
         val isPress = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS
         injectAsync(synth, target, ensureFocus = isPress || focusedInputDisplayId != target)
@@ -1397,6 +1603,27 @@ internal abstract class CompositedWindowShell(
     }
 
     /** Makes tasks on [appDisplay] fill it instead of opening as freeform windows. */
+    private fun syncDisplayOrientation(appDisplay: Int) {
+        val type = Class.forName("android.view.IWindowManager")
+        // Ensure opened apps receive the actual orientation of their VirtualDisplay
+        // (landscape when w >= h, portrait when h > w) instead of being rotated/letterboxed.
+        runCatching {
+            type.getMethod("setIgnoreOrientationRequest", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                .invoke(windowService, appDisplay, true)
+        }
+        runCatching {
+            type.getMethod("setFixedToUserRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(windowService, appDisplay, 2) // FIXED_TO_USER_ROTATION_ENABLED
+        }
+        runCatching {
+            type.getMethod("freezeDisplayRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, String::class.java)
+                .invoke(windowService, appDisplay, android.view.Surface.ROTATION_0, "vdex-orientation")
+        }.recoverCatching {
+            type.getMethod("freezeDisplayRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(windowService, appDisplay, android.view.Surface.ROTATION_0)
+        }
+    }
+
     private fun useFullscreenWindowing(appDisplay: Int) {
         runCatching {
             Class.forName("android.view.IWindowManager")
@@ -1435,40 +1662,128 @@ internal abstract class CompositedWindowShell(
     }?.displayId?.takeIf { it >= 0 } ?: displayId
 
     @Volatile private var focusedInputDisplayId = -1
+    @Volatile private var lastHoverDisplayId = -1
     private val inputMatrix = android.graphics.Matrix()
+
+    @Volatile private var cachedMouseDeviceId = -1
+    @Volatile private var lastMouseDeviceScanAt = 0L
+
+    private fun resolveMouseDeviceId(eventDeviceId: Int): Int {
+        if (eventDeviceId > 0) return eventDeviceId
+        val now = SystemClock.uptimeMillis()
+        if (cachedMouseDeviceId > 0 && now - lastMouseDeviceScanAt < 5_000L) return cachedMouseDeviceId
+        lastMouseDeviceScanAt = now
+        val found = runCatching {
+            InputDevice.getDeviceIds().firstOrNull { id ->
+                id > 0 && InputDevice.getDevice(id)?.let { dev ->
+                    (dev.sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+                } == true
+            } ?: 0
+        }.getOrDefault(0)
+        cachedMouseDeviceId = found
+        return found
+    }
+
+    private fun obtainMouseHoverEvent(
+        sourceEvent: MotionEvent,
+        x: Float,
+        y: Float,
+        action: Int = MotionEvent.ACTION_HOVER_MOVE,
+    ): MotionEvent = motionFactory.obtainMouseHover(action, x, y, sourceEvent.metaState)
+
+    @Volatile private var mouseDownTime = 0L
+
+    private fun obtainTouchFromMouse(action: Int, x: Float, y: Float, pointerId: Int = 0): MotionEvent {
+        val now = SystemClock.uptimeMillis()
+        if (action == MotionEvent.ACTION_DOWN) mouseAsTouchDownTime = now
+        val downTime = if (mouseAsTouchDownTime > 0L) mouseAsTouchDownTime else now
+        return motionFactory.obtainTouchEvent(downTime, now, action, x, y, pointerId)
+    }
 
     override fun forwardInput(window: V2Window, event: MotionEvent, source: View) {
         val target = window.displayId
         if (target < 0 || source.width <= 0 || source.height <= 0 || overviewActive) return
-        inputMatrix.setScale(window.displayWidth / source.width.toFloat(), window.displayHeight / source.height.toFloat())
+        if (gameControlWindowId == window.id && gameOverlayView?.editMode != true) {
+            gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
+            if (gameCapture?.handleMouse(event, isCaptured = false) == true) return
+        }
+        val scaleX = window.displayWidth / source.width.toFloat()
+        val scaleY = window.displayHeight / source.height.toFloat()
         val action = event.actionMasked
-        val isPress = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS
-        val needsFocusSync = isPress && (focusedInputDisplayId != target || activeId != window.id)
+        val altTouchPassThrough = (gameControlWindowId == window.id && gameCapture?.altFreeCursor == true) ||
+            (gamingMode.activeWindowId == window.id && altDown)
+        // Mouse as Touch (or while holding Alt in Capture / Gaming Mode): send STRICTLY touch-only events
+        if ((mouseAsTouchWindowId == window.id || altTouchPassThrough) && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            val tx = (event.x * scaleX).coerceIn(0f, (window.displayWidth - 1).coerceAtLeast(1).toFloat())
+            val ty = (event.y * scaleY).coerceIn(0f, (window.displayHeight - 1).coerceAtLeast(1).toFloat())
+            val pid = if (gameControlWindowId == window.id && gameCapture?.altFreeCursor == true) 9 else 0
+            when (action) {
+                MotionEvent.ACTION_DOWN -> {
+                    mouseAsTouchActive = true
+                    injectAsync(obtainTouchFromMouse(MotionEvent.ACTION_DOWN, tx, ty, pid), target, ensureFocus = false)
+                    return
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (mouseAsTouchActive) {
+                        injectAsync(obtainTouchFromMouse(MotionEvent.ACTION_MOVE, tx, ty, pid), target, ensureFocus = false)
+                        return
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (mouseAsTouchActive) {
+                        mouseAsTouchActive = false
+                        injectAsync(obtainTouchFromMouse(action, tx, ty, pid), target, ensureFocus = false)
+                        return
+                    }
+                }
+                // Block all mouse-only actions so the game ONLY receives touch presses
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_EXIT,
+                MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> return
+            }
+        }
+        inputMatrix.setScale(scaleX, scaleY)
         if (action == MotionEvent.ACTION_SCROLL && activeId != window.id && event.pointerCount > 0) {
-            val props = Array(event.pointerCount) { i -> MotionEvent.PointerProperties().also { event.getPointerProperties(i, it) } }
-            val coords = Array(event.pointerCount) { i -> MotionEvent.PointerCoords().also { event.getPointerCoords(i, it) } }
-            val hover = MotionEvent.obtain(
-                event.downTime, event.eventTime, MotionEvent.ACTION_HOVER_MOVE,
-                event.pointerCount, props, coords, event.metaState, 0,
-                event.xPrecision, event.yPrecision, event.deviceId, event.edgeFlags, event.source, event.flags,
-            )
-            hover.transform(inputMatrix)
-            injectAsync(hover, target, ensureFocus = false)
+            // Allow wheel-scrolling an unfocused window under the cursor, as on a desktop.
+            val sx = (event.x * scaleX).coerceIn(0f, (window.displayWidth - 1).coerceAtLeast(1).toFloat())
+            val sy = (event.y * scaleY).coerceIn(0f, (window.displayHeight - 1).coerceAtLeast(1).toFloat())
+            injectAsync(obtainMouseHoverEvent(event, sx, sy), target)
         }
         val copy = MotionEvent.obtain(event)
         copy.transform(inputMatrix)
-        injectAsync(copy, target, ensureFocus = needsFocusSync)
+        injectAsync(copy, target)
     }
 
+    private data class PendingHover(val event: MotionEvent, val target: Int)
+    private val pendingHover = java.util.concurrent.atomic.AtomicReference<PendingHover?>(null)
+    private val hoverDrainScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun injectAsync(event: InputEvent, target: Int, ensureFocus: Boolean = false) {
+        if (!ensureFocus && event is MotionEvent && event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
+            val prev = pendingHover.getAndSet(PendingHover(event, target))
+            prev?.event?.recycle()
+            if (hoverDrainScheduled.compareAndSet(false, true)) {
+                runCatching {
+                    inputExecutor.execute {
+                        hoverDrainScheduled.set(false)
+                        val item = pendingHover.getAndSet(null) ?: return@execute
+                        runCatching {
+                            setEventDisplay.invoke(item.event, item.target)
+                            injectMethod.invoke(inputService, item.event, INJECT_ASYNC)
+                        }.onFailure { Log.w(TAG, "hover input injection failed", it) }
+                        item.event.recycle()
+                    }
+                }.onFailure {
+                    hoverDrainScheduled.set(false)
+                    pendingHover.getAndSet(null)?.event?.recycle()
+                }
+            }
+            return
+        }
+        // Discard any queued stale hover so it can never interleave between ACTION_DOWN and ACTION_UP.
+        pendingHover.getAndSet(null)?.event?.recycle()
         runCatching {
             inputExecutor.execute {
                 runCatching {
-                    if (ensureFocus) {
-                        runCatching { bridge.tasks(target).firstOrNull()?.let(bridge::focus) }
-                        runCatching { bridge.focusDisplay(target) }
-                        focusedInputDisplayId = target
-                    }
                     setEventDisplay.invoke(event, target)
                     injectMethod.invoke(inputService, event, INJECT_ASYNC)
                 }.onFailure { Log.w(TAG, "input injection failed", it) }
@@ -1726,6 +2041,11 @@ internal abstract class CompositedWindowShell(
             }
             if (covered) newlyOccluded += lower.id
         }
+        val wallpaperCovered = !overviewActive && !peeking && visibleOrdered.any { it.fullscreen || it.maximized }
+        if (!gamingMode.isActive) {
+            val wantVis = if (wallpaperCovered) View.GONE else View.VISIBLE
+            if (wallpaper.visibility != wantVis) wallpaper.visibility = wantVis
+        }
         visibleOrdered.forEach { win ->
             val wasOccluded = win.id in occludedDisplayWindows
             val nowOccluded = win.id in newlyOccluded
@@ -1825,7 +2145,7 @@ internal abstract class CompositedWindowShell(
             val edge = dp(12).toFloat()
             val x = rawX.roundToInt()
             val y = rawY.roundToInt()
-            snapZone = WindowSnapPolicy.detectSnapZone(
+            val nextZone = WindowSnapPolicy.detectSnapZone(
                 pointerX = rawX,
                 pointerY = rawY,
                 output = SnapBounds(output.left, output.top, output.right, output.bottom),
@@ -1836,8 +2156,12 @@ internal abstract class CompositedWindowShell(
                 blockedBottom = onAnotherScreen(x, output.bottom),
             )
             snapArea = area
-            snapPreview.show(if (snapZone == TileZone.NONE) null else RectF(tileRect(snapZone, area)).apply { inset(dp(6).toFloat(), dp(6).toFloat()) })
+            if (nextZone != snapZone) {
+                snapZone = nextZone
+                snapPreview.show(if (snapZone == TileZone.NONE) null else RectF(tileRect(snapZone, area)).apply { inset(dp(6).toFloat(), dp(6).toFloat()) })
+            }
         }
+        updateOccludedDisplays()
         updatePanelFloat()
     }
 
@@ -1848,6 +2172,7 @@ internal abstract class CompositedWindowShell(
         val zone = snapZone
         snapZone = TileZone.NONE
         if (zone != TileZone.NONE) tile(window, zone, snapArea)
+        updateOccludedDisplays()
         updateOccludedDisplays()
         updatePanelFloat()
     }
@@ -1923,16 +2248,7 @@ internal abstract class CompositedWindowShell(
             }
             setFrame(window, f, resizeDisplay = false)
         }
-        // The application relayouts a few times per second while the frame
-        // itself follows the pointer every frame (content scales meanwhile).
-        if (!resizeDisplayPending) {
-            resizeDisplayPending = true
-            handler.postDelayed({
-                resizeDisplayPending = false
-                resizing?.let(::resizeWindowDisplay)
-                dualResizePartner?.let(::resizeWindowDisplay)
-            }, 120L)
-        }
+        // Defer VirtualDisplay resize until endResize() so the app stays responsive during drag.
     }
 
     override fun endResize(window: V2Window) {
@@ -1942,6 +2258,7 @@ internal abstract class CompositedWindowShell(
         dualResizePartner = null
         resizeWindowDisplay(window)
         partner?.let(::resizeWindowDisplay)
+        updateOccludedDisplays()
         updateOccludedDisplays()
         updatePanelFloat()
     }
@@ -1962,6 +2279,7 @@ internal abstract class CompositedWindowShell(
         }
         window.view.titleBar.invalidate()
         activate(window)
+        updateOccludedDisplays()
         updateOccludedDisplays()
         updatePanelFloat()
     }
@@ -1991,25 +2309,36 @@ internal abstract class CompositedWindowShell(
         if (window.minimized) return
         window.minimized = true
         if (focusedInputDisplayId == window.displayId) focusedInputDisplayId = -1
+        bookFrameAnimators.remove(window.id)?.cancel()
         if (autoMode) { workspace.remove(window.id);layoutAutoWorkspace();autoUi?.updateTasks() }
+        // Immediately restore wallpaper and any windows underneath before shrinking away.
+        updateOccludedDisplays()
         val view = window.view
-        val (targetX, targetY) = minimizeAnchor(window)
-        view.pivotX = 0f
-        view.pivotY = 0f
-        val scale = MINIMIZED_SCALE
-        view.animate()
-            .x(targetX - view.width * scale / 2f)
-            .y(targetY - view.height * scale / 2f)
-            .scaleX(scale).scaleY(scale).alpha(0f)
-            .setDuration(settings.duration(if (book) 300L else PlasmaTheme.LONG_MS + 120))
-            .setInterpolator(if (book) BOOK_EMPHASIZED else PlasmaTheme.inOutCubic)
-            .withEndAction {
-                if (window.minimized) {
-                    view.visibility = View.INVISIBLE
-                    suspendHiddenDisplay(window)
+        view.animate().cancel()
+        val dur = settings.duration(if (book) 280L else PlasmaTheme.LONG_MS + 100)
+        if (dur <= 0L) {
+            view.visibility = View.INVISIBLE
+            view.alpha = 0f
+            suspendHiddenDisplay(window)
+        } else {
+            val (targetX, targetY) = minimizeAnchor(window)
+            view.pivotX = 0f
+            view.pivotY = 0f
+            val scale = MINIMIZED_SCALE
+            view.animate()
+                .x(targetX - view.width * scale / 2f)
+                .y(targetY - view.height * scale / 2f)
+                .scaleX(scale).scaleY(scale).alpha(0f)
+                .setDuration(dur)
+                .setInterpolator(if (book) BOOK_EMPHASIZED else PlasmaTheme.inOutCubic)
+                .withEndAction {
+                    if (window.minimized) {
+                        view.visibility = View.INVISIBLE
+                        suspendHiddenDisplay(window)
+                    }
                 }
-            }
-            .start()
+                .start()
+        }
         if (activeId == window.id) {
             activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
             windows.forEach { it.view.refreshElevation(it.id == activeId) }
@@ -2034,16 +2363,20 @@ internal abstract class CompositedWindowShell(
 
     private fun suspendHiddenDisplay(window: V2Window) {
         val display = window.display ?: return
-        wmExecutor.execute {
-            if (!isShown(window)) display.setDestinationSurface(null)
+        if (!wmExecutor.isShutdown) runCatching {
+            wmExecutor.execute {
+                if (!isShown(window)) display.setDestinationSurface(null)
+            }
         }
     }
 
     private fun resumeVisibleDisplay(window: V2Window) {
         val display = window.display ?: return
         val surface = window.surface?.takeIf { it.isValid } ?: return
-        wmExecutor.execute {
-            if (isShown(window) && surface.isValid) display.setDestinationSurface(surface)
+        if (!wmExecutor.isShutdown) runCatching {
+            wmExecutor.execute {
+                if (isShown(window) && surface.isValid) display.setDestinationSurface(surface)
+            }
         }
     }
 
@@ -2103,9 +2436,6 @@ internal abstract class CompositedWindowShell(
         closeWindowNow(window)
     }
 
-    override fun titlebarButtonsOnLeft(): Boolean =
-        book && BookStore.flag(service, BookStore.TITLEBAR_BUTTONS_LEFT, false)
-
     override fun doubleClickTitlebarAction(): String =
         if (book) BookStore.string(service, BookStore.DOUBLE_CLICK_TITLEBAR, "maximize") else "maximize"
 
@@ -2141,6 +2471,7 @@ internal abstract class CompositedWindowShell(
         window.view.refreshCorners()
         window.view.titleBar.invalidate()
         activate(window)
+        updateOccludedDisplays()
         updateOccludedDisplays()
         updatePanelFloat()
     }
@@ -2283,18 +2614,17 @@ internal abstract class CompositedWindowShell(
             Glyph.MAXIMIZE,
             checked = window.fullscreen,
         ) { toggleFullscreen(window) }
-        val inGamingMode = gamingMode.activeWindowId == window.id
+        val anyGamingActive = gamingMode.activeWindowId == window.id ||
+            gameControlWindowId == window.id ||
+            mouseAsTouchWindowId == window.id
         items += MenuItem(
-            if (inGamingMode) "Exit Gaming Mode" else "Gaming Mode",
+            "Games  ▸",
             Glyph.TILE,
-            checked = inGamingMode,
-        ) { toggleGamingMode(window) }
-        val isCaptured = capturedInputWindowId == window.id
-        items += MenuItem(
-            if (isCaptured) "Release mouse & keyboard" else "Capture mouse & keyboard",
-            Glyph.DESKTOP,
-            checked = isCaptured,
-        ) { toggleDirectInputCapture(window) }
+            checked = anyGamingActive,
+            separatorBefore = true,
+        ) {
+            handler.post { showGamesSubmenu(window, rawX, rawY) }
+        }
         items += MenuItem(t("nativePlasmaMinimize"), Glyph.MINIMIZE, separatorBefore = true) { minimize(window) }
         items += MenuItem(if (window.maximized) t("nativePlasmaRestore") else t("nativePlasmaMaximize"), Glyph.MAXIMIZE) { toggleMaximize(window) }
         items += MenuItem("Snap layout  ▸", Glyph.TILE) {
@@ -2307,6 +2637,37 @@ internal abstract class CompositedWindowShell(
         }
         items += MenuItem(t("nativePlasmaClose"), Glyph.CLOSE, separatorBefore = true) { close(window) }
         showMenu(items, rawX, rawY)
+    }
+
+    private fun showGamesSubmenu(window: V2Window, rawX: Float, rawY: Float) {
+        val inGamingMode = gamingMode.activeWindowId == window.id
+        val isCaptureActive = gameControlWindowId == window.id
+        val isMouseTouch = mouseAsTouchWindowId == window.id
+        val items = listOf(
+            MenuItem("Games", header = true),
+            MenuItem(
+                if (inGamingMode) "Exit Gaming Mode" else "Gaming Mode",
+                Glyph.TILE,
+                checked = inGamingMode,
+            ) { toggleGamingMode(window) },
+            MenuItem(
+                if (isCaptureActive) "Stop Capture" else "Capture",
+                Glyph.DESKTOP,
+                checked = isCaptureActive,
+                separatorBefore = true,
+            ) { setGameCapture(window, !isCaptureActive) },
+            MenuItem(
+                "Edit Overlay",
+                Glyph.TILE,
+            ) { setGameCapture(window, enabled = true, openEditor = true) },
+            MenuItem(
+                if (isMouseTouch) "Mouse as Touch (ON)" else "Mouse as Touch",
+                Glyph.DESKTOP,
+                checked = isMouseTouch,
+                separatorBefore = true,
+            ) { toggleMouseAsTouch(window) },
+        )
+        showMenu(items, rawX, rawY, kind = "games_submenu")
     }
     // endregion
 
@@ -2380,6 +2741,7 @@ internal abstract class CompositedWindowShell(
                 view.animate().alpha(1f).setDuration(settings.duration(PlasmaTheme.LONG_MS)).start()
             }
         }
+        updateOccludedDisplays()
         updatePanelFloat()
     }
     // endregion
@@ -2881,6 +3243,7 @@ internal abstract class CompositedWindowShell(
         popupLayer.bringToFront()
         popup = frame
         popupKind = kind
+        focusedInputDisplayId = -1
         updateShellFocus()
         frame.alpha = 0f
         frame.translationY = if (fromBelow) dp(12).toFloat() else -dp(12).toFloat()
@@ -3085,10 +3448,23 @@ internal abstract class CompositedWindowShell(
      * and one vertical edge (in root pixels; null leaves that edge free).
      */
     @SuppressLint("ClickableViewAccessibility")
-    private fun showBookPopup(kind: String, content: View, left: Int?, right: Int?, top: Int?, bottom: Int?, centerX: Int? = null,
-                              width: Int? = null) {
+    private fun showBookPopup(
+        kind: String,
+        content: View,
+        left: Int?,
+        right: Int?,
+        top: Int?,
+        bottom: Int?,
+        centerX: Int? = null,
+        width: Int? = null,
+    ) {
         dismissPopupImmediately()
         hideTooltip()
+        // Any Book popup (App Menu, QS Panel, Snap, etc.) immediately takes focus and releases Game Capture.
+        if (gameCapture?.mouseLocked == true) gameCapture?.setMouseLocked(false)
+        focusedInputDisplayId = -1
+        if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { bridge.focusDisplay(displayId) } } }
+
         val scrim = View(displayContext)
         scrim.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN) dismissPopup()
@@ -3115,14 +3491,18 @@ internal abstract class CompositedWindowShell(
         popup = content
         popupKind = kind
         updateShellFocus()
-        val isMenu = kind == "menu" || kind == "snap" || kind == "snap_submenu" || kind == "desktop_submenu" || kind == "taskbar"
-        val dur = settings.duration(if (isMenu) 190L else 260L)
+        val dur = settings.duration(220L)
         if (dur > 0L && settings.performanceMode.expressiveMotion) {
+            val startTy = if (top != null) -dp(10).toFloat() else dp(10).toFloat()
             content.alpha = 0f
-            content.scaleX = if (isMenu) 0.94f else 0.93f
-            content.scaleY = if (isMenu) 0.94f else 0.93f
-            content.translationY = if (top != null) -dp(12).toFloat() else dp(12).toFloat()
-            content.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+            content.scaleX = 0.94f
+            content.scaleY = 0.94f
+            content.translationY = startTy
+            content.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
                 .setDuration(dur)
                 .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
                 .start()
@@ -3158,7 +3538,9 @@ internal abstract class CompositedWindowShell(
 
     // region Book host
     override val controls: PlasmaSystemControls get() = systemControls
-    override fun background(work: () -> Unit) = systemExecutor.execute { runCatching(work).onFailure { host.log("Book: ${it.message}") } }
+    override fun background(work: () -> Unit) {
+        if (!systemExecutor.isShutdown) runCatching { systemExecutor.execute { runCatching(work).onFailure { host.log("Book: ${it.message}") } } }
+    }
     override fun closePanel() = dismissPopup()
     override fun settings(): PlasmaSettings = settings
     /** One of Book's own windows is open and takes the keyboard. */
@@ -3543,6 +3925,24 @@ internal abstract class CompositedWindowShell(
             if (event.action == KeyEvent.ACTION_DOWN) onVolumeChanged()
             return true
         }
+        if (gameControlWindowId >= 0) {
+            val gameWin = windows.firstOrNull { it.id == gameControlWindowId && isShown(it) }
+            if (gameWin != null && gameWin.displayId >= 0) {
+                val overlay = gameOverlayView
+                if (overlay != null && overlay.editMode) {
+                    if (overlay.dispatchKeyEvent(event)) return true
+                }
+                val down = event.action == KeyEvent.ACTION_DOWN
+                if (down && event.isCtrlPressed && event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_G) {
+                    detachGameControls()
+                    return true
+                }
+                gameCapture?.updateDisplaySize(gameWin.displayWidth, gameWin.displayHeight)
+                if (gameCapture?.handleKey(event.keyCode, event.action, event.repeatCount) == true) return true
+            } else {
+                detachGameControls()
+            }
+        }
         if (capturedInputWindowId >= 0) {
             val captured = windows.firstOrNull { it.id == capturedInputWindowId && isShown(it) }
             if (captured != null && captured.displayId >= 0) {
@@ -3580,6 +3980,7 @@ internal abstract class CompositedWindowShell(
         when (code) {
             KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT -> {
                 if (down) {
+                    if (gameCapture?.mouseLocked == true) gameCapture?.setMouseLocked(false)
                     if (event.repeatCount == 0) { metaDown = true; metaCombo = false }
                 } else {
                     val open = metaDown && !metaCombo
@@ -3617,7 +4018,10 @@ internal abstract class CompositedWindowShell(
                 }
                 code == KeyEvent.KEYCODE_F11 && !alt && !ctrl && !meta -> { active?.let(::toggleFullscreen); true }
                 ctrl && shift && code == KeyEvent.KEYCODE_G -> { active?.let(::toggleGamingMode); true }
-                alt && code == KeyEvent.KEYCODE_F4 -> { active?.let(::close); true }
+                alt && code == KeyEvent.KEYCODE_F4 -> {
+                    if (bookUi?.closeActiveBookWindow() != true) active?.let(::close)
+                    true
+                }
                 code == KeyEvent.KEYCODE_SYSRQ -> {
                     systemExecutor.execute { runCatching { systemControls.takeScreenshot() } }
                     true
@@ -3682,6 +4086,10 @@ internal abstract class CompositedWindowShell(
                         KeyEvent.KEYCODE_ESCAPE -> { dismissPopup(); return true }
                         KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { ui.submitLauncherQuery(); return true }
                         KeyEvent.KEYCODE_DEL -> { ui.backspaceLauncherText(); return true }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> { ui.moveLauncherSelection(1, 0); return true }
+                        KeyEvent.KEYCODE_DPAD_UP -> { ui.moveLauncherSelection(-1, 0); return true }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> { ui.moveLauncherSelection(0, -1); return true }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> { ui.moveLauncherSelection(0, 1); return true }
                         else -> {
                             val ch = event.unicodeChar
                             if (ch >= 32 && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
@@ -3751,11 +4159,8 @@ internal abstract class CompositedWindowShell(
             bitmaps[key]?.let { if (!it.isRecycled) return it }
             bitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
             bitmaps.clear()
-            if (settings.wallpaper == "system") {
-                val source = system ?: run { loadSystemWallpaper(); return null }
-                return centerCrop(source, w, h).also { bitmaps[key] = it }
-            }
-            return BookTheme.wallpaper(w, h, palette.dark).also { bitmaps[key] = it }
+            val source = system ?: run { loadSystemWallpaper(); return null }
+            return centerCrop(source, w, h).also { bitmaps[key] = it }
         }
 
         /** [source] scaled to cover [w]×[h], cut to it around the centre. */
@@ -3777,7 +4182,7 @@ internal abstract class CompositedWindowShell(
                 // The shell's main-thread handler: inside this View, `handler` would be View.getHandler(),
                 // which is null while the view is detached (e.g. while Plasma restarts).
                 this@CompositedWindowShell.handler.post {
-                    if (!running || !systemLoading || settings.wallpaper != "system") { bitmap?.recycle(); return@post }
+                    if (!running || !systemLoading) { bitmap?.recycle(); return@post }
                     system = bitmap
                     invalidate()
                 }

@@ -118,6 +118,16 @@ class DextopNotificationListener : NotificationListenerService() {
                 RemoteInput.addResultsToIntent(action.remoteInputs.toTypedArray(), fillIn, results)
             }
             return runCatching {
+                val opts = android.app.ActivityOptions.makeBasic().apply {
+                    if (android.os.Build.VERSION.SDK_INT >= 34) {
+                        setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                        )
+                    }
+                }.toBundle()
+                action.actionIntent.send(ctx, 0, fillIn, null, null, null, opts)
+                true
+            }.recoverCatching {
                 action.actionIntent.send(ctx, 0, fillIn)
                 true
             }.getOrDefault(false)

@@ -29,7 +29,7 @@ internal class DesktopWallpaperController(
                 if (revision != generation || !isCurrent()) return@postDelayed
                 val display = context.getSystemService(DisplayManager::class.java)
                     .getDisplay(displayId) ?: return@postDelayed
-                if (attempt <= 1) {
+                if (attempt == 0) {
                     runCatching { ensureSystemDecors?.invoke(displayId) }
                 }
                 val wallpaper = WallpaperManager.getInstance(context.createDisplayContext(display))

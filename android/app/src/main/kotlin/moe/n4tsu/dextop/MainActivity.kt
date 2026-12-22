@@ -61,6 +61,15 @@ open class MainActivity : FlutterActivity() {
             }
         }
 
+        fun notifySystemPromptActive(active: Boolean, detail: String = "") {
+            instance?.runOnUiThread {
+                instance?.flutterChannel?.invokeMethod(
+                    "systemPromptChanged",
+                    mapOf("active" to active, "detail" to detail),
+                )
+            }
+        }
+
         fun restoreOrientation() {
             instance?.let { activity ->
                 activity.requestedOrientation = orientationBeforeSession
@@ -439,6 +448,10 @@ open class MainActivity : FlutterActivity() {
                     ))
                 }
                 "stop" -> stopDisplay(result)
+                "dismissSystemPrompt" -> {
+                    MirrorService.restoreFromSystemDialog()
+                    result.success(null)
+                }
                 "stopAuto" -> {
                     AndroidAutoMirrorActivity.stopAutoSessionFromPhone()
                     CardexRelayService.stopFromPhone()

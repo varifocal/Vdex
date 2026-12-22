@@ -55,7 +55,7 @@ android {
         minSdk = 33
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionName = "1.0-public"
         buildConfigField("String", "CAST_RECEIVER_APP_ID", "\"$castReceiverAppId\"")
         buildConfigField("boolean", "EMBEDDED_STELLAR", "true")
 

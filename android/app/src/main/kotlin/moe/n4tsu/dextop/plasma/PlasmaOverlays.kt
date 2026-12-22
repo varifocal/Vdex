@@ -34,6 +34,17 @@ internal class OverlayLayer(
     private val displayOverlayService: android.accessibilityservice.AccessibilityService? = null,
 ) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
+    private val maxPanelRefreshRate: Float by lazy {
+        runCatching {
+            val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            val panel = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            val cur = panel?.mode
+            panel?.supportedModes
+                ?.filter { cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight) }
+                ?.maxOfOrNull { it.refreshRate }
+                ?: 0f
+        }.getOrDefault(0f)
+    }
     private val attached = HashMap<View, WindowManager.LayoutParams>()
     private val preLockFlags = HashMap<View, Int>()
 
@@ -164,6 +175,7 @@ internal class OverlayLayer(
             fitInsetsTypes = 0
             setFitInsetsIgnoringVisibility(true)
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            if (maxPanelRefreshRate > 0f) preferredRefreshRate = maxPanelRefreshRate
         }
         params.x = bounds.left
         params.y = bounds.top

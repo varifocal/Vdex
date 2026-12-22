@@ -101,6 +101,7 @@ internal object BookStore {
     const val LIVE_ACTIVITY = "live_activity"
     const val NOTIFICATION_ICONS = "notification_icons"
     const val LAUNCHER_EXPANDED = "launcher_expanded"
+    const val LAUNCHER_PINNED = "launcher_pinned"
     const val TASKBAR_ALIGNMENT = "taskbar_alignment"
     const val TRAY_IN_TASKBAR = "tray_in_taskbar"
     const val SHOW_TOP_BAR = "show_top_bar"
@@ -118,7 +119,6 @@ internal object BookStore {
     const val ICON_PACK = "icon_pack"
     const val TASKBAR_SHOW_LABELS = "taskbar_show_labels"
     const val TASKBAR_SHOW_DESKTOP_BTN = "taskbar_show_desktop_btn"
-    const val TITLEBAR_BUTTONS_LEFT = "titlebar_buttons_left"
     const val DOUBLE_CLICK_TITLEBAR = "double_click_titlebar"
     const val FOCUS_FOLLOWS_MOUSE = "focus_follows_mouse"
     const val INACTIVE_WINDOW_OPACITY = "inactive_window_opacity"
@@ -139,6 +139,17 @@ internal object BookStore {
     fun setQsTiles(context: Context, tiles: List<QsTileSpec>) =
         prefs(context).edit().putString(QS_TILES, QuickSettingsLayout.encode(tiles)).apply()
 
+    fun launcherPinned(context: Context): List<String> =
+        prefs(context).getString(LAUNCHER_PINNED, "").orEmpty()
+            .split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    fun toggleLauncherPinned(context: Context, packageName: String): List<String> {
+        val current = launcherPinned(context).toMutableList()
+        if (!current.remove(packageName)) current.add(packageName)
+        prefs(context).edit().putString(LAUNCHER_PINNED, current.joinToString(",")).apply()
+        return current
+    }
+
     val appearanceFlags = mapOf(
         ALWAYS_SHOW_TASKBAR to true,
         DESKTOP_ICONS to true,
@@ -155,7 +166,6 @@ internal object BookStore {
         DOCK_AUTO_EXPAND to true,
         TASKBAR_SHOW_LABELS to false,
         TASKBAR_SHOW_DESKTOP_BTN to true,
-        TITLEBAR_BUTTONS_LEFT to false,
         FOCUS_FOLLOWS_MOUSE to false,
     )
     fun appearance(context: Context): Map<String, Any> = appearanceFlags.mapValues { (key, default) ->

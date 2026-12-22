@@ -4,4 +4,5 @@ interface IPrivilegedInputCallback {
     oneway void onInputState(String category, String message);
     oneway void onThreeFingerGesture();
     oneway void onHaptic(boolean strong);
+    oneway void onRawMouseEvent(int dx, int dy, int buttonCode, int buttonValue);
 }

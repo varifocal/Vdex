@@ -275,18 +275,6 @@ internal class BookSettingsContent(
     @Composable
     private fun StylePage(revision: Int) {
         val colors = MaterialTheme.colorScheme
-        val currentSettings = remember(revision, tick) { settings }
-        val dark = BookTheme.dark(context, currentSettings)
-        val preview = remember(dark) { BookTheme.wallpaper(640, 360, dark) }
-        Section(tr("uiWallpaper"))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(bottom = 24.dp)) {
-            WallpaperChoice(Modifier.weight(1f), "Vdex Book", preview, currentSettings.wallpaper != "system") {
-                apply(currentSettings.copy(wallpaper = "plasma"))
-            }
-            WallpaperChoice(Modifier.weight(1f), tr("uiPhoneWallpaper"), null, currentSettings.wallpaper == "system") {
-                apply(currentSettings.copy(wallpaper = "system"))
-            }
-        }
         Section(tr("uiDisplaySize"))
         val scale = remember(revision, tick) { BookStore.displayScale(context) }
         val scales = listOf(0 to tr("uiAuto"), 100 to "100%", 125 to "125%", 150 to "150%", 175 to "175%", 200 to "200%")
@@ -377,23 +365,6 @@ internal class BookSettingsContent(
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(start = 16.dp, top = 8.dp),
             )
-        }
-    }
-
-    @Composable
-    private fun WallpaperChoice(modifier: Modifier, title: String, preview: android.graphics.Bitmap?, selected: Boolean, onClick: () -> Unit) {
-        val colors = MaterialTheme.colorScheme
-        Column(modifier.clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick)) {
-            Box(Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(24.dp))
-                .border(if (selected) 4.dp else 0.dp, if (selected) colors.primary else Color.Transparent, RoundedCornerShape(24.dp))
-                .background(colors.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-                val previewBitmap = remember(preview) { preview?.asImageBitmap() }
-                if (previewBitmap != null) Image(previewBitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else Sym("smartphone", colors.onSurfaceVariant, 48.dp)
-                if (selected) Box(Modifier.align(Alignment.TopEnd).padding(10.dp).size(28.dp).clip(CircleShape).background(colors.primary),
-                    contentAlignment = Alignment.Center) { Sym("check", colors.onPrimary, 18.dp) }
-            }
-            Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.padding(12.dp))
         }
     }
 
@@ -592,7 +563,6 @@ internal class BookSettingsContent(
     @Composable
     private fun WindowsPage(@Suppress("UNUSED_PARAMETER") revision: Int) {
         val cornerDp = intOpt(BookStore.WINDOW_CORNER_DP, 16)
-        val buttonsLeft = flag(BookStore.TITLEBAR_BUTTONS_LEFT, false)
         val dblClick = str(BookStore.DOUBLE_CLICK_TITLEBAR, "maximize")
         val focusFollows = flag(BookStore.FOCUS_FOLLOWS_MOUSE, false)
         val inactiveOpacity = intOpt(BookStore.INACTIVE_WINDOW_OPACITY, 100).toString()
@@ -607,14 +577,6 @@ internal class BookSettingsContent(
                 BookStore.setInt(context, BookStore.WINDOW_CORNER_DP, v.toIntOrNull() ?: 16)
                 tick++
             } },
-            { shape -> BookSwitchItem(
-                "Titlebar buttons on left",
-                buttonsLeft,
-                { BookStore.setFlag(context, BookStore.TITLEBAR_BUTTONS_LEFT, it); tick++ },
-                shape,
-                summary = "Place window controls on the left edge (macOS / KDE style)",
-                symbol = "web_asset",
-            ) },
             { shape -> BookChoiceRow(
                 "Double-click titlebar",
                 "Choose what double-clicking a window titlebar does",

@@ -199,7 +199,7 @@ internal object DesktopEnvironmentRegistry {
         autoResizeWithHostDisplay = autoResizeWithHostDisplay,
         defaultWindowManager = "system",
         maxRateApplicationDisplays = true,
-        directPlasmaDisplay = false,
+        directPlasmaDisplay = true,
     )
 
     internal fun aospFreeform(identity: DeviceIdentity): DesktopEnvironment {

@@ -481,6 +481,8 @@ internal class VirtualDisplayPlatform private constructor(
         alwaysUnlocked: Boolean = false,
         /** An IVirtualDevice (see [AutoVirtualDevice]) that owns the display, or null. */
         virtualDevice: Any? = null,
+        /** Optional refresh rate target (Hz) so direct Book displays match the panel rate. */
+        requestedRefreshRate: Float? = null,
     ): OwnedVirtualDisplay {
         check(surface.isValid) { moe.n4tsu.dextop.localText("uiTheDextopCarCompanionDestinationSurfaceIsUnavailable") }
         val constructor = builderType.constructors.single { candidate ->
@@ -491,6 +493,12 @@ internal class VirtualDisplayPlatform private constructor(
         }
         val builder = constructor.newInstance(name, width, height, density)
         builderType.getMethod("setSurface", Surface::class.java).invoke(builder, surface)
+        if (requestedRefreshRate != null && requestedRefreshRate > 0f) {
+            runCatching {
+                builderType.getMethod("setRequestedRefreshRate", Float::class.javaPrimitiveType)
+                    .invoke(builder, requestedRefreshRate)
+            }
+        }
         // Electron-style direct display. Prefer the fully capable public,
         // trusted and decorated configuration, then progressively remove
         // optional capabilities for vendor firmware that rejects a flag.

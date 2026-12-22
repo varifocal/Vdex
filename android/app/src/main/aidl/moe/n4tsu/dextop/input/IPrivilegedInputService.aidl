@@ -15,4 +15,5 @@ interface IPrivilegedInputService {
     boolean injectKeyboard(int keyCode, int action, int metaState, int repeatCount) = 9;
     void setGamepadVisible(boolean visible) = 10;
     boolean injectGamepad(int code, int value) = 11;
+    boolean setRawMouseGrab(boolean grab, IPrivilegedInputCallback callback) = 12;
 }

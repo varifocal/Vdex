@@ -206,6 +206,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             0x00200000 or 0x00400000 or 0x01000000
         private var instance: MirrorService? = null
 
+        fun restoreFromSystemDialog() {
+            instance?.restoreFromSystemDialogNow()
+        }
+
         internal fun toggleGameMouseMode(): Boolean = instance?.toggleGameMouseModeInternal() ?: false
 
         internal fun refreshSdexOverlays() {
@@ -1558,6 +1562,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             override fun onHaptic(strong: Boolean) {
                 performLaptopHaptic(laptopTrackpadView, strong, HapticSource.POINTER)
             }
+
+            override fun onRawMouseEvent(dx: Int, dy: Int, buttonCode: Int, buttonValue: Int) {
+                plasmaShell?.handleRawMouseEvent(dx, dy, buttonCode, buttonValue)
+            }
         })
     }
     private val privilegedInputClient: PrivilegedInputClient by privilegedInputClientDelegate
@@ -2093,11 +2101,64 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
     private var suspendedDesktopState: moe.n4tsu.dextop.plasma.SavedDesktopState? = null
     private var hiddenForSystemDialog = false
+    private var systemDialogBanner: View? = null
     private val restoreAfterSystemDialog = Runnable {
         if (hiddenForSystemDialog && !suspendedForLockScreen) {
             hiddenForSystemDialog = false
+            hideSystemDialogBanner()
+            MainActivity.notifySystemPromptActive(false)
             setHostOverlaysHiddenForLockScreen(false)
         }
+    }
+
+    fun restoreFromSystemDialogNow() {
+        serviceMainHandler.post {
+            serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
+            restoreAfterSystemDialog.run()
+        }
+    }
+
+    private fun showSystemDialogBanner() {
+        if (systemDialogBanner != null) return
+        val wm = windowManager ?: return
+        val pill = TextView(this).apply {
+            text = "System popup open · Tap Allow/Deny, or tap here to return to Vdex"
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 12.5f
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = dp(99).toFloat()
+                setColor(0xE6251F33.toInt())
+                setStroke(dp(1), 0x80D0BCFF.toInt())
+            }
+            setOnClickListener {
+                serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
+                restoreAfterSystemDialog.run()
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(18)
+            title = "VdexSystemPopupBanner"
+        }
+        runCatching {
+            wm.addView(pill, lp)
+            systemDialogBanner = pill
+        }
+    }
+
+    private fun hideSystemDialogBanner() {
+        val pill = systemDialogBanner ?: return
+        systemDialogBanner = null
+        runCatching { windowManager?.removeViewImmediate(pill) }
     }
 
     @Volatile private var crashGuardInstalled = false
@@ -2131,15 +2192,47 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun isSystemPermissionDialog(pkg: String, cls: String): Boolean {
-        if (pkg == "com.android.permissioncontroller" || pkg == "com.google.android.permissioncontroller") return true
+        if (pkg == "com.android.permissioncontroller" ||
+            pkg == "com.google.android.permissioncontroller" ||
+            pkg == "com.samsung.android.permissioncontroller"
+        ) return true
         if (pkg == "com.android.vpndialogs") return true
+        if (pkg == "com.samsung.android.biometrics" ||
+            pkg == "com.samsung.android.authfw"
+        ) return true
+        if (pkg == "android") {
+            return cls.contains("Resolver", ignoreCase = true) ||
+                cls.contains("Chooser", ignoreCase = true) ||
+                cls.contains("Dialog", ignoreCase = true) ||
+                cls.contains("Alert", ignoreCase = true)
+        }
         if (pkg == SYSTEM_UI_PACKAGE) {
             return cls.contains("Usb", ignoreCase = true) ||
                 cls.contains("MediaProjection", ignoreCase = true) ||
                 cls.contains("Permission", ignoreCase = true) ||
                 cls.contains("Confirm", ignoreCase = true) ||
                 cls.contains("Alert", ignoreCase = true) ||
-                cls.contains("Grant", ignoreCase = true)
+                cls.contains("Grant", ignoreCase = true) ||
+                cls.contains("Biometric", ignoreCase = true) ||
+                cls.contains("Dialog", ignoreCase = true) ||
+                cls.contains("Chooser", ignoreCase = true) ||
+                cls.contains("Resolver", ignoreCase = true) ||
+                cls.contains("Cast", ignoreCase = true)
+        }
+        if (pkg == "com.android.settings") {
+            return cls.contains("BluetoothPairing", ignoreCase = true) ||
+                cls.contains("Usb", ignoreCase = true) ||
+                cls.contains("Dialog", ignoreCase = true) ||
+                cls.contains("Alert", ignoreCase = true) ||
+                cls.contains("Request", ignoreCase = true) ||
+                cls.contains("Confirm", ignoreCase = true) ||
+                cls.contains("DeviceAdmin", ignoreCase = true)
+        }
+        if (pkg == "com.google.android.gms") {
+            return cls.contains("GrantCredentials", ignoreCase = true) ||
+                cls.contains("Resolution", ignoreCase = true) ||
+                cls.contains("LocationSettings", ignoreCase = true) ||
+                cls.contains("Dialog", ignoreCase = true)
         }
         if (pkg == "moe.shizuku.privileged.api" || pkg == "moe.shizuku.manager") {
             return cls.contains("RequestPermission", ignoreCase = true)
@@ -2190,6 +2283,25 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
     private val desktopShortcutRouter = DesktopShortcutRouter()
     private val gameMouseController = GameMouseController()
+    @Volatile private var hostPointerCaptureForGame = false
+    private var lastHostGameMouseX = Float.NaN
+    private var lastHostGameMouseY = Float.NaN
+
+    internal fun setHostPointerCaptureForGame(captured: Boolean) {
+        hostPointerCaptureForGame = captured
+        lastHostGameMouseX = Float.NaN
+        lastHostGameMouseY = Float.NaN
+        // Kernel EVIOCGRAB via Shizuku (group 1004 input): freezes OS cursor in place so
+        // 360-degree turning never hits screen edges; holding Alt releases EVIOCGRAB immediately.
+        // Full-window GameOverlayView shield remains active underneath as a zero-passthrough guard.
+        runCatching { privilegedInputClient.setRawMouseGrab(captured) }
+        // Keep focus on Display 0's overlay so AccessibilityInputFilter (KeyboardInterceptor)
+        // stays active on Display 0 and intercepts 100% of WASD / mapped hardware keys / Alt.
+        setOverlayFocusable(captured || gameMouseController.enabled)
+        if (captured) {
+            surfaceView?.post { surfaceView?.requestFocus() }
+        }
+    }
     private val mouseTransformMatrix = Matrix()
     private val setActionButtonMethod by lazy(LazyThreadSafetyMode.NONE) {
         runCatching {
@@ -2406,14 +2518,19 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 if (!suspendedForLockScreen && !hiddenForSystemDialog) {
                     hiddenForSystemDialog = true
                     serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
+                    MainActivity.notifySystemPromptActive(true, windowClass.substringAfterLast('.'))
                     setHostOverlaysHiddenForLockScreen(true)
+                    showSystemDialogBanner()
                     Log.i(logTag, "Temporarily hiding desktop overlay for system dialog: $pkg/$windowClass")
                 }
             } else if (hiddenForSystemDialog &&
                 pkg.isNotEmpty() &&
+                pkg != packageName &&
+                !isSystemPermissionDialog(pkg, windowClass) &&
                 pkg != SYSTEM_UI_PACKAGE &&
                 pkg != "com.android.permissioncontroller" &&
-                pkg != "com.google.android.permissioncontroller"
+                pkg != "com.google.android.permissioncontroller" &&
+                pkg != "com.samsung.android.permissioncontroller"
             ) {
                 serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
                 serviceMainHandler.postDelayed(restoreAfterSystemDialog, 120L)
@@ -3021,6 +3138,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val relativeY = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
         when {
             relativeX != 0f || relativeY != 0f -> {
+                if (hostPointerCaptureForGame && plasmaShell?.handleHostCapturedMouse(event, relativeX, relativeY) == true) {
+                    return
+                }
                 activatePhysicalMouse()
                 movePhysicalPointer(relativeX, relativeY)
             }
@@ -3293,6 +3413,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private val plasmaHost = object : moe.n4tsu.dextop.plasma.DesktopShell.Host {
+        override fun setHostPointerCapture(captured: Boolean) = setHostPointerCaptureForGame(captured)
+
         override fun privilegedService(name: String, interfaceName: String): Any =
             privilegedAccess.service(name, interfaceName)
 
@@ -3537,7 +3659,20 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             // closed. Opening the overlay explicitly disables this route.
             routeTouchesToSurface = true
         }
-        val surface = SurfaceView(this).apply {
+        val surface = object : SurfaceView(this) {
+            override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon {
+                val shell = plasmaShell
+                if (shell != null && width > 0 && height > 0 && !isMenuOverlayVisible()) {
+                    val region = regionFor(this)
+                    val dx = region.left + event.getX(pointerIndex) / width * region.width()
+                    val dy = region.top + event.getY(pointerIndex) / height * region.height()
+                    val iconType = shell.resolvePointerIconType(dx, dy)
+                    return android.view.PointerIcon.getSystemIcon(context, iconType)
+                }
+                return super.onResolvePointerIcon(event, pointerIndex)
+                    ?: android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_ARROW)
+            }
+        }.apply {
             holder.addCallback(this@MirrorService)
             isFocusable = true
             isFocusableInTouchMode = true
@@ -3650,6 +3785,14 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             ) {
                 flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             }
+            val panel = getSystemService(DisplayManager::class.java)
+                ?.getDisplay(Display.DEFAULT_DISPLAY)
+            val cur = panel?.mode
+            val maxHz = panel?.supportedModes
+                ?.filter { cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight) }
+                ?.maxOfOrNull { it.refreshRate }
+                ?: 0f
+            if (maxHz > 0f) preferredRefreshRate = maxHz
         }
         // Started for an external screen only: the desktop never appears on the phone first.
         externalStartPending = !autoOnlySession &&
@@ -7854,13 +7997,20 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun buildMenu(): LinearLayout {
+        val surfaceBg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { getColor(android.R.color.system_neutral1_900) }.getOrDefault(Color.rgb(29, 27, 32))
+        } else Color.rgb(29, 27, 32)
+        val borderColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { getColor(android.R.color.system_neutral2_600) }.getOrDefault(Color.rgb(73, 69, 79))
+        } else Color.rgb(73, 69, 79)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = GradientDrawable().apply {
-                setColor(Color.rgb(33, 31, 38))
+                setColor(surfaceBg)
                 cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), borderColor)
             }
-            elevation = dp(12).toFloat()
+            elevation = 0f
             visibility = View.GONE
         }
         val primary = LinearLayout(this).apply {
@@ -8084,7 +8234,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         panel.removeAllViews()
         panel.addView(
             menuTitle(
-                "Dextop",
+                "Vdex",
                 if (workspaceExpanded) "‹" else "›",
                 "workspace_toggle"
             ) {
@@ -8780,7 +8930,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val saved = getSharedPreferences(PREFS, MODE_PRIVATE)
             .getString(
                 "overlay_button_order",
-                "modes,volume,brightness,resolution,android,stop,reconnect,orientation,rotate_180,cast"
+                "volume,brightness,resolution,android,stop,reconnect,orientation,rotate_180,cast"
             ).orEmpty()
             .replace("actions", "stop,reconnect,orientation")
             .split(',').filter { it in allControlIds }.toMutableList()
@@ -8801,7 +8951,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
     private val allControlIds
         get() = listOf(
-            "modes", "volume", "brightness", "resolution", "android", "cover", "laptop",
+            "volume", "brightness", "resolution", "android", "cover", "laptop",
             "stop", "reconnect", "orientation", "rotate_180", "cast"
         )
     private val controlIds
@@ -11627,7 +11777,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // Physical mice use Android's pointer only. Dextop's cursor is reserved
         // exclusively for touch-panel trackpad mode.
         cursorView?.visibility = View.GONE
-        val wantCapture = gameMouseController.enabled
+        val wantCapture = gameMouseController.enabled || hostPointerCaptureForGame
         // Never steal window focus or pointer capture from desktop apps unless
         // Dextop's own game-mouse controller is explicitly enabled.
         setOverlayFocusable(wantCapture)
@@ -11676,6 +11826,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         totalDx += if (useRelativeAxis) event.getAxisValue(MotionEvent.AXIS_RELATIVE_X) else event.x
         totalDy += if (useRelativeAxis) event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y) else event.y
 
+        if (hostPointerCaptureForGame && plasmaShell?.handleHostCapturedMouse(event, totalDx, totalDy) == true) {
+            return true
+        }
         if (gameMouseController.enabled) {
             val (ix, iy) = gameMouseController.accumulate(totalDx, totalDy)
             if (ix != 0 || iy != 0) {
@@ -12006,6 +12159,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 animate().alpha(1f).setDuration(240).start()
             }
             panel.visibility = View.VISIBLE
+            systemPerfOverlay.sync(active && !suspendedForLockScreen)
+            systemPerfOverlay.setDraggable(true)
             updateVirtualCursorVisibility()
             refreshPrivilegedInputConfig("menu_opened")
             panel.alpha = 0f
@@ -12034,6 +12189,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             // to Dextop immediately and must never hit the scrim's reopen click.
             frame.routeTouchesToSurface = !laptopModeActive
             menuScrim?.isClickable = false
+            systemPerfOverlay.setDraggable(false)
             refreshPrivilegedInputConfig("menu_closed")
             menuScrim?.animate()?.alpha(0f)?.setDuration(180)?.start()
             val animation = if (menuUsesLandscapeLayout()) {
@@ -12845,6 +13001,13 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             val service = privilegedAccess.service("display", VirtualDisplayPlatform.MANAGER_INTERFACE)
             phoneOwnedDisplay?.attachment?.release()
             fitDirectSurface()
+            val maxPanelRate = runCatching {
+                val panel = getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+                val cur = panel?.mode
+                panel?.supportedModes
+                    ?.filter { cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight) }
+                    ?.maxOfOrNull { it.refreshRate }
+            }.getOrNull()
             val owned = platform.openOwned(
                 this,
                 service,
@@ -12857,7 +13020,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     if (desktopEnvironment.id == XIAOMI_PROFILE) applyXiaomiDesktopDensity(displayId, density)
                 },
                 publicDisplay = true,
-                name = "Dextop Desktop",
+                name = "Vdex Desktop",
+                requestedRefreshRate = maxPanelRate,
             )
             phoneOwnedDisplay = owned
             val display = getSystemService(DisplayManager::class.java).getDisplay(owned.displayId)
@@ -13412,10 +13576,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             Log.e(logTag, "fixed rotation failed", it)
         }
         applyDisplayRotation(rotation, service, type)
-        runCatching {
-            type.getMethod("setShouldShowSystemDecors", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-                .invoke(service, targetDisplayId, showSystemDecorations)
-        }
+        setDesktopSystemDecorationsVisible(targetDisplayId, showSystemDecorations, service, type)
         runCatching {
             type.getMethod("setDisplayImePolicy", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                 // A headless Android Auto display has nowhere useful to draw
@@ -13427,10 +13588,27 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         Log.i(logTag, "Dextop display configured display=$targetDisplayId rotation=$rotation")
     }
 
-    private fun setDesktopSystemDecorationsVisible(displayId: Int, visible: Boolean) {
+    private fun setDesktopSystemDecorationsVisible(
+        displayId: Int,
+        visible: Boolean,
+        existingService: Any? = null,
+        existingType: Class<*>? = null,
+    ) {
         runCatching {
-            val service = systemService("window", "android.view.IWindowManager")
-            Class.forName("android.view.IWindowManager").getMethod(
+            val service = existingService ?: systemService("window", "android.view.IWindowManager")
+            val type = existingType ?: Class.forName("android.view.IWindowManager")
+            // On Android 16 / One UI 8, calling setShouldShowSystemDecors(displayId, true) when
+            // system decors are already enabled re-fires onDisplayAddSystemDecorations and crashes
+            // SystemUI (BadTokenException: another window of type 2019 already exists).
+            val already = runCatching {
+                type.getMethod("shouldShowSystemDecors", Int::class.javaPrimitiveType)
+                    .invoke(service, displayId) as? Boolean
+            }.getOrNull()
+            if (already == visible) {
+                Log.i(logTag, "desktop system decorations already display=$displayId visible=$visible (skip)")
+                return
+            }
+            type.getMethod(
                 "setShouldShowSystemDecors",
                 Int::class.javaPrimitiveType,
                 Boolean::class.javaPrimitiveType
@@ -14763,6 +14941,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         cursorView?.let { runCatching { windowManager?.removeView(it) } }
         root?.let { runCatching { windowManager?.removeView(it) } }
         root = null
+        hideSystemDialogBanner()
         rootWindowParams = null
         surfaceView = null
         laptopContent = null

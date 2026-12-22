@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
@@ -116,6 +117,11 @@ internal class SystemPerfOverlay(
     }
     private var sampleTask: ScheduledFuture<*>? = null
     private var rootView: View? = null
+    private var rootParams: WindowManager.LayoutParams? = null
+    private var rootOuterBg: GradientDrawable? = null
+    private var normalStrokeColor = 0x54B7F1B9
+    private var dragStrokeColor = 0xFF69F0AE.toInt()
+    private var draggable = false
     private var fpsValue: TextView? = null
     private var cpuValue: TextView? = null
     private var gpuValue: TextView? = null
@@ -143,8 +149,26 @@ internal class SystemPerfOverlay(
             hide()
             return
         }
-        if (visible) return
+        if (visible && rootView?.isAttachedToWindow == true) return
+        if (visible) hide()
         show()
+    }
+
+    fun setDraggable(enabled: Boolean) {
+        draggable = enabled
+        val view = rootView ?: return
+        val params = rootParams ?: return
+        params.flags = if (enabled) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        val density = context.resources.displayMetrics.density
+        rootOuterBg?.setStroke(
+            ((if (enabled) 2.2f else 1.5f) * density).roundToInt(),
+            if (enabled) dragStrokeColor else normalStrokeColor,
+        )
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun resolveM3Color(resId: Int, fallback: Int): Int =
@@ -223,11 +247,14 @@ internal class SystemPerfOverlay(
             resolveM3Color(android.R.color.system_neutral1_900, 0xFF1B1E21.toInt())
         }
 
+        normalStrokeColor = outlineVariant
+        dragStrokeColor = resolveM3Color(android.R.color.system_accent1_300, 0xFFFFB59D.toInt())
         val outerBg = GradientDrawable().apply {
             setColor(surfaceContainer)
             cornerRadius = dp(24).toFloat()
-            setStroke((1.5f * density).roundToInt(), outlineVariant)
+            setStroke((1.5f * density).roundToInt(), if (draggable) dragStrokeColor else normalStrokeColor)
         }
+        rootOuterBg = outerBg
 
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -287,18 +314,56 @@ internal class SystemPerfOverlay(
         tempChipBg = tBg
         ramValue = metricChip("RAM", "--", ramContainer, onRamContainer).first
 
+        val posPrefs = context.getSharedPreferences(POS_PREFS, Context.MODE_PRIVATE)
+        val hasSavedPos = posPrefs.contains(PREF_X) && posPrefs.contains(PREF_Y)
+        val displayW = context.resources.displayMetrics.widthPixels.coerceAtLeast(320)
+        val initialX = if (hasSavedPos) posPrefs.getInt(PREF_X, dp(14)) else (displayW - dp(320)).coerceAtLeast(dp(14))
+        val initialY = if (hasSavedPos) posPrefs.getInt(PREF_Y, dp(14)) else dp(14)
+
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            (if (draggable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            baseFlags,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = dp(14)
-            y = dp(14)
+            gravity = Gravity.TOP or Gravity.START
+            x = initialX
+            y = initialY
+        }
+        rootParams = params
+
+        var dragStartRawX = 0f
+        var dragStartRawY = 0f
+        var dragStartX = 0
+        var dragStartY = 0
+        row.setOnTouchListener { v, ev ->
+            if (!draggable) return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragStartRawX = ev.rawX
+                    dragStartRawY = ev.rawY
+                    dragStartX = params.x
+                    dragStartY = params.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxX = (context.resources.displayMetrics.widthPixels - v.width).coerceAtLeast(0)
+                    val maxY = (context.resources.displayMetrics.heightPixels - v.height).coerceAtLeast(0)
+                    params.x = (dragStartX + (ev.rawX - dragStartRawX).roundToInt()).coerceIn(0, maxX)
+                    params.y = (dragStartY + (ev.rawY - dragStartRawY).roundToInt()).coerceIn(0, maxY)
+                    runCatching { windowManager.updateViewLayout(v, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    posPrefs.edit().putInt(PREF_X, params.x).putInt(PREF_Y, params.y).apply()
+                    true
+                }
+                else -> false
+            }
         }
 
         runCatching {
@@ -428,6 +493,8 @@ internal class SystemPerfOverlay(
         Choreographer.getInstance().removeFrameCallback(this)
         val view = rootView ?: return
         rootView = null
+        rootParams = null
+        rootOuterBg = null
         fpsValue = null
         cpuValue = null
         gpuValue = null
@@ -444,5 +511,8 @@ internal class SystemPerfOverlay(
 
     companion object {
         const val PREF_KEY = "flutter.perf_overlay_enabled"
+        private const val POS_PREFS = "vdex_perf_overlay_pos"
+        private const val PREF_X = "pos_x"
+        private const val PREF_Y = "pos_y"
     }
 }

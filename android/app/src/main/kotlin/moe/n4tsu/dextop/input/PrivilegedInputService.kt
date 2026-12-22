@@ -39,6 +39,7 @@ class PrivilegedInputService : IPrivilegedInputService.Stub() {
         // stopNative() intentionally preserves the independently-owned
         // gamepad across pointer restarts. A dead client is a full session
         // teardown, so remove the device explicitly before stopping the rest.
+        runCatching { nativeSetRawMouseGrab(false) }
         runCatching { nativeSetGamepadVisible(false) }
             .onFailure { Log.w(TAG, "unable to destroy gamepad after client callback death", it) }
         stopNative("client_binder_died")
@@ -104,12 +105,25 @@ class PrivilegedInputService : IPrivilegedInputService.Stub() {
     override fun injectGamepad(code: Int, value: Int): Boolean =
         nativeInjectGamepad(code, value)
 
+    @Synchronized
+    override fun setRawMouseGrab(grab: Boolean, newCallback: IPrivilegedInputCallback?): Boolean {
+        if (grab && newCallback != null && callback !== newCallback) {
+            callback?.asBinder()?.let { runCatching { it.unlinkToDeath(callbackDeath, 0) } }
+            callback = newCallback
+            runCatching { newCallback.asBinder().linkToDeath(callbackDeath, 0) }
+                .onFailure { Log.w(TAG, "unable to monitor raw-mouse callback binder", it) }
+        }
+        return nativeSetRawMouseGrab(grab)
+    }
+
     override fun stop(reason: String) {
+        runCatching { nativeSetRawMouseGrab(false) }
         stopNative(reason)
     }
 
     override fun destroy() {
         Log.i(TAG, "destroy requested")
+        runCatching { nativeSetRawMouseGrab(false) }
         runCatching { nativeSetGamepadVisible(false) }
             .onFailure { Log.w(TAG, "unable to destroy gamepad during service destroy", it) }
         stopNative("destroy")
@@ -133,6 +147,11 @@ class PrivilegedInputService : IPrivilegedInputService.Stub() {
     private fun onNativeHaptic(strong: Boolean) {
         runCatching { callback?.onHaptic(strong) }
             .onFailure { Log.w(TAG, "haptic callback failed", it) }
+    }
+
+    @Keep
+    private fun onNativeRawMouseEvent(dx: Int, dy: Int, buttonCode: Int, buttonValue: Int) {
+        runCatching { callback?.onRawMouseEvent(dx, dy, buttonCode, buttonValue) }
     }
 
     private fun emitState(category: String, message: String) {
@@ -166,5 +185,6 @@ class PrivilegedInputService : IPrivilegedInputService.Stub() {
     private external fun nativeSetKeyboardVisible(visible: Boolean)
     private external fun nativeSetGamepadVisible(visible: Boolean)
     private external fun nativeInjectGamepad(code: Int, value: Int): Boolean
+    private external fun nativeSetRawMouseGrab(grab: Boolean): Boolean
     private external fun nativeStop(reason: String)
 }

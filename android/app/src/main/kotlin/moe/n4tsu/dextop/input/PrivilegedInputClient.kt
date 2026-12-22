@@ -19,6 +19,7 @@ internal class PrivilegedInputClient(
         fun onInputState(category: String, message: String)
         fun onThreeFingerGesture()
         fun onHaptic(strong: Boolean)
+        fun onRawMouseEvent(dx: Int, dy: Int, buttonCode: Int, buttonValue: Int) {}
     }
 
     companion object {
@@ -47,6 +48,7 @@ internal class PrivilegedInputClient(
     private var pendingConfig: IntArray? = null
     private var keyboardVisible = false
     private var gamepadVisible = false
+    private var rawMouseGrabbed = false
 
     private val callback = object : IPrivilegedInputCallback.Stub() {
         override fun onInputState(category: String, message: String) {
@@ -61,6 +63,10 @@ internal class PrivilegedInputClient(
 
         override fun onHaptic(strong: Boolean) {
             mainHandler.post { listener.onHaptic(strong) }
+        }
+
+        override fun onRawMouseEvent(dx: Int, dy: Int, buttonCode: Int, buttonValue: Int) {
+            listener.onRawMouseEvent(dx, dy, buttonCode, buttonValue)
         }
     }
 
@@ -100,6 +106,10 @@ internal class PrivilegedInputClient(
                 .onFailure(::handleRemoteFailure)
             runCatching { service.setGamepadVisible(gamepadVisible) }
                 .onFailure(::handleRemoteFailure)
+            if (rawMouseGrabbed) {
+                runCatching { service.setRawMouseGrab(true, callback) }
+                    .onFailure(::handleRemoteFailure)
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
@@ -202,6 +212,21 @@ internal class PrivilegedInputClient(
         return runCatching {
             service.injectGamepad(code, value)
         }.onFailure(::handleRemoteFailure).getOrDefault(false)
+    }
+
+    fun setRawMouseGrab(grab: Boolean): Boolean {
+        rawMouseGrabbed = grab
+        val service = remote
+        if (service != null) {
+            return runCatching { service.setRawMouseGrab(grab, callback) }
+                .onFailure(::handleRemoteFailure)
+                .getOrDefault(false)
+        }
+        if (grab) {
+            released = false
+            bind()
+        }
+        return false
     }
 
     fun stopEngine(reason: String) {

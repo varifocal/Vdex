@@ -104,7 +104,6 @@ internal interface V2WindowHost {
     fun goBack(window: V2Window) {}
     /** Dextop Book: Material 3 title bars (tonal circular buttons, title at the start). */
     val bookStyle: Boolean get() = false
-    fun titlebarButtonsOnLeft(): Boolean = false
     fun doubleClickTitlebarAction(): String = "maximize"
     fun focusFollowsMouse(): Boolean = false
     fun inactiveWindowOpacity(): Float = 1f
@@ -222,7 +221,6 @@ internal class V2WindowView(
 
     init {
         clipChildren = false
-        setWillNotDraw(false)
         clipToPadding = false
         setPadding(grip, grip, grip, grip)
         chrome.orientation = LinearLayout.VERTICAL
@@ -306,13 +304,25 @@ internal class V2WindowView(
     private val cornerScratch = FloatArray(4)
     private val cornerRadii8 = FloatArray(8)
 
+    private fun syncClipToOutline() {
+        val hasRadius = when {
+            window.fullscreen || window.maximized -> false
+            shownCorners != null -> shownCorners?.any { it > 0.5f } == true
+            else -> {
+                val r = host.windowCornerRadius(window)
+                r < 0f || r > 0.5f
+            }
+        }
+        if (chrome.clipToOutline != hasRadius) chrome.clipToOutline = hasRadius
+    }
+
     /** The corners follow the window's state; a change rounds or sharpens them smoothly. */
     fun refreshCorners() {
         val target = host.windowCorners(window)
-        if (target == null) { shownCorners = null; chrome.invalidateOutline(); return }
+        if (target == null) { shownCorners = null; syncClipToOutline(); chrome.invalidateOutline(); return }
         val current = shownCorners
-        if (current == null) { shownCorners = target.copyOf(); cornerTarget = target; chrome.invalidateOutline(); return }
-        if (cornerTarget?.contentEquals(target) == true) { chrome.invalidateOutline(); return }
+        if (current == null) { shownCorners = target.copyOf(); cornerTarget = target; syncClipToOutline(); chrome.invalidateOutline(); return }
+        if (cornerTarget?.contentEquals(target) == true) { syncClipToOutline(); chrome.invalidateOutline(); return }
         cornerTarget = target
         val from = current.copyOf()
         cornerAnimator?.cancel()
@@ -323,6 +333,7 @@ internal class V2WindowView(
                 val t = animator.animatedValue as Float
                 for (i in 0 until 4) cornerScratch[i] = from[i] + (target[i] - from[i]) * t
                 shownCorners = cornerScratch
+                syncClipToOutline()
                 chrome.invalidateOutline()
             }
             start()
@@ -338,22 +349,10 @@ internal class V2WindowView(
         if (kotlin.math.abs(chrome.alpha - targetAlpha) > 0.01f) {
             chrome.animate().alpha(targetAlpha).setDuration(140L).start()
         }
-        val flat = !host.windowShadows || host.flatWindow(window)
-        if (host.bookStyle) {
-            if (active == shadowActive && flat == shadowFlat) return
-            val first = shadowActive == null
-            shadowActive = active
-            shadowFlat = flat
-            chrome.outlineAmbientShadowColor = 0x40000000
-            chrome.outlineSpotShadowColor = 0x59000000
-            chrome.elevation = if (flat) 0f else 4 * density
-            val lift = if (flat || !active) 0f else 6 * density
-            if (first) chrome.translationZ = lift
-            else chrome.animate().translationZ(lift).setDuration(180L).start()
-            titleBar.invalidate()
-            return
-        }
-        chrome.elevation = if (flat) 0f else if (active) 22 * density else 9 * density
+        chrome.elevation = 0f
+        chrome.translationZ = 0f
+        shadowActive = active
+        shadowFlat = true
         titleBar.invalidate()
     }
 
@@ -429,7 +428,7 @@ internal class V2WindowView(
         titleBar.translationY = 0f
         content.isOpaque = true
         titleBar.visibility = if (window.fullscreen) View.GONE else View.VISIBLE
-        chrome.clipToOutline = !window.fullscreen
+        syncClipToOutline()
         val bg = if (window.fullscreen) android.graphics.Color.BLACK else host.palette.windowBackground
         chrome.setBackgroundColor(bg)
         contentFrame.setBackgroundColor(bg)
@@ -552,15 +551,16 @@ internal class V2WindowView(
         return true
     }
 
+    internal fun pointerIconTypeAt(localX: Float, localY: Float): Int = when (edgeAt(localX, localY)) {
+        V2Edge.LEFT, V2Edge.RIGHT -> PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
+        V2Edge.TOP, V2Edge.BOTTOM -> PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW
+        V2Edge.TOP_LEFT, V2Edge.BOTTOM_RIGHT -> PointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
+        V2Edge.TOP_RIGHT, V2Edge.BOTTOM_LEFT -> PointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
+        null -> PointerIcon.TYPE_ARROW
+    }
+
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-        val type = when (edgeAt(event.getX(pointerIndex), event.getY(pointerIndex))) {
-            V2Edge.LEFT, V2Edge.RIGHT -> PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
-            V2Edge.TOP, V2Edge.BOTTOM -> PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW
-            V2Edge.TOP_LEFT, V2Edge.BOTTOM_RIGHT -> PointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
-            V2Edge.TOP_RIGHT, V2Edge.BOTTOM_LEFT -> PointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
-            null -> PointerIcon.TYPE_ARROW
-        }
-        return PointerIcon.getSystemIcon(context, type)
+        return PointerIcon.getSystemIcon(context, pointerIconTypeAt(event.getX(pointerIndex), event.getY(pointerIndex)))
     }
 }
 
@@ -635,11 +635,7 @@ internal class V2TitleBar(
         val size = dp(if (book) 32f else 20f)
         val gap = dp(if (book) 4f else 6f)
         val index = when (button) { Button.CLOSE -> 0; Button.MAXIMIZE -> 1; Button.MINIMIZE -> 2; Button.BACK -> 3 }
-        val cx = if (host.titlebarButtonsOnLeft()) {
-            dp(if (book) 10f else 7f) + size / 2f + index * (size + gap)
-        } else {
-            width - dp(if (book) 10f else 7f) - size / 2f - index * (size + gap)
-        }
+        val cx = width - dp(if (book) 10f else 7f) - size / 2f - index * (size + gap)
         val cy = height / 2f
         out.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
         return out
@@ -648,7 +644,7 @@ internal class V2TitleBar(
     private fun buttonRect(button: Button): RectF = fillButtonRect(button, RectF())
 
     private fun buttonAt(x: Float, y: Float): Button? = buttons.firstOrNull { button ->
-        fillButtonRect(button, hitRect).apply { inset(-dp(3f), -dp(4f)) }.contains(x, y)
+        fillButtonRect(button, hitRect).apply { inset(-dp(1.5f), -dp(4f)) }.contains(x, y)
     }
 
     private fun animateHover() {
@@ -765,8 +761,7 @@ internal class V2TitleBar(
         background.color = PlasmaTheme.blend(palette.headerInactive, palette.headerActive, activeFraction)
         canvas.drawRect(0f, 0f, w, h, background)
         val iconSize = dp(20f)
-        val buttonsLeft = host.titlebarButtonsOnLeft()
-        val contentStart = if (buttonsLeft) buttonRect(buttons.last()).right + dp(12f) else dp(12f)
+        val contentStart = dp(12f)
         rect.set(contentStart, (h - iconSize) / 2f, contentStart + iconSize, (h + iconSize) / 2f)
         canvas.drawIcon(window.icon, rect, if (active) 255 else 170)
         titlePaint.textAlign = Paint.Align.LEFT
@@ -774,7 +769,7 @@ internal class V2TitleBar(
         titlePaint.textSize = dp(14f)
         titlePaint.color = PlasmaTheme.blend(palette.inactiveText, palette.text, activeFraction)
         val left = contentStart + iconSize + dp(10f)
-        val right = if (buttonsLeft) w - dp(28f) else buttonRect(buttons.first()).left - dp(28f)
+        val right = buttonRect(buttons.first()).left - dp(28f)
         val title = TextUtilsCompat.ellipsize(window.title, titlePaint, (right - left).coerceAtLeast(0f))
         canvas.drawText(title, left, h / 2f - (titlePaint.descent() + titlePaint.ascent()) / 2f, titlePaint)
         // The name and its chevron open the window menu, as on a Pixel laptop.
@@ -838,8 +833,8 @@ internal class V2TitleBar(
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                host.activate(window)
                 if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
+                    host.activate(window)
                     secondaryGesture = true
                     host.showWindowMenu(window, event.rawX, event.rawY)
                     return true
@@ -849,6 +844,9 @@ internal class V2TitleBar(
                     return true
                 }
                 pressed = buttonAt(event.x, event.y)
+                if (pressed != Button.MINIMIZE && pressed != Button.CLOSE) {
+                    host.activate(window)
+                }
                 if (pressed == Button.MAXIMIZE && host.bookStyle && !window.fullscreen) postDelayed(snapMenu, ViewConfiguration.getLongPressTimeout().toLong())
                 downX = event.rawX
                 downY = event.rawY
@@ -856,8 +854,10 @@ internal class V2TitleBar(
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
-                if (pressed != null) {
-                    if (buttonAt(event.x, event.y) != pressed) { pressed = null; invalidate() }
+                val activeBtn = pressed
+                if (activeBtn != null) {
+                    val stillInside = fillButtonRect(activeBtn, hitRect).apply { inset(-dp(6f), -dp(8f)) }.contains(event.x, event.y)
+                    if (!stillInside) { pressed = null; invalidate() }
                     return true
                 }
                 if (!dragging && (kotlin.math.abs(event.rawX - downX) > slop || kotlin.math.abs(event.rawY - downY) > slop)) {
@@ -871,8 +871,10 @@ internal class V2TitleBar(
                 val button = pressed
                 pressed = null
                 invalidate()
+                val releasedOnButton = button != null &&
+                    fillButtonRect(button, hitRect).apply { inset(-dp(6f), -dp(8f)) }.contains(event.x, event.y)
                 when {
-                    button != null && buttonAt(event.x, event.y) == button -> when (button) {
+                    releasedOnButton -> when (button) {
                         Button.BACK -> host.goBack(window)
                         Button.MINIMIZE -> host.minimize(window)
                         Button.MAXIMIZE -> if (window.fullscreen) host.toggleFullscreen(window) else host.toggleMaximize(window)

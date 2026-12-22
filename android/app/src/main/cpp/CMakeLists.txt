@@ -10,10 +10,28 @@ endif()
 add_library(
     dextop_input
     SHARED
-    native_input.cpp
+    input_engine.cpp
+    raw_mouse_grabber.cpp
+    jni_bridge.cpp
 )
 
 target_compile_features(dextop_input PRIVATE cxx_std_20)
+
+target_compile_options(dextop_input PRIVATE
+    -O3
+    -fvisibility=hidden
+    -ffunction-sections
+    -fdata-sections
+    -fno-exceptions
+    -fno-rtti
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+
+target_link_options(dextop_input PRIVATE
+    -Wl,--gc-sections
+)
 
 target_link_libraries(
     dextop_input

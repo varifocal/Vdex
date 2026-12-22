@@ -1086,17 +1086,9 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
             ],
             if (!widget.launcherOnly &&
                 (widget.category == null || widget.category == 'display')) ...[
-              const DextopSection('Desktop & overlays'),
+              const DextopSection('Desktop & panels'),
               DextopGroup(
                 children: [
-                  DextopToggle(
-                    value: perfOverlayEnabled,
-                    onChanged: updatePerfOverlay,
-                    icon: M3EIcons.monitor_heart_outlined,
-                    title: 'Live performance overlay',
-                    subtitle:
-                        'Always-on-top Material 3 Expressive HUD showing live FPS, CPU, GPU, SoC temp, and RAM',
-                  ),
                   DextopToggle(
                     value: opaqueDexPanels,
                     onChanged: updateOpaqueDexPanels,
@@ -1104,15 +1096,6 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
                     title: 'Opaque DeX taskbar & panels',
                     subtitle:
                         'Fix transparent taskbar, app launcher, and notification shade backgrounds on One UI 8',
-                  ),
-                  M3EListItem(
-                    leading: const Icon(M3EIcons.mouse_outlined),
-                    headline: 'Toggle Direct Game Mouse Mode',
-                    supportingText:
-                        'Raw relative mouse passthrough for 3D/FPS games (hotkey: Ctrl+Alt+G)',
-                    onTap: () => channel.invokeMethod<bool>(
-                      'toggleGameMouseMode',
-                    ),
                   ),
                   if (foldableDevice)
                     DextopToggle(
@@ -1227,12 +1210,12 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     DextopToggle(
-                      value: performanceHud,
-                      onChanged: updatePerformanceHud,
-                      title:
-                          currentLocalizations().uiPerformanceDisplayOnDextop,
-                      subtitle: currentLocalizations()
-                          .uiRealTimeDisplayOfFpsMemoryPower,
+                      value: perfOverlayEnabled,
+                      onChanged: updatePerfOverlay,
+                      icon: M3EIcons.monitor_heart_outlined,
+                      title: 'Live performance overlay',
+                      subtitle:
+                          'Always-on-top HUD showing live FPS, CPU, GPU, SoC temp, and RAM',
                     ),
                     const M3EDivider(inset: M3EDividerInset.inset),
                     const SizedBox(height: 4),

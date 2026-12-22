@@ -18,18 +18,26 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,8 +66,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,6 +103,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -351,13 +362,31 @@ internal class BookUi(
         appsTick++
     }
 
+    private var seenNotificationKeys: Set<String>? = null
+    private var toastNotification by mutableStateOf<DextopNotification?>(null)
+    private val hideToast = Runnable { toastNotification = null }
+
     fun refresh() {
         val nextTasks = panel.panelEntries()
         if (nextTasks != tasks) tasks = nextTasks
         val nextTray = panel.tray()
         if (nextTray != tray) tray = nextTray
         val nextNotifs = chrome.notifications()
-        if (nextNotifs != notifications) notifications = nextNotifs
+        if (nextNotifs != notifications) {
+            val prevSeen = seenNotificationKeys
+            if (prevSeen == null) {
+                seenNotificationKeys = nextNotifs.map { it.key }.toSet()
+            } else {
+                val incoming = nextNotifs.firstOrNull { !it.isOngoing && it.key !in prevSeen }
+                seenNotificationKeys = prevSeen + nextNotifs.map { it.key }
+                if (incoming != null && openPanel != "quick" && openPanel != "notifications") {
+                    toastNotification = incoming
+                    handler.removeCallbacks(hideToast)
+                    handler.postDelayed(hideToast, 2000L)
+                }
+            }
+            notifications = nextNotifs
+        }
         val nextArea = chrome.primaryArea()
         if (nextArea != area) area = nextArea
         val nextCovered = chrome.dockCovered()
@@ -550,25 +579,124 @@ internal class BookUi(
 
     // region panels, menus and indicators
 
+    private var launcherPinned by mutableStateOf(BookStore.launcherPinned(context))
+    private var launcherSelectedIndex by mutableIntStateOf(-1)
+    private var launcherGridCols by mutableIntStateOf(5)
+
     fun appendLauncherText(text: String) {
         launcherQuery += text
+        launcherSelectedIndex = -1
     }
 
     fun backspaceLauncherText() {
-        if (launcherQuery.isNotEmpty()) launcherQuery = launcherQuery.dropLast(1)
+        if (launcherQuery.isNotEmpty()) {
+            launcherQuery = launcherQuery.dropLast(1)
+            launcherSelectedIndex = -1
+        }
+    }
+
+    private fun visibleLauncherApps(): List<PlasmaApp> {
+        val query = launcherQuery
+        return if (query.isNotBlank()) {
+            PlasmaSearch.apps(launcher, query)
+        } else {
+            val all = launcher.apps().sortedBy { it.label.lowercase() }
+            val pinnedSet = launcherPinned.toSet()
+            val pinned = launcherPinned.mapNotNull { pkg -> all.firstOrNull { it.packageName == pkg } }
+            val rest = all.filterNot { it.packageName in pinnedSet }
+            pinned + rest
+        }
+    }
+
+    /** Total selectable items in App Menu: apps + optional Calc card + optional Search-in-Google card. */
+    private fun launcherSelectableCount(): Int {
+        val appsCount = visibleLauncherApps().size
+        val q = launcherQuery
+        if (q.isBlank()) return appsCount
+        val calcExtra = if (PlasmaSearch.calculate(q) != null) 1 else 0
+        val googleExtra = 1
+        return appsCount + calcExtra + googleExtra
+    }
+
+    fun moveLauncherSelection(dRow: Int, dCol: Int) {
+        val total = launcherSelectableCount()
+        if (total <= 0) { launcherSelectedIndex = -1; return }
+        val cols = launcherGridCols.coerceAtLeast(1)
+        val cur = launcherSelectedIndex
+        if (cur < 0) {
+            launcherSelectedIndex = 0
+            return
+        }
+        val next = when {
+            dCol != 0 -> (cur + dCol).coerceIn(0, total - 1)
+            dRow != 0 -> (cur + dRow * cols).coerceIn(0, total - 1)
+            else -> cur
+        }
+        launcherSelectedIndex = next
+    }
+
+    fun openGoogleSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val url = "https://www.google.com/search?q=" + android.net.Uri.encode(trimmed)
+        val chromeIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+            setPackage("com.android.chrome")
+        }
+        val fallbackIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+        val chosen = if (context.packageManager.resolveActivity(chromeIntent, 0) != null) chromeIntent else fallbackIntent
+        launcherQuery = ""
+        launcherSelectedIndex = -1
+        launcher.dismissPopup()
+        host.openSystemSettings(chosen)
     }
 
     fun submitLauncherQuery(): Boolean {
-        val matches = if (launcherQuery.isBlank()) {
-            launcher.apps().sortedBy { it.label.lowercase() }
-        } else {
-            PlasmaSearch.apps(launcher, launcherQuery)
+        val query = launcherQuery
+        val apps = visibleLauncherApps()
+        val calc = if (query.isNotBlank()) PlasmaSearch.calculate(query) else null
+        val sel = launcherSelectedIndex
+        if (sel >= 0) {
+            if (sel < apps.size) {
+                val chosen = apps[sel]
+                launcherQuery = ""
+                launcherSelectedIndex = -1
+                launcher.dismissPopup()
+                launcher.launch(chosen.packageName)
+                return true
+            }
+            val extraIdx = sel - apps.size
+            if (calc != null && extraIdx == 0) {
+                launcher.copyToClipboard(calc)
+                launcherQuery = ""
+                launcherSelectedIndex = -1
+                launcher.dismissPopup()
+                return true
+            }
+            if (query.isNotBlank()) {
+                openGoogleSearch(query)
+                return true
+            }
         }
-        val first = matches.firstOrNull() ?: return false
-        launcherQuery = ""
-        launcher.dismissPopup()
-        launcher.launch(first.packageName)
-        return true
+        if (calc != null && apps.isEmpty()) {
+            launcher.copyToClipboard(calc)
+            launcherQuery = ""
+            launcherSelectedIndex = -1
+            launcher.dismissPopup()
+            return true
+        }
+        val first = apps.firstOrNull()
+        if (first != null) {
+            launcherQuery = ""
+            launcherSelectedIndex = -1
+            launcher.dismissPopup()
+            launcher.launch(first.packageName)
+            return true
+        }
+        if (query.isNotBlank()) {
+            openGoogleSearch(query)
+            return true
+        }
+        return false
     }
 
     fun launcherView(maxHeightPx: Int): View {
@@ -645,7 +773,7 @@ internal class BookUi(
             shape = RoundedCornerShape(22.dp),
             color = colors.surfaceContainer,
             tonalElevation = 4.dp,
-            shadowElevation = 16.dp,
+            shadowElevation = 0.dp,
             border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
         ) {
             Column(Modifier.padding(vertical = 8.dp)) {
@@ -758,7 +886,7 @@ internal class BookUi(
                 shape = RoundedCornerShape(24.dp),
                 color = colors.surfaceContainer,
                 tonalElevation = 4.dp,
-                shadowElevation = 16.dp,
+                shadowElevation = 0.dp,
                 border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -808,7 +936,7 @@ internal class BookUi(
                 shape = CircleShape,
                 color = colors.surfaceContainer,
                 tonalElevation = 4.dp,
-                shadowElevation = 12.dp,
+                shadowElevation = 0.dp,
                 border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
             ) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -946,11 +1074,58 @@ internal class BookUi(
             ) {
                 val tint = if (openPanel == "quick" || openPanel == "internet") colors.onPrimaryContainer else Color.White
                 if (dnd) Sym("do_not_disturb_on", tint, 16.dp, filled = true)
-                if (tray.cellularVisible) GlyphIconCompose(Glyph.CELLULAR, tint, tray.cellularLevel)
-                GlyphIconCompose(tray.networkGlyph, tint, tray.networkLevel)
-                GlyphIconCompose(if (tray.charging) Glyph.BATTERY_CHARGING else Glyph.BATTERY, tint, tray.battery)
+                if (tray.cellularVisible) Sym(cellularSymbol(tray.cellularLevel, tray.cellularNoService), tint, 16.dp)
+                Sym(networkSymbol(tray.networkGlyph, tray.networkLevel), tint, 16.dp)
+                Sym(batterySymbol(tray.battery, tray.charging), tint, 16.dp)
                 if (tray.batteryPercentVisible) Text(percentText(tray.battery),
                     style = style.copy(color = tint, shadow = if (tint == Color.White) style.shadow else null))
+            }
+        }
+    }
+
+    private fun cellularSymbol(level: Float, noService: Boolean): String = when {
+        noService || level <= 0.05f -> "signal_cellular_off"
+        level < 0.42f -> "signal_cellular_alt_1_bar"
+        level < 0.72f -> "signal_cellular_alt_2_bar"
+        else -> "signal_cellular_alt"
+    }
+
+    private fun networkSymbol(glyph: Glyph, level: Float): String = when (glyph) {
+        Glyph.AIRPLANE -> "airplanemode_active"
+        Glyph.ETHERNET -> "lan"
+        Glyph.WIFI_OFF -> "wifi_off"
+        Glyph.WIFI -> when {
+            level <= 0.05f -> "wifi_off"
+            level < 0.42f -> "wifi_1_bar"
+            level < 0.72f -> "wifi_2_bar"
+            else -> "wifi"
+        }
+        Glyph.CELLULAR -> cellularSymbol(level, false)
+        else -> "wifi"
+    }
+
+    private fun batterySymbol(level: Float, charging: Boolean): String {
+        val pct = (level * 100f).toInt().coerceIn(0, 100)
+        return if (charging) {
+            when {
+                pct >= 96 -> "battery_charging_full"
+                pct >= 85 -> "battery_charging_90"
+                pct >= 70 -> "battery_charging_80"
+                pct >= 55 -> "battery_charging_60"
+                pct >= 40 -> "battery_charging_50"
+                pct >= 25 -> "battery_charging_30"
+                else -> "battery_charging_20"
+            }
+        } else {
+            when {
+                pct >= 96 -> "battery_full"
+                pct >= 82 -> "battery_6_bar"
+                pct >= 68 -> "battery_5_bar"
+                pct >= 52 -> "battery_4_bar"
+                pct >= 36 -> "battery_3_bar"
+                pct >= 20 -> "battery_2_bar"
+                pct >= 8 -> "battery_1_bar"
+                else -> "battery_0_bar"
             }
         }
     }
@@ -984,15 +1159,18 @@ internal class BookUi(
         }
         val offset by animateDpAsState(if (hidden) dockHeight + 8.dp else 0.dp, dockSpec, label = "dock")
         var bar = RectF()
-        val pinTarget = drag?.let { it.item is BookDragItem.App || it.item is BookDragItem.Shortcut } == true &&
-            dockRect.contains(drag!!.x, drag!!.y)
+        val activeDrag = drag
+        val pinTarget = activeDrag != null &&
+            (activeDrag.item is BookDragItem.App || activeDrag.item is BookDragItem.Shortcut) &&
+            dockRect.contains(activeDrag.x, activeDrag.y)
         val contentAlign = when (taskbarAlignment) {
             "left" -> Alignment.CenterStart
             "right" -> Alignment.CenterEnd
             else -> Alignment.Center
         }
         val dockBg = if (pinTarget) colors.primaryContainer else colors.surfaceContainer.copy(alpha = dockOpacity / 100f)
-        val effectivelyFloating = dockFloating && !(dockAutoExpand && dockExpandedState)
+        val hasMaxBookWindow = bookWindows.any { it.maximized && !it.minimized }
+        val effectivelyFloating = dockFloating && !(dockAutoExpand && (dockExpandedState || hasMaxBookWindow))
         val effectsSpec = if (expressiveMotion) {
             spring<Float>(dampingRatio = 1.0f, stiffness = 1600f)
         } else {
@@ -1018,6 +1196,66 @@ internal class BookUi(
             .offset { IntOffset(0, offset.roundToPx()) }
             .clip(RoundedCornerShape(cornerRad.coerceAtLeast(0.dp)))
             .background(dockBg)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+        ) {
+            val toast = toastNotification
+            val showToast = toast != null && openPanel != "quick" && openPanel != "notifications"
+            AnimatedVisibility(
+                visible = showToast,
+                enter = fadeIn(spring(dampingRatio = 1.0f, stiffness = 1400f)) +
+                    slideInVertically(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS)) { it / 2 } +
+                    scaleIn(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS), initialScale = 0.92f),
+                exit = fadeOut(tween(180)) +
+                    slideOutVertically(tween(200)) { it / 3 } +
+                    scaleOut(tween(180), targetScale = 0.95f),
+            ) {
+                toast?.let { item ->
+                    Row(
+                        modifier = Modifier
+                            .padding(end = 16.dp, bottom = 8.dp)
+                            .widthIn(min = 240.dp, max = 360.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(colors.surfaceContainerHigh)
+                            .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                            .clickable {
+                                handler.removeCallbacks(hideToast)
+                                toastNotification = null
+                                host.openNotification(item)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(colors.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (item.icon != null) DrawableIcon(item.icon, 22.dp)
+                            else Sym("notifications", colors.onPrimaryContainer, 18.dp)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.title.ifBlank { item.app },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (item.text.isNotBlank()) {
+                                Text(
+                                    item.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         Box(
             dockOuterModifier
                 .onScreen { bar = it; dockRect = it }
@@ -1096,6 +1334,7 @@ internal class BookUi(
                 }
             }
         }
+        }
     }
 
     @Composable
@@ -1167,11 +1406,11 @@ internal class BookUi(
                 }
             }
             if (dnd) Sym("do_not_disturb_on", tint, iconSize, filled = true)
-            if (tray.cellularVisible && tray.cellularLevel > 0.05f) {
-                GlyphIconCompose(Glyph.CELLULAR, tint, tray.cellularLevel, iconSize)
+            if (tray.cellularVisible) {
+                Sym(cellularSymbol(tray.cellularLevel, tray.cellularNoService), tint, iconSize)
             }
-            GlyphIconCompose(tray.networkGlyph, tint, tray.networkLevel, iconSize)
-            GlyphIconCompose(if (tray.charging) Glyph.BATTERY_CHARGING else Glyph.BATTERY, tint, tray.battery, iconSize)
+            Sym(networkSymbol(tray.networkGlyph, tray.networkLevel), tint, iconSize)
+            Sym(batterySymbol(tray.battery, tray.charging), tint, iconSize)
             if (tray.batteryPercentVisible) {
                 Text(
                     percentText(tray.battery),
@@ -1211,16 +1450,32 @@ internal class BookUi(
         val shape = if (launcherOpen) MaterialShapes.Cookie9Sided.toShape() else CircleShape
         val scaleSpec = if (expressiveMotion) spring<Float>(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS) else snap()
         val scale by animateFloatAsState(if (launcherOpen) 1.08f else 1f, scaleSpec, label = "launcher")
+        val spinAngle = if (launcherOpen) {
+            val inf = rememberInfiniteTransition(label = "launcher-spin")
+            val angle by inf.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
+                label = "launcher-angle",
+            )
+            angle
+        } else 0f
         var anchor = remember { RectF() }
         var hovered by remember { mutableStateOf(false) }
         Box(
-            Modifier.size(44.dp).scale(scale).clip(shape)
-                .background(if (launcherOpen) colors.primary else if (hovered) colors.onSurface.copy(alpha = .1f) else Color.Transparent)
+            Modifier.size(44.dp).scale(scale)
                 .onScreen { anchor = it; launcherRect = it }
                 .pointerButtons(onHover = { hovered = it })
                 .clickable { panel.onLauncherClicked(anchor) },
             contentAlignment = Alignment.Center,
         ) {
+            // Only the highlight shape rotates when App Menu is open; inner SVG stays upright.
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer { rotationZ = spinAngle }
+                    .clip(shape)
+                    .background(if (launcherOpen) colors.primary else if (hovered) colors.onSurface.copy(alpha = .1f) else Color.Transparent),
+            )
             val tint = if (launcherOpen) colors.onPrimary else colors.onSurface
             Box(Modifier.size(26.dp)) {
                 Sym("apps", tint, 22.dp)
@@ -1297,28 +1552,34 @@ internal class BookUi(
         val colors = MaterialTheme.colorScheme
         val query = launcherQuery
         var expanded by remember { mutableStateOf(BookStore.flag(context, BookStore.LAUNCHER_EXPANDED, false)) }
-        var filterTab by remember { mutableStateOf("all") }
         val focusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) {
             launcherQuery = ""
+            launcherSelectedIndex = -1
+            launcherPinned = BookStore.launcherPinned(context)
             runCatching { focusRequester.requestFocus() }
         }
         val gridState = rememberLazyGridState()
         val calcResult = remember(query) { if (query.isNotBlank()) PlasmaSearch.calculate(query) else null }
-        val apps = remember(query, filterTab, appsTick) {
+        val allSorted = remember(appsTick) { launcher.apps().sortedBy { it.label.lowercase() } }
+        val pinnedApps = remember(query, launcherPinned, allSorted) {
+            if (query.isNotBlank()) emptyList()
+            else launcherPinned.mapNotNull { pkg -> allSorted.firstOrNull { it.packageName == pkg } }
+        }
+        val apps = remember(query, appsTick, launcherPinned, allSorted) {
             if (query.isNotBlank()) {
                 PlasmaSearch.apps(launcher, query)
             } else {
-                val all = launcher.apps().sortedBy { it.label.lowercase() }
-                when (filterTab) {
-                    "pinned" -> all.filter { launcher.isPinned(it.packageName) }
-                    "recent" -> {
-                        val recentOrder = launcher.recent()
-                        val byPkg = all.associateBy { it.packageName }
-                        recentOrder.mapNotNull { byPkg[it] }
-                    }
-                    else -> all
-                }
+                val pinnedSet = launcherPinned.toSet()
+                allSorted.filterNot { it.packageName in pinnedSet }
+            }
+        }
+        val totalVisibleApps = pinnedApps.size + apps.size
+        val calcSelectableIdx = if (query.isNotBlank() && calcResult != null) totalVisibleApps else -1
+        val googleSelectableIdx = if (query.isNotBlank()) totalVisibleApps + (if (calcResult != null) 1 else 0) else -1
+        LaunchedEffect(launcherSelectedIndex) {
+            if (launcherSelectedIndex in 0 until totalVisibleApps) {
+                runCatching { gridState.animateScrollToItem(launcherSelectedIndex) }
             }
         }
         fun open(app: PlasmaApp) {
@@ -1352,7 +1613,7 @@ internal class BookUi(
                 shape = RoundedCornerShape(28.dp),
                 color = colors.surfaceContainer,
                 tonalElevation = 4.dp,
-                shadowElevation = 18.dp,
+                shadowElevation = 0.dp,
                 border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
             ) {
                 Column(Modifier.fillMaxSize()) {
@@ -1361,24 +1622,17 @@ internal class BookUi(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextField(
                                 value = query,
-                                onValueChange = { launcherQuery = it },
+                                onValueChange = { launcherQuery = it; launcherSelectedIndex = -1 },
                                 modifier = Modifier.weight(1f).focusRequester(focusRequester),
                                 singleLine = true,
                                 shape = CircleShape,
-                                placeholder = { Text("Search apps or calculate (e.g. 1920/16*9)…") },
+                                placeholder = { Text("Search...") },
                                 leadingIcon = { Sym("search", colors.onSurfaceVariant, 22.dp) },
                                 trailingIcon = if (query.isNotEmpty()) {
                                     { BookIconButton("close", { launcherQuery = "" }, size = 32.dp, tint = colors.onSurfaceVariant) }
                                 } else null,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(onGo = {
-                                    if (calcResult != null && apps.isEmpty()) {
-                                        launcher.copyToClipboard(calcResult)
-                                        launcher.dismissPopup()
-                                    } else {
-                                        apps.firstOrNull()?.let(::open)
-                                    }
-                                }),
+                                keyboardActions = KeyboardActions(onGo = { submitLauncherQuery() }),
                                 colors = TextFieldDefaults.colors(
                                     focusedContainerColor = colors.surfaceContainerHighest,
                                     unfocusedContainerColor = colors.surfaceContainerHighest,
@@ -1393,46 +1647,6 @@ internal class BookUi(
                                 container = colors.primaryContainer, tint = colors.onPrimaryContainer)
                         }
 
-                        // Filter Chips: All Apps · Pinned · Recent
-                        if (query.isBlank()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                listOf(
-                                    Triple("all", "apps", "All apps"),
-                                    Triple("pinned", "keep", "Pinned"),
-                                    Triple("recent", "history", "Recent"),
-                                ).forEach { (id, sym, label) ->
-                                    val selected = filterTab == id
-                                    val chipBg by androidx.compose.animation.animateColorAsState(
-                                        if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
-                                        spring(dampingRatio = M3ExpressiveMotion.DEFAULT_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_EFFECTS_STIFFNESS),
-                                        label = "launcher-chip-bg",
-                                    )
-                                    Row(
-                                        Modifier.clip(CircleShape)
-                                            .background(chipBg)
-                                            .clickable { filterTab = id }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Sym(sym, if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant, 16.dp, filled = selected)
-                                        Text(
-                                            label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    "${apps.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.padding(end = 4.dp),
-                                )
-                            }
-                        }
-
                         // Instant KRunner-style Calculator Result Card with M3E spring reveal
                         AnimatedVisibility(
                             visible = calcResult != null,
@@ -1442,9 +1656,11 @@ internal class BookUi(
                                 androidx.compose.animation.shrinkVertically(spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS)),
                         ) {
                             calcResult?.let { result ->
+                                val calcSelected = launcherSelectedIndex == calcSelectableIdx && calcSelectableIdx >= 0
                                 Row(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                                         .background(colors.primaryContainer)
+                                        .then(if (calcSelected) Modifier.border(2.dp, colors.primary, RoundedCornerShape(18.dp)) else Modifier)
                                         .clickable {
                                             launcher.copyToClipboard(result)
                                             launcher.dismissPopup()
@@ -1466,62 +1682,82 @@ internal class BookUi(
                         }
                     }
 
-                    // App Grid
-                    if (apps.isEmpty()) {
+                    // App Grid (with Pinned section + divider when not searching)
+                    if (totalVisibleApps == 0) {
                         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Sym(if (query.isNotBlank()) "search_off" else "apps", colors.onSurfaceVariant.copy(alpha = 0.6f), 36.dp)
                                 Text(
-                                    when {
-                                        query.isNotBlank() -> tr("uiNoMatchingApps")
-                                        filterTab == "pinned" -> "No pinned apps yet"
-                                        filterTab == "recent" -> "No recent apps yet"
-                                        else -> tr("uiNoMatchingApps")
-                                    },
+                                    tr("uiNoMatchingApps"),
                                     color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyLarge,
                                 )
                             }
                         }
                     } else {
-                        // Recreate gesture handlers when the layout changes, retaining the scroll
-                        // position. A press from the old cell layout must not survive the toggle.
-                        key(expanded, filterTab) {
+                        launcherGridCols = ((targetWidth.value - 28f) / 100f).toInt().coerceAtLeast(1)
+                        key(expanded) {
                             LazyVerticalGrid(
                                 GridCells.Adaptive(100.dp),
-                                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp),
+                                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp, vertical = 6.dp),
                                 state = gridState,
                             ) {
-                                items(apps, key = { it.packageName }) { app -> AppCell(app) { open(app) } }
+                                if (pinnedApps.isNotEmpty()) {
+                                    itemsIndexed(pinnedApps, key = { _, app -> "pin:${app.packageName}" }) { idx, app ->
+                                        AppCell(app, selected = launcherSelectedIndex == idx) { open(app) }
+                                    }
+                                    item(key = "pinned-divider", span = { GridItemSpan(maxLineSpan) }) {
+                                        HorizontalDivider(
+                                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                                            color = colors.outlineVariant.copy(alpha = 0.55f),
+                                        )
+                                    }
+                                }
+                                itemsIndexed(apps, key = { _, app -> app.packageName }) { idx, app ->
+                                    val flatIdx = pinnedApps.size + idx
+                                    AppCell(app, selected = launcherSelectedIndex == flatIdx) { open(app) }
+                                }
                             }
                         }
                     }
 
-                    // Win11 / KDE Plasma Launcher Footer Bar
-                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.3f))
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(colors.surfaceContainerLow)
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            Modifier.size(34.dp).clip(CircleShape).background(colors.primaryContainer),
-                            contentAlignment = Alignment.Center,
+                    // Bottom "Search in Google" card whenever filtering with search
+                    AnimatedVisibility(visible = query.isNotBlank()) {
+                        val googleSelected = launcherSelectedIndex == googleSelectableIdx && googleSelectableIdx >= 0
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 14.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (googleSelected) colors.primaryContainer else colors.secondaryContainer)
+                                .then(if (googleSelected) Modifier.border(2.dp, colors.primary, RoundedCornerShape(18.dp)) else Modifier)
+                                .clickable { openGoogleSearch(query) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Sym("desktop_windows", colors.onPrimaryContainer, 18.dp, filled = true)
+                            Box(
+                                Modifier.size(36.dp).clip(CircleShape)
+                                    .background(if (googleSelected) colors.primary else colors.onSecondaryContainer.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Sym("search", if (googleSelected) colors.onPrimary else colors.onSecondaryContainer, 20.dp)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Search \"$query\" in Google",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "Opens in Chrome",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = (if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer).copy(alpha = 0.78f),
+                                )
+                            }
+                            Sym("open_in_new", if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer, 18.dp)
                         }
-                        Column(Modifier.weight(1f)) {
-                            Text(android.os.Build.MODEL, style = MaterialTheme.typography.labelLarge, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Vdex Book", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
-                        }
-                        BookIconButton("widgets", { launcher.dismissPopup(); host.openWidgetGallery() }, size = 36.dp, container = colors.surfaceContainerHigh, tint = colors.onSurface)
-                        BookIconButton("settings", { launcher.dismissPopup(); host.openBookSettings(null) }, size = 36.dp, container = colors.surfaceContainerHigh, tint = colors.onSurface)
-                        BookIconButton("power_settings_new", {
-                            launcher.dismissPopup()
-                            chrome.openBookPanel("power", RectF())
-                        }, size = 36.dp, container = colors.primaryContainer, tint = colors.onPrimaryContainer)
                     }
                 }
             }
@@ -1530,11 +1766,15 @@ internal class BookUi(
     }
 
     private fun appMenu(app: PlasmaApp, x: Float, y: Float) {
+        val menuPinned = app.packageName in launcherPinned
         val pinned = launcher.isPinned(app.packageName)
         val onDesktop = shortcuts.any { it.packageName == app.packageName }
         launcher.showMenu(listOf(
             MenuItem(app.label, header = true),
             MenuItem(tr("uiOpen"), Glyph.OPEN_EXTERNAL) { launcher.launch(app.packageName) },
+            MenuItem(if (menuPinned) "Unpin" else "Pin", Glyph.PIN, checked = menuPinned) {
+                launcherPinned = BookStore.toggleLauncherPinned(context, app.packageName)
+            },
             MenuItem(if (pinned) tr("uiUnpinFromTaskbar") else tr("uiPinToTaskbar"), Glyph.PIN) {
                 launcher.setPinned(app.packageName, !pinned)
                 refresh()
@@ -1547,19 +1787,26 @@ internal class BookUi(
     }
 
     @Composable
-    private fun AppCell(app: PlasmaApp, open: () -> Unit) {
+    private fun AppCell(app: PlasmaApp, selected: Boolean = false, open: () -> Unit) {
         var hovered by remember { mutableStateOf(false) }
         val colors = MaterialTheme.colorScheme
         val dragged = (drag?.item as? BookDragItem.App)?.app?.packageName == app.packageName
         val hoverScale by animateFloatAsState(
-            if (hovered) 1.07f else 1f,
+            if (hovered || selected) 1.07f else 1f,
             if (expressiveMotion) spring(dampingRatio = 0.6f, stiffness = 900f) else snap(),
             label = "app-cell-scale",
         )
-        val pinned = launcher.isPinned(app.packageName)
+        val pinned = launcher.isPinned(app.packageName) || app.packageName in launcherPinned
         Column(
             Modifier.padding(4.dp).clip(RoundedCornerShape(20.dp))
-                .background(if (hovered) colors.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
+                .background(
+                    when {
+                        selected -> colors.primaryContainer
+                        hovered -> colors.secondaryContainer.copy(alpha = 0.55f)
+                        else -> Color.Transparent
+                    }
+                )
+                .then(if (selected) Modifier.border(2.dp, colors.primary, RoundedCornerShape(20.dp)) else Modifier)
                 .alpha(if (dragged) .35f else 1f)
                 .pointerButtons(onHover = { hovered = it })
                 .bookDrag(item = { BookDragItem.App(app) }, onTap = open, onMenu = { x, y -> appMenu(app, x, y) },
@@ -2057,6 +2304,13 @@ internal class BookUi(
     private fun updateBookFocus() = chrome.setBookFocus(bookWindows.any { !it.minimized })
 
     val hasWindows: Boolean get() = bookWindows.any { !it.minimized }
+
+    fun closeActiveBookWindow(): Boolean {
+        val top = bookWindows.lastOrNull { !it.minimized } ?: return false
+        bookWindows.remove(top)
+        updateBookFocus()
+        return true
+    }
 
     private fun windowTitle(kind: String) =
         if (kind == "settings") "Vdex Book settings" else tr("uiWidgets")

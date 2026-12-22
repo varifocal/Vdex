@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-class AppInfoPage extends StatelessWidget {
+class AppInfoPage extends StatefulWidget {
   const AppInfoPage({
     required this.bridge,
     required this.appVersion,
@@ -18,6 +18,8 @@ class AppInfoPage extends StatelessWidget {
     this.onExperimentalFeaturesChanged,
     this.receivePreReleases = false,
     this.onReceivePreReleasesChanged,
+    this.vdexDisplayUnlocked = false,
+    this.onVdexDisplayUnlocked,
     super.key,
   });
 
@@ -39,50 +41,104 @@ class AppInfoPage extends StatelessWidget {
 
   /// Null where updates do not come from GitHub releases (the Play build).
   final ValueChanged<bool>? onReceivePreReleasesChanged;
+  final bool vdexDisplayUnlocked;
+  final VoidCallback? onVdexDisplayUnlocked;
+
+  @override
+  State<AppInfoPage> createState() => _AppInfoPageState();
+}
+
+class _AppInfoPageState extends State<AppInfoPage> {
+  int _logoTapCount = 0;
+  late bool _displayUnlocked = widget.vdexDisplayUnlocked;
+
+  Future<void> _onLogoTapped() async {
+    if (_displayUnlocked) {
+      M3ESnackbar.show(context, message: 'Vdex Display is already unlocked');
+      return;
+    }
+    _logoTapCount++;
+    final remaining = 10 - _logoTapCount;
+    if (remaining <= 0) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('vdex_display_unlocked', true);
+      if (!mounted) return;
+      setState(() => _displayUnlocked = true);
+      widget.onVdexDisplayUnlocked?.call();
+      M3ESnackbar.show(
+        context,
+        message: 'Vdex Display permanently unlocked',
+      );
+    } else if (_logoTapCount >= 5) {
+      M3ESnackbar.show(
+        context,
+        message: '$remaining more tap${remaining == 1 ? '' : 's'} to unlock Vdex Display',
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final colors = Theme.of(context).colorScheme;
+    final displayVersion =
+        widget.appVersion.isEmpty ? '1.0-public' : widget.appVersion;
     final content = ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
       children: [
         M3ECard(
           variant: M3ECardVariant.filled,
-          borderRadius: BorderRadius.circular(20),
-          padding: const EdgeInsets.all(16),
+          color: colors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(28),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
           child: Column(
             children: [
-              const VdexLogoMark(
-                size: 96,
-                badged: true,
-                borderRadius: 24,
+              GestureDetector(
+                onTap: _onLogoTapped,
+                child: const VdexLogoMark(
+                  size: 92,
+                  badged: true,
+                  borderRadius: 24,
+                ),
               ),
               const SizedBox(height: 16),
-              Text(
-                currentLocalizations().appName,
-                style: Theme.of(context).textTheme.headlineMedium,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  DextopStatusPill(
+                    label: displayVersion,
+                    containerColor: colors.primaryContainer,
+                    contentColor: colors.onPrimaryContainer,
+                  ),
+                  DextopStatusPill(
+                    label: 'AGPL-3.0',
+                    containerColor: colors.secondaryContainer,
+                    contentColor: colors.onSecondaryContainer,
+                  ),
+                  if (_displayUnlocked)
+                    DextopStatusPill(
+                      label: 'Display Unlocked',
+                      containerColor: colors.tertiaryContainer,
+                      contentColor: colors.onTertiaryContainer,
+                    ),
+                ],
               ),
-              const SizedBox(height: 6),
-              if (updateAvailable)
+              if (widget.updateAvailable) ...[
+                const SizedBox(height: 14),
                 M3EButton.tonal(
-                  onPressed: onShowUpdate,
+                  onPressed: widget.onShowUpdate,
                   icon: const Icon(M3EIcons.system_update_alt_rounded),
                   label: Text(l.updateAvailable),
-                )
-              else
-                Text(
-                  appVersion.isEmpty ? '—' : appVersion,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
                 ),
+              ],
             ],
           ),
         ),
         const SizedBox(height: 14),
         FutureBuilder<Map<String, dynamic>>(
-          future: bridge.status(),
+          future: widget.bridge.status(),
           builder: (context, snapshot) {
             final info = snapshot.data;
             final included = info?['embeddedPrivilegeIncluded'] == true;
@@ -92,7 +148,8 @@ class AppInfoPage extends StatelessWidget {
             final notifications = info?['embeddedNotificationGranted'] == true;
             return M3ECard(
               variant: M3ECardVariant.filled,
-              borderRadius: BorderRadius.circular(20),
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(24),
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -155,37 +212,43 @@ class AppInfoPage extends StatelessWidget {
         DextopGroup(
           children: [
             M3EListItem(
-              leading: checking
+              leading: widget.checking
                   ? const SizedBox.square(
                       dimension: 24,
                       child: M3ELoadingIndicator(size: 24),
                     )
                   : Icon(
-                      updateAvailable
+                      widget.updateAvailable
                           ? M3EIcons.system_update_alt_rounded
                           : M3EIcons.update_rounded,
                     ),
               headline: l.checkForUpdates,
-              supportingText: checking
+              supportingText: widget.checking
                   ? l.checkingForUpdates
-                  : updateAvailable
+                  : widget.updateAvailable
                   ? l.updateAvailable
-                  : checkError != null
+                  : widget.checkError != null
                   ? l.updateCheckFailed
-                  : checkSucceeded
+                  : widget.checkSucceeded
                   ? l.upToDate
                   : l.updateNotChecked,
               trailing: const Icon(M3EIcons.refresh_rounded),
-              enabled: !checking,
-              onTap: checking ? null : onCheck,
+              enabled: !widget.checking,
+              onTap: widget.checking ? null : widget.onCheck,
             ),
-            if (onReceivePreReleasesChanged != null)
+            if (widget.onReceivePreReleasesChanged != null)
               DextopToggle(
                 icon: M3EIcons.science_outlined,
-                value: receivePreReleases,
-                onChanged: onReceivePreReleasesChanged,
-                title: inlineText(Localizations.localeOf(context), 'uiReceivePreReleases'),
-                subtitle: inlineText(Localizations.localeOf(context), 'uiReceivePreReleasesDescription'),
+                value: widget.receivePreReleases,
+                onChanged: widget.onReceivePreReleasesChanged,
+                title: inlineText(
+                  Localizations.localeOf(context),
+                  'uiReceivePreReleases',
+                ),
+                subtitle: inlineText(
+                  Localizations.localeOf(context),
+                  'uiReceivePreReleasesDescription',
+                ),
               ),
           ],
         ),
@@ -193,35 +256,37 @@ class AppInfoPage extends StatelessWidget {
         DextopGroup(
           children: [
             M3EListItem(
-              leading: const Icon(M3EIcons.code_rounded),
-              headline: currentLocalizations().uiGitHub,
-              supportingText: currentLocalizations().uiGitHubRepository,
-              trailing: const Icon(M3EIcons.open_in_new_rounded),
-              onTap: () => bridge.openUrl('https://github.com/varifocal/Vdex'),
-            ),
-            M3EListItem(
-              leading: const Icon(M3EIcons.description_outlined),
-              headline: l.licenses,
-              supportingText: l.licensesDescription,
-              onTap: () => showLicensePage(
-                context: context,
-                applicationName: currentLocalizations().appName,
-                applicationVersion: appVersion,
-                applicationIcon: const VdexLogoMark(
-                  size: 64,
-                  badged: true,
-                  borderRadius: 18,
+              leading: const Icon(M3EIcons.groups_outlined),
+              headline: 'Credits & open source',
+              supportingText:
+                  'Authors, upstream project, game input mapper, and library licenses',
+              trailing: const Icon(M3EIcons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push(
+                dextopRoute<void>(
+                  _CreditsPage(
+                    bridge: widget.bridge,
+                    appVersion: displayVersion,
+                  ),
                 ),
               ),
+            ),
+            M3EListItem(
+              leading: const Icon(M3EIcons.code_rounded),
+              headline: currentLocalizations().uiGitHub,
+              supportingText: 'github.com/varifocal/Vdex',
+              trailing: const Icon(M3EIcons.open_in_new_rounded),
+              onTap: () =>
+                  widget.bridge.openUrl('https://github.com/varifocal/Vdex'),
             ),
             M3EListItem(
               leading: const Icon(M3EIcons.article_outlined),
               headline: currentLocalizations().diagnosticLog,
               supportingText: currentLocalizations().diagnosticLogDescription,
+              trailing: const Icon(M3EIcons.chevron_right_rounded),
               onTap:
-                  onOpenDiagnosticLog ??
+                  widget.onOpenDiagnosticLog ??
                   () => Navigator.of(context).push(
-                    dextopRoute<void>(_DiagnosticLogPage(bridge: bridge)),
+                    dextopRoute<void>(_DiagnosticLogPage(bridge: widget.bridge)),
                   ),
             ),
           ],
@@ -232,14 +297,15 @@ class AppInfoPage extends StatelessWidget {
             M3EListItem(
               leading: const Icon(M3EIcons.science_outlined),
               headline: currentLocalizations().uiExperimentalFeatures,
+              trailing: const Icon(M3EIcons.chevron_right_rounded),
               onTap: () => Navigator.of(context).push(
                 dextopRoute<void>(
                   _ExperimentalFeaturesPage(
-                    bridge: bridge,
-                    isRunning: isRunning,
-                    showSamsungSettings: showSamsungSettings,
-                    onOpenSamsungSettings: onOpenSamsungSettings,
-                    onChanged: onExperimentalFeaturesChanged,
+                    bridge: widget.bridge,
+                    isRunning: widget.isRunning,
+                    showSamsungSettings: widget.showSamsungSettings,
+                    onOpenSamsungSettings: widget.onOpenSamsungSettings,
+                    onChanged: widget.onExperimentalFeaturesChanged,
                   ),
                 ),
               ),
@@ -248,7 +314,7 @@ class AppInfoPage extends StatelessWidget {
         ),
       ],
     );
-    return embedded
+    return widget.embedded
         ? content
         : Scaffold(
             backgroundColor: colors.surface,
@@ -258,6 +324,164 @@ class AppInfoPage extends StatelessWidget {
             ),
             body: content,
           );
+  }
+}
+
+class _CreditsPage extends StatelessWidget {
+  const _CreditsPage({
+    required this.bridge,
+    required this.appVersion,
+  });
+
+  final NativeBridge bridge;
+  final String appVersion;
+
+  static const _authors = <(String, String, String, String)>[
+    (
+      'varifocal',
+      'Creator & Maintainer — Desktop shell overhaul, Game Capture, native C++20 input & M3E redesign',
+      'AGPL-3.0-or-later',
+      'https://github.com/varifocal/Vdex',
+    ),
+    (
+      'NarYuki (n4tsu)',
+      'Original Upstream Author — Dextop virtual display architecture & core Shizuku runtime',
+      'GPL-3.0 / AGPL-3.0',
+      'https://github.com/n4tsu',
+    ),
+    (
+      'KeySync & XtMapper',
+      'Game Input & Touch Mapper inspiration — evdev mouse capture, crosshair aim & touch mapping concepts',
+      'Open Source',
+      'https://github.com/Xtr126/XtMapper',
+    ),
+  ];
+
+  static const _dependencies = <(String, String, String)>[
+    ('Flutter & Dart SDK', 'Cross-platform UI runtime & Material engine', 'BSD-3-Clause'),
+    ('Jetpack Compose & Material 3 Expressive', 'androidx.compose.material3 — native Book desktop UI', 'Apache-2.0'),
+    ('material_3_expressive & material_ui', 'Expressive M3 components & adaptive typography', 'MIT / Apache-2.0'),
+    ('Shizuku API & Provider', 'dev.rikka.shizuku — non-root privileged Binder IPC', 'Apache-2.0'),
+    ('LSPosed HiddenApiBypass', 'org.lsposed.hiddenapibypass — Android hidden API access', 'Apache-2.0'),
+    ('AndroidX Window, AppCompat & Media3', 'Display windowing, compatibility & media muxer', 'Apache-2.0'),
+    ('JmDNS', 'org.jmdns — zero-configuration LAN service discovery', 'Apache-2.0'),
+    ('shared_preferences & intl', 'Persistent preferences and multi-locale formatting', 'BSD-3-Clause'),
+    ('archive, file_picker & share_plus', 'Diagnostic bundle export & system share sheet', 'MIT / BSD-3-Clause'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Scaffold(
+      backgroundColor: colors.surface,
+      appBar: M3EAppBar.top(
+        automaticallyImplyLeading: true,
+        titleText: 'Credits & open source',
+      ),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 820),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+            children: [
+              M3ECard(
+                variant: M3ECardVariant.filled,
+                color: colors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(24),
+                padding: const EdgeInsets.all(20),
+                child: Row(
+                  children: [
+                    const VdexLogoMark(
+                      size: 56,
+                      badged: true,
+                      borderRadius: 16,
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Release $appVersion',
+                            style: textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Free and open-source software licensed under GNU AGPL-3.0-or-later.',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const DextopSection('Authors & Acknowledgements'),
+              DextopGroup(
+                color: colors.surfaceContainerLow,
+                children: [
+                  for (final (name, role, license, url) in _authors)
+                    M3EListItem(
+                      leading: const Icon(M3EIcons.person_outline_rounded),
+                      headline: name,
+                      supportingText: role,
+                      supportingMaxLines: 3,
+                      trailing: DextopStatusPill(
+                        label: license,
+                        containerColor: colors.secondaryContainer,
+                        contentColor: colors.onSecondaryContainer,
+                      ),
+                      onTap: () => bridge.openUrl(url),
+                    ),
+                ],
+              ),
+              const DextopSection('Open Source Dependencies'),
+              DextopGroup(
+                color: colors.surfaceContainerLow,
+                children: [
+                  for (final (name, desc, license) in _dependencies)
+                    M3EListItem(
+                      leading: const Icon(M3EIcons.extension_outlined),
+                      headline: name,
+                      supportingText: desc,
+                      supportingMaxLines: 2,
+                      trailing: DextopStatusPill(
+                        label: license,
+                        containerColor: colors.surfaceContainerHighest,
+                        contentColor: colors.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              M3EButton.tonal(
+                size: M3EButtonSize.md,
+                onPressed: () => showLicensePage(
+                  context: context,
+                  applicationName: '',
+                  applicationVersion: appVersion,
+                  applicationIcon: const VdexLogoMark(
+                    size: 64,
+                    badged: true,
+                    borderRadius: 18,
+                  ),
+                ),
+                icon: const Icon(M3EIcons.description_outlined),
+                label: Text(l.licenses),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
