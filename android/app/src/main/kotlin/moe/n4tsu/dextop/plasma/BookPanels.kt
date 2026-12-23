@@ -1116,6 +1116,13 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         val down = awaitFirstDown()
                         down.consume()
                         latestSeek((down.position.x / widthPx).coerceIn(0f, 1f))
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            latestSeek((change.position.x / widthPx).coerceIn(0f, 1f))
+                        }
                     }
                 },
         ) {

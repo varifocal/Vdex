@@ -324,7 +324,7 @@ internal class BookUi(
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) revealDock()
                 false
             }
-        }.also { root.addView(it, FrameLayout.LayoutParams(-1, (3 * density).toInt(), android.view.Gravity.BOTTOM or android.view.Gravity.START)) }
+        }.also { root.addView(it, FrameLayout.LayoutParams(-1, (12 * density).toInt(), android.view.Gravity.BOTTOM or android.view.Gravity.START)) }
         BookStore.listen(context, storeListener)
         handler.post(poll)
         refresh()
@@ -1279,8 +1279,15 @@ internal class BookUi(
                             return@awaitEachGesture
                         }
                         val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            while (awaitPointerEvent().changes.any { it.pressed }) Unit
-                            true
+                            while (true) {
+                                val e = awaitPointerEvent()
+                                val c = e.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                                if (!c.pressed) return@withTimeoutOrNull true
+                                if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                    return@withTimeoutOrNull false
+                                }
+                            }
+                            @Suppress("UNREACHABLE_CODE") true
                         }
                         if (released == null) chrome.openBookPanel("taskbar", RectF(x - 1, bar.top, x + 1, bar.top))
                     }
@@ -1326,8 +1333,8 @@ internal class BookUi(
                 if (taskbarShowDesktopBtn) {
                     var peekHovered by remember { mutableStateOf(false) }
                     Box(
-                        Modifier.width(12.dp).fillMaxHeight().padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                        Modifier.width(28.dp).fillMaxHeight().padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(if (peekHovered) colors.onSurface.copy(alpha = 0.14f) else Color.Transparent)
                             .pointerButtons(onHover = { peekHovered = it })
                             .clickable { panel.onShowDesktopClicked() },
@@ -2516,6 +2523,7 @@ internal class BookUi(
                         Column(Modifier.width(220.dp).clip(RoundedCornerShape(20.dp))
                             .background(if (on) colors.secondaryContainer else Color.Transparent)
                             .border(if (on) 3.dp else 0.dp, if (on) colors.primary else Color.Transparent, RoundedCornerShape(20.dp))
+                            .clickable { selected = i }
                             .padding(10.dp)) {
                             Box(Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerHighest),
                                 contentAlignment = Alignment.Center) {

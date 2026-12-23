@@ -385,6 +385,8 @@ internal class V2WindowView(
             .start()
     }
 
+    private var fullscreenRevealDownY = -1f
+
     private fun handleFullscreenTopEdgeHover(event: MotionEvent) {
         if (!window.fullscreen) return
         val action = event.actionMasked
@@ -416,6 +418,41 @@ internal class V2WindowView(
                     removeCallbacks(fullscreenHideRunnable)
                     postDelayed(fullscreenHideRunnable, 400L)
                 }
+            }
+        }
+    }
+
+    private fun handleFullscreenTopEdgeTouch(event: MotionEvent) {
+        if (!window.fullscreen) {
+            fullscreenRevealDownY = -1f
+            return
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!fullscreenBarRevealed && event.y <= grip + 12 * density) {
+                    fullscreenRevealDownY = event.y
+                } else {
+                    fullscreenRevealDownY = -1f
+                    if (fullscreenBarRevealed && event.y > grip + titleHeight + 12 * density) {
+                        removeCallbacks(fullscreenHideRunnable)
+                        postDelayed(fullscreenHideRunnable, 250L)
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (fullscreenRevealDownY >= 0f && !fullscreenBarRevealed &&
+                    event.y - fullscreenRevealDownY > 18 * density
+                ) {
+                    fullscreenRevealDownY = -1f
+                    removeCallbacks(fullscreenRevealRunnable)
+                    fullscreenRevealPending = false
+                    fullscreenRevealRunnable.run()
+                    removeCallbacks(fullscreenHideRunnable)
+                    postDelayed(fullscreenHideRunnable, 3_500L)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                fullscreenRevealDownY = -1f
             }
         }
     }
@@ -465,6 +502,7 @@ internal class V2WindowView(
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (window.minimized) return false
+        handleFullscreenTopEdgeTouch(event)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             capturesFramePointer = isFramePoint(event.x, event.y)
             framePointerDevice = event.deviceId
@@ -648,7 +686,7 @@ internal class V2TitleBar(
     private fun buttonRect(button: Button): RectF = fillButtonRect(button, RectF())
 
     private fun buttonAt(x: Float, y: Float): Button? = buttons.firstOrNull { button ->
-        fillButtonRect(button, hitRect).apply { inset(-dp(3f), -dp(6f)) }.contains(x, y)
+        fillButtonRect(button, hitRect).apply { inset(-dp(2f), -dp(8f)) }.contains(x, y)
     }
 
     private fun animateHover() {
@@ -861,7 +899,11 @@ internal class V2TitleBar(
                 val activeBtn = pressed
                 if (activeBtn != null) {
                     val stillInside = fillButtonRect(activeBtn, hitRect).apply { inset(-dp(6f), -dp(8f)) }.contains(event.x, event.y)
-                    if (!stillInside) { pressed = null; invalidate() }
+                    if (!stillInside) {
+                        removeCallbacks(snapMenu)
+                        pressed = null
+                        invalidate()
+                    }
                     return true
                 }
                 if (!dragging && (kotlin.math.abs(event.rawX - downX) > slop || kotlin.math.abs(event.rawY - downY) > slop)) {
@@ -900,6 +942,7 @@ internal class V2TitleBar(
                 dragging = false
             }
             MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(snapMenu)
                 if (dragging) host.endMove(window, event.rawX, event.rawY)
                 pressed = null
                 dragging = false
