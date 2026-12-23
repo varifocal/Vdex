@@ -528,9 +528,6 @@ internal class V2WindowView(
         if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || isFramePoint(event.x, event.y)) {
             host.releaseWindowInputFocus()
         }
-        if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER && host.focusFollowsMouse() && !host.isActive(window)) {
-            host.activate(window)
-        }
         handleFullscreenTopEdgeHover(event)
         if (frameMouseEvent(event)) return true
         super.dispatchHoverEvent(event)

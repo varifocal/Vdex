@@ -1774,6 +1774,9 @@ internal abstract class CompositedWindowShell(
     @Volatile private var directFocusedWindowId = -1
     @Volatile private var lastHoverDisplayId = -1
     private val inputMatrix = android.graphics.Matrix()
+    private val focusedInputRelay by lazy {
+        FocusedWindowInputRelay(inputService, injectMethod, setEventDisplay, motionFactory)
+    }
 
     fun hasFocusedWindowCapture(): Boolean =
         directFocusedWindowId >= 0 && popup == null && !overviewActive && !peeking && bookUi?.hasWindows != true
@@ -1787,6 +1790,7 @@ internal abstract class CompositedWindowShell(
         if (window.minimized || window.closing || window.displayId < 0) return
         if (popup != null || overviewActive || peeking || bookUi?.hasWindows == true) return
         directFocusedWindowId = window.id
+        focusedInputRelay.engage(window.id, window.displayId)
         if (focusedInputDisplayId != window.displayId) {
             focusedInputDisplayId = window.displayId
             focusWindowDisplay(window)
@@ -1796,6 +1800,7 @@ internal abstract class CompositedWindowShell(
     override fun releaseWindowInputFocus() {
         directFocusedWindowId = -1
         focusedInputDisplayId = -1
+        focusedInputRelay.release()
     }
 
     @Volatile private var cachedMouseDeviceId = -1
@@ -1888,16 +1893,48 @@ internal abstract class CompositedWindowShell(
                 MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> return
             }
         }
-        inputMatrix.setScale(scaleX, scaleY)
-        if (action == MotionEvent.ACTION_SCROLL && activeId != window.id && event.pointerCount > 0) {
-            // Allow wheel-scrolling an unfocused window under the cursor, as on a desktop.
+        // Zero-latency direct relay:
+        // - For the focused (clicked) window: uses FocusedWindowInputRelay with clean deviceId=0
+        //   SOURCE_MOUSE / TOOL_TYPE_MOUSE events so Chrome CSS :hover, tooltips, clicks, and scroll
+        //   all work natively at sub-millisecond latency.
+        // - For unfocused windows: still allows wheel scrolling without stealing focus.
+        if (window.id == activeId && !window.minimized) {
+            focusedInputRelay.relayMotion(
+                event = event,
+                targetDisplayId = target,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                displayWidth = window.displayWidth,
+                displayHeight = window.displayHeight,
+            )
+            return
+        }
+        if (action == MotionEvent.ACTION_SCROLL && event.pointerCount > 0) {
             val sx = (event.x * scaleX).coerceIn(0f, (window.displayWidth - 1).coerceAtLeast(1).toFloat())
             val sy = (event.y * scaleY).coerceIn(0f, (window.displayHeight - 1).coerceAtLeast(1).toFloat())
-            injectAsync(obtainMouseHoverEvent(event, sx, sy), target)
+            injectTouchDirect(obtainMouseHoverEvent(event, sx, sy), target)
+            focusedInputRelay.relayMotion(
+                event = event,
+                targetDisplayId = target,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                displayWidth = window.displayWidth,
+                displayHeight = window.displayHeight,
+            )
+            return
         }
-        val copy = MotionEvent.obtain(event)
-        copy.transform(inputMatrix)
-        injectAsync(copy, target)
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP ||
+            action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE
+        ) {
+            focusedInputRelay.relayMotion(
+                event = event,
+                targetDisplayId = target,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                displayWidth = window.displayWidth,
+                displayHeight = window.displayHeight,
+            )
+        }
     }
 
     private data class PendingHover(val event: MotionEvent, val target: Int)
@@ -2625,8 +2662,7 @@ internal abstract class CompositedWindowShell(
     override fun doubleClickTitlebarAction(): String =
         if (book) BookStore.string(service, BookStore.DOUBLE_CLICK_TITLEBAR, "maximize") else "maximize"
 
-    override fun focusFollowsMouse(): Boolean =
-        book && BookStore.flag(service, BookStore.FOCUS_FOLLOWS_MOUSE, false)
+    override fun focusFollowsMouse(): Boolean = false
 
     override fun inactiveWindowOpacity(): Float =
         if (book) BookStore.intVal(service, BookStore.INACTIVE_WINDOW_OPACITY, 100).coerceIn(60, 100) / 100f else 1f

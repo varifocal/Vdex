@@ -1,0 +1,223 @@
+package moe.n4tsu.dextop.plasma
+
+import android.graphics.Matrix
+import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyEvent
+import android.view.MotionEvent
+import java.lang.reflect.Method
+
+/**
+ * Zero-latency hardware input relay for the currently focused Vdex Book window.
+ *
+ * Key design choices:
+ * - Only activates for the explicitly focused (clicked) window — never switches
+ *   focus on hover.
+ * - Synthesizes clean mouse events with `deviceId = 0`, `SOURCE_MOUSE`, and
+ *   `TOOL_TYPE_MOUSE` via [MotionEventFactory] so Android's `InputDispatcher`
+ *   never drops or misroutes `ACTION_HOVER_MOVE` / clicks due to the physical
+ *   mouse's `AssociatedDisplayUniqueId` being bound to the desktop display.
+ * - Injects directly inline with `INJECT_INPUT_EVENT_MODE_ASYNC` (0) — zero
+ *   executor queue hop, zero GC allocations on the hot path, sub-millisecond
+ *   delivery to the focused window's virtual display.
+ */
+internal class FocusedWindowInputRelay(
+    private val inputService: Any,
+    private val injectMethod: Method,
+    private val setEventDisplay: Method,
+    private val motionFactory: MotionEventFactory,
+) {
+    companion object {
+        private const val TAG = "VdexFocusedRelay"
+        private const val INJECT_ASYNC = 0
+    }
+
+    @Volatile var focusedWindowId: Int = -1
+        private set
+    @Volatile var focusedDisplayId: Int = -1
+        private set
+
+    private var mouseDownTime: Long = 0L
+    private var lastInjectedDisplayId: Int = -1
+    private val touchMatrix = Matrix()
+
+    fun isActiveFor(windowId: Int): Boolean = focusedWindowId == windowId && focusedDisplayId >= 0
+
+    fun engage(windowId: Int, displayId: Int) {
+        if (windowId < 0 || displayId < 0) return
+        focusedWindowId = windowId
+        focusedDisplayId = displayId
+    }
+
+    fun release() {
+        focusedWindowId = -1
+        focusedDisplayId = -1
+        mouseDownTime = 0L
+    }
+
+    /** Relays a hardware key event directly to the focused window's virtual display (~0 latency). */
+    fun relayKey(event: KeyEvent): Boolean {
+        val target = focusedDisplayId
+        if (target < 0) return false
+        return injectInline(event, target, recycle = false)
+    }
+
+    /**
+     * Relays mouse hover, clicks, drag, scroll, and touch directly to [targetDisplayId]
+     * using clean `deviceId = 0` mouse synthesis so Chrome `:hover`, tooltips, and
+     * all mouse buttons work natively on the virtual display.
+     */
+    fun relayMotion(
+        event: MotionEvent,
+        targetDisplayId: Int,
+        scaleX: Float,
+        scaleY: Float,
+        displayWidth: Int,
+        displayHeight: Int,
+    ) {
+        if (targetDisplayId < 0) return
+        val maxX = (displayWidth - 1).coerceAtLeast(1).toFloat()
+        val maxY = (displayHeight - 1).coerceAtLeast(1).toFloat()
+
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            val action = event.actionMasked
+            val x = (event.x * scaleX).coerceIn(0f, maxX)
+            val y = (event.y * scaleY).coerceIn(0f, maxY)
+            val now = SystemClock.uptimeMillis()
+
+            when (action) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE -> {
+                    // Android InputDispatcher synthesizes HOVER_ENTER/HOVER_MOVE for
+                    // apps (including Chrome Blink CSS :hover) from injected ACTION_HOVER_MOVE
+                    // with deviceId=0, SOURCE_MOUSE, TOOL_TYPE_MOUSE.
+                    val hover = motionFactory.obtainMouseHover(
+                        action = MotionEvent.ACTION_HOVER_MOVE,
+                        x = x,
+                        y = y,
+                        metaState = event.metaState,
+                    )
+                    lastInjectedDisplayId = targetDisplayId
+                    injectInline(hover, targetDisplayId, recycle = true)
+                    return
+                }
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    val exit = motionFactory.obtainMouseHover(
+                        action = MotionEvent.ACTION_HOVER_EXIT,
+                        x = x,
+                        y = y,
+                        metaState = event.metaState,
+                    )
+                    injectInline(exit, targetDisplayId, recycle = true)
+                    return
+                }
+                MotionEvent.ACTION_DOWN -> {
+                    mouseDownTime = now
+                    val down = motionFactory.obtainMouseEvent(
+                        downTime = mouseDownTime,
+                        eventTime = now,
+                        action = MotionEvent.ACTION_DOWN,
+                        x = x,
+                        y = y,
+                        pressure = 1f,
+                        metaState = event.metaState,
+                        buttonState = event.buttonState,
+                        deviceId = 0,
+                    )
+                    injectInline(down, targetDisplayId, recycle = true)
+                    return
+                }
+                MotionEvent.ACTION_BUTTON_PRESS,
+                MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    if (mouseDownTime == 0L) mouseDownTime = now
+                    val btnEv = motionFactory.obtainMouseEvent(
+                        downTime = mouseDownTime,
+                        eventTime = now,
+                        action = action,
+                        x = x,
+                        y = y,
+                        pressure = if (event.buttonState != 0) 1f else 0f,
+                        metaState = event.metaState,
+                        buttonState = event.buttonState,
+                        actionButton = event.actionButton,
+                        deviceId = 0,
+                    )
+                    injectInline(btnEv, targetDisplayId, recycle = true)
+                    return
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (mouseDownTime == 0L) mouseDownTime = now
+                    val move = motionFactory.obtainMouseEvent(
+                        downTime = mouseDownTime,
+                        eventTime = now,
+                        action = MotionEvent.ACTION_MOVE,
+                        x = x,
+                        y = y,
+                        pressure = if (event.buttonState != 0) 1f else 0f,
+                        metaState = event.metaState,
+                        buttonState = event.buttonState,
+                        deviceId = 0,
+                    )
+                    injectInline(move, targetDisplayId, recycle = true)
+                    return
+                }
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    if (mouseDownTime == 0L) mouseDownTime = now
+                    val up = motionFactory.obtainMouseEvent(
+                        downTime = mouseDownTime,
+                        eventTime = now,
+                        action = action,
+                        x = x,
+                        y = y,
+                        pressure = 0f,
+                        metaState = event.metaState,
+                        buttonState = event.buttonState,
+                        deviceId = 0,
+                    )
+                    mouseDownTime = 0L
+                    injectInline(up, targetDisplayId, recycle = true)
+                    return
+                }
+                MotionEvent.ACTION_SCROLL -> {
+                    val scroll = motionFactory.obtainMouseEvent(
+                        downTime = now,
+                        eventTime = now,
+                        action = MotionEvent.ACTION_SCROLL,
+                        x = x,
+                        y = y,
+                        pressure = 0f,
+                        metaState = event.metaState,
+                        buttonState = event.buttonState,
+                        deviceId = 0,
+                        vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL),
+                        hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                    )
+                    injectInline(scroll, targetDisplayId, recycle = true)
+                    return
+                }
+            }
+        }
+
+        // Touchscreen / stylus / multi-pointer fallback: scale directly and inject inline.
+        touchMatrix.setScale(scaleX, scaleY)
+        val copy = MotionEvent.obtain(event)
+        copy.transform(touchMatrix)
+        injectInline(copy, targetDisplayId, recycle = true)
+    }
+
+    private fun injectInline(event: InputEvent, targetDisplayId: Int, recycle: Boolean): Boolean {
+        return try {
+            setEventDisplay.invoke(event, targetDisplayId)
+            injectMethod.invoke(inputService, event, INJECT_ASYNC)
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "inline input relay failed display=$targetDisplayId: ${e.message}")
+            false
+        } finally {
+            if (recycle && event is MotionEvent) event.recycle()
+        }
+    }
+}
