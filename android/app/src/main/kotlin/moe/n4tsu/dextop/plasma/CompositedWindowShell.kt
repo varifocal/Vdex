@@ -514,8 +514,18 @@ internal abstract class CompositedWindowShell(
     }
     /** Applications in Auto keep their own zoom, applied as the density of their display. */
     private fun densityFor(window: V2Window): Int {
-        if (!autoMode) return densityDpi
-        return (densityDpi * autoUiPrefs.getFloat("scale:${window.packageName}", 1f)).roundToInt().coerceAtLeast(72)
+        if (autoMode) {
+            return (densityDpi * autoUiPrefs.getFloat("scale:${window.packageName}", 1f)).roundToInt().coerceAtLeast(72)
+        }
+        if (outputs.size >= 2 && !window.frame.isEmpty) {
+            val primary = primaryOutput()
+            val out = outputOf(window.frame)
+            if (out != primary && primary.height() > 0 && out.height() > 0) {
+                val scale = (out.height().toFloat() / primary.height().toFloat()).coerceIn(0.55f, 1.5f)
+                return (densityDpi * scale).roundToInt().coerceIn(120, 480)
+            }
+        }
+        return densityDpi
     }
     override fun autoScale(): Float? = activeAutoWindow()?.let { autoUiPrefs.getFloat("scale:${it.packageName}", 1f) }
     override fun setAutoScale(scale: Float) {
@@ -2389,8 +2399,11 @@ internal abstract class CompositedWindowShell(
             window.view.titleBar.invalidate()
         }
         moveOffset.set(rawX - window.frame.left, rawY - window.frame.top)
+        moveStartOutput = outputAt(rawX.roundToInt(), rawY.roundToInt())
         snapZone = TileZone.NONE
     }
+
+    private var moveStartOutput: Rect? = null
 
     override fun move(window: V2Window, rawX: Float, rawY: Float) {
         if (moving !== window) return
@@ -2436,32 +2449,62 @@ internal abstract class CompositedWindowShell(
     override fun endMove(window: V2Window, rawX: Float, rawY: Float) {
         if (moving !== window) return
         moving = null
+        val startOut = moveStartOutput
+        moveStartOutput = null
         snapPreview.show(null)
         val zone = snapZone
         snapZone = TileZone.NONE
 
-        // Cross-display window drag: if a secondary Vdex Display is connected and the user
-        // drops the window on the configured edge, move its Android task to that display.
-        val secDisplayId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
-        if (secDisplayId > 0 && secDisplayId != displayId && window.displayId >= 0) {
-            val output = outputAt(rawX.roundToInt(), rawY.roundToInt())
-            val edgeMargin = dp(28)
-            val crossedEdge = when (moe.n4tsu.dextop.display.VdexDisplayHost.secondaryPosition()) {
-                "left" -> rawX <= output.left + edgeMargin
-                "top" -> rawY <= output.top + edgeMargin
-                "bottom" -> rawY >= output.bottom - edgeMargin
-                else -> rawX >= output.right - edgeMargin
-            }
-            if (crossedEdge) {
-                val appDisplayId = window.displayId
-                wmExecutor.execute {
-                    val task = runCatching { bridge.tasks(appDisplayId).firstOrNull() }.getOrNull()
-                    if (task != null && bridge.moveTaskToDisplay(task, secDisplayId)) {
-                        runCatching { bridge.focusDisplay(secDisplayId) }
-                        root.post { closeWindowNow(window) }
-                    }
+        // Continuous extended Plasma desktop: when moving a window onto a different screen,
+        // automatically scale it proportionally so it has the same relative size on that screen.
+        if (outputs.size >= 2 && startOut != null && zone == TileZone.NONE) {
+            val destOut = outputAt(rawX.roundToInt(), rawY.roundToInt())
+            if (destOut != startOut && startOut.width() > 0 && startOut.height() > 0) {
+                val destArea = workAreaOf(destOut)
+                val scaleW = destOut.width().toFloat() / startOut.width().toFloat()
+                val scaleH = destOut.height().toFloat() / startOut.height().toFloat()
+                if (kotlin.math.abs(scaleW - 1f) > 0.04f || kotlin.math.abs(scaleH - 1f) > 0.04f) {
+                    val minW = minOf(dp(280), destArea.width())
+                    val minH = minOf(dp(180) + titleHeight, destArea.height())
+                    val newW = (window.frame.width() * scaleW).roundToInt().coerceIn(minW, destArea.width())
+                    val newH = (window.frame.height() * scaleH).roundToInt().coerceIn(minH, destArea.height())
+                    val newLeft = (rawX - newW * 0.5f).roundToInt()
+                        .coerceIn(destArea.left, (destArea.right - newW).coerceAtLeast(destArea.left))
+                    val newTop = (window.frame.top)
+                        .coerceIn(destArea.top, (destArea.bottom - newH).coerceAtLeast(destArea.top))
+                    animateFrame(window, Rect(newLeft, newTop, newLeft + newW, newTop + newH))
+                    updateOccludedDisplays()
+                    updatePanelFloat()
+                    return
+                } else {
+                    resizeWindowDisplay(window)
                 }
-                return
+            }
+        }
+
+        // Fallback standalone edge-drop transfer only when Plasma is NOT extended across displays.
+        if (outputs.size < 2) {
+            val secDisplayId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
+            if (secDisplayId > 0 && secDisplayId != displayId && window.displayId >= 0) {
+                val output = outputAt(rawX.roundToInt(), rawY.roundToInt())
+                val edgeMargin = dp(28)
+                val crossedEdge = when (moe.n4tsu.dextop.display.VdexDisplayHost.secondaryPosition()) {
+                    "left" -> rawX <= output.left + edgeMargin
+                    "top" -> rawY <= output.top + edgeMargin
+                    "bottom" -> rawY >= output.bottom - edgeMargin
+                    else -> rawX >= output.right - edgeMargin
+                }
+                if (crossedEdge) {
+                    val appDisplayId = window.displayId
+                    wmExecutor.execute {
+                        val task = runCatching { bridge.tasks(appDisplayId).firstOrNull() }.getOrNull()
+                        if (task != null && bridge.moveTaskToDisplay(task, secDisplayId)) {
+                            runCatching { bridge.focusDisplay(secDisplayId) }
+                            root.post { closeWindowNow(window) }
+                        }
+                    }
+                    return
+                }
             }
         }
 

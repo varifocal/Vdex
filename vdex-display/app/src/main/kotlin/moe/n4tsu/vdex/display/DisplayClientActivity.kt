@@ -53,6 +53,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -141,9 +143,12 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val phaseState = mutableStateOf(StreamPhase.CONNECTING)
     private val statusDetailState = mutableStateOf("Connecting…")
     private val hudVisibleState = mutableStateOf(true)
+    private val audioEnabledState = mutableStateOf(true)
     private val liveFpsState = mutableIntStateOf(0)
     private val liveBitrateMbpsState = mutableFloatStateOf(0f)
     private val liveResolutionState = mutableStateOf("")
+    private val pendingMoveTask = java.util.concurrent.atomic.AtomicReference<((DataOutputStream) -> Unit)?>(null)
+    private val moveDrainScheduled = AtomicBoolean(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -152,6 +157,7 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
         hostPassword = intent.getStringExtra("password")?.trim().orEmpty()
         mirrorMode = intent.getBooleanExtra("mirror", false)
         wantAudio = intent.getBooleanExtra("want_audio", true)
+        audioEnabledState.value = wantAudio
         requestedFps = intent.getIntExtra("target_fps", 0)
         usbOtgMode = intent.getBooleanExtra("usb_otg", false)
         hudVisibleState.value = intent.getBooleanExtra("show_hud", true)
@@ -192,9 +198,14 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                         statusDetail = statusDetailState.value,
                         hudVisible = hudVisibleState.value,
                         usbOtg = usbOtgMode,
+                        audioEnabled = audioEnabledState.value,
                         resolution = liveResolutionState.value,
                         fps = liveFpsState.intValue,
                         bitrateMbps = liveBitrateMbpsState.floatValue,
+                        onToggleAudio = {
+                            wantAudio = !wantAudio
+                            audioEnabledState.value = wantAudio
+                        },
                         onHideHud = { hudVisibleState.value = false },
                         onRequestIdr = { sendEncodedInput { VdexDisplayProtocol.writeRequestIdr(it) } },
                         onRetry = { retryStream() },
@@ -272,25 +283,44 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun sendEncodedInput(writer: (DataOutputStream) -> Unit) {
+    private fun writeInputFrameNow(writer: (DataOutputStream) -> Unit) {
         val out = outStream ?: return
-        if (!running.get() || inputSender.isShutdown) return
         val cipher = txInputCipher
         runCatching {
-            inputSender.execute {
-                runCatching {
-                    synchronized(out) {
-                        if (cipher != null) {
-                            inputScratchBuf.reset()
-                            writer(inputScratchDos)
-                            inputScratchDos.flush()
-                            VdexDisplayProtocol.writeEncryptedFrame(out, inputScratchBuf.toByteArray(), cipher)
-                        } else {
-                            writer(out)
-                        }
-                    }
+            synchronized(out) {
+                if (cipher != null) {
+                    inputScratchBuf.reset()
+                    writer(inputScratchDos)
+                    inputScratchDos.flush()
+                    VdexDisplayProtocol.writeEncryptedFrame(out, inputScratchBuf.toByteArray(), cipher)
+                } else {
+                    writer(out)
                 }
             }
+        }
+    }
+
+    private fun sendEncodedInput(coalesce: Boolean = false, writer: (DataOutputStream) -> Unit) {
+        if (outStream == null || !running.get() || inputSender.isShutdown) return
+        if (coalesce) {
+            pendingMoveTask.set(writer)
+            if (moveDrainScheduled.compareAndSet(false, true)) {
+                runCatching {
+                    inputSender.execute {
+                        moveDrainScheduled.set(false)
+                        val latest = pendingMoveTask.getAndSet(null) ?: return@execute
+                        writeInputFrameNow(latest)
+                    }
+                }.onFailure { moveDrainScheduled.set(false) }
+            }
+            return
+        }
+        // Flush any stale move before a discrete DOWN/UP/KEY event so clicks never lag behind moves.
+        pendingMoveTask.getAndSet(null)?.let { stale ->
+            runCatching { inputSender.execute { writeInputFrameNow(stale) } }
+        }
+        runCatching {
+            inputSender.execute { writeInputFrameNow(writer) }
         }
     }
 
@@ -320,7 +350,8 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
             val ny = (event.y / h).coerceIn(0f, 1f)
             val vs = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
             val hs = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
-            sendEncodedInput { VdexDisplayProtocol.writeMouse(it, action, buttons, nx, ny, vs, hs) }
+            val isMove = action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE
+            sendEncodedInput(coalesce = isMove) { VdexDisplayProtocol.writeMouse(it, action, buttons, nx, ny, vs, hs) }
         } else {
             val action = event.actionMasked
             val index = event.actionIndex
@@ -332,7 +363,9 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                     pressure = event.getPressure(i).coerceIn(0f, 1f),
                 )
             }
-            sendEncodedInput { VdexDisplayProtocol.writeTouch(it, action, index, pointers) }
+            sendEncodedInput(coalesce = action == MotionEvent.ACTION_MOVE) {
+                VdexDisplayProtocol.writeTouch(it, action, index, pointers)
+            }
         }
     }
 
@@ -386,9 +419,7 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun streamLoop(surface: Surface, reqWidth: Int, reqHeight: Int, dpi: Int) {
-        if (usbOtgMode) {
-            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
-        }
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
         var disconnectReason: String? = null
         try {
             val input: DataInputStream
@@ -505,7 +536,7 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                             Log.i(TAG, "Queued first VIDEO_FRAME ($payloadLen bytes)")
                         }
                         val dec = ensureDecoder(streamWidth.takeIf { it >= 320 } ?: fitW, streamHeight.takeIf { it >= 240 } ?: fitH)
-                        val inIndex = dec.dequeueInputBuffer(if (usbOtgMode) 2_000L else 10_000L)
+                        val inIndex = dec.dequeueInputBuffer(if (usbOtgMode) 1_500L else 4_000L)
                         if (inIndex >= 0) {
                             val buf = dec.getInputBuffer(inIndex)
                             buf?.clear()
@@ -619,11 +650,9 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun drainDecoderLoop(codec: MediaCodec) {
-        if (usbOtgMode) {
-            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
-        }
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
         val info = MediaCodec.BufferInfo()
-        val pollUs = if (usbOtgMode) 2_000L else 12_000L
+        val pollUs = if (usbOtgMode) 1_500L else 4_000L
         var renderedFirst = false
         try {
             while (running.get()) {
@@ -713,9 +742,11 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
         statusDetail: String,
         hudVisible: Boolean,
         usbOtg: Boolean,
+        audioEnabled: Boolean,
         resolution: String,
         fps: Int,
         bitrateMbps: Float,
+        onToggleAudio: () -> Unit,
         onHideHud: () -> Unit,
         onRequestIdr: () -> Unit,
         onRetry: () -> Unit,
@@ -784,6 +815,17 @@ class DisplayClientActivity : ComponentActivity(), SurfaceHolder.Callback {
                             color = Color.White,
                             fontWeight = FontWeight.Medium,
                         )
+                        IconButton(
+                            onClick = onToggleAudio,
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (audioEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                contentDescription = if (audioEnabled) "Mute audio" else "Unmute audio",
+                                tint = if (audioEnabled) cs.primary else Color.White.copy(alpha = 0.55f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         IconButton(
                             onClick = onRequestIdr,
                             modifier = Modifier.size(30.dp),

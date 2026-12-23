@@ -250,6 +250,7 @@ class VdexDisplayHost(
     @Volatile private var activeMirrorAttachment: MirrorAttachment? = null
     @Volatile private var readyPresentation: Presentation? = null
     @Volatile private var audioCaptureProcess: moe.shizuku.server.IRemoteProcess? = null
+    @Volatile private var clipboardListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
     private val encodedFrameCount = AtomicLong(0L)
     private val firstTouchLogged = AtomicBoolean(false)
     private val privilegedAccess = PrivilegedAccess(TAG)
@@ -877,17 +878,63 @@ class VdexDisplayHost(
         }
 
         val inputThread = Thread({
-            if (isUsbOtg) runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
             readInputLoop(input, displayId, width, height, rxCipher)
         }, "vdex-display-input").apply { start() }
 
         val audioThread = if (hs.wantAudio) startAudioStreamThread(output, txCipher) else null
+        registerClipboardRelay(output, txCipher)
 
-        if (isUsbOtg) runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
-        streamVideoLoop(encoder, output, txCipher, dequeueTimeoutUs = if (isUsbOtg) 2_000L else 12_000L)
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+        streamVideoLoop(encoder, output, txCipher, dequeueTimeoutUs = if (isUsbOtg) 1_500L else 4_000L)
+        unregisterClipboardRelay()
         audioThread?.interrupt()
         runCatching { audioCaptureProcess?.destroy() }
         inputThread.interrupt()
+    }
+
+    private fun registerClipboardRelay(output: DataOutputStream, txCipher: VdexDisplayProtocol.AesGcmCipher?) {
+        mainHandler.post {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return@post
+                unregisterClipboardRelay()
+                val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+                    if (!running.get() || !sessionActive.get()) return@OnPrimaryClipChangedListener
+                    val text = runCatching {
+                        cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+                    }.getOrNull().orEmpty()
+                    if (text.isNotEmpty() && text.length <= 16_384) {
+                        val bytes = text.toByteArray(Charsets.UTF_8)
+                        Thread({
+                            runCatching {
+                                synchronized(output) {
+                                    VdexDisplayProtocol.writeSecurePacket(
+                                        output,
+                                        VdexDisplayProtocol.TYPE_CLIPBOARD_TEXT,
+                                        0L,
+                                        bytes,
+                                        cipher = txCipher,
+                                    )
+                                }
+                            }
+                        }, "vdex-clip-tx").start()
+                    }
+                }
+                cm.addPrimaryClipChangedListener(listener)
+                clipboardListener = listener
+            }
+        }
+    }
+
+    private fun unregisterClipboardRelay() {
+        val listener = clipboardListener ?: return
+        clipboardListener = null
+        mainHandler.post {
+            runCatching {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.removePrimaryClipChangedListener(listener)
+            }
+        }
     }
 
     private fun acceptLoop(boundLatch: CountDownLatch) {
@@ -1038,7 +1085,7 @@ class VdexDisplayHost(
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, if (usbOtgTurbo) 1 else 2)
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, if (usbOtgTurbo) 16_666L else 100_000L)
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, if (usbOtgTurbo) 16_666L else 33_333L)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
@@ -1257,11 +1304,17 @@ class VdexDisplayHost(
                     VdexDisplayProtocol.INPUT_KEY -> {
                         val ev = VdexDisplayProtocol.readKey(frameInput)
                         val now = SystemClock.uptimeMillis()
+                        val desktopId = MirrorService.activeDisplayId()
+                        val keyTargetId = if (MirrorService.extendedExternalRegion() != null && desktopId >= 0 && !mirrorModeEnabled) {
+                            desktopId
+                        } else {
+                            displayId
+                        }
                         val ke = KeyEvent(
                             now, now, ev.action, ev.keyCode, ev.repeatCount, ev.metaState,
                             KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD,
                         )
-                        injectToDisplay(ke, displayId)
+                        injectToDisplay(ke, keyTargetId)
                     }
                     VdexDisplayProtocol.INPUT_REQUEST_IDR -> {
                         activeEncoder?.runCatching {
@@ -1303,6 +1356,7 @@ class VdexDisplayHost(
 
     private fun releaseStreamResources() {
         streamedDisplayId = -1
+        unregisterClipboardRelay()
         runCatching { MirrorService.detachVdexDisplayExtended() }
         runCatching { audioCaptureProcess?.destroy() }
         audioCaptureProcess = null
