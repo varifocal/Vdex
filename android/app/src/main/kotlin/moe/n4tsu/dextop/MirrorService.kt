@@ -3721,6 +3721,17 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }.onSuccess {
             setSamsungTaskbarHidden(true)
             OperationLog.i(this, "PlasmaShell", "Dextop window manager active display=$targetDisplayId mode=${perfMode.key} reason=$reason")
+            if (!carShell && !autoOnlySession) {
+                val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
+                if (secId > 0 && secId != targetDisplayId && vdexExtendedDisplayId != secId) {
+                    serviceMainHandler.postDelayed({
+                        val currentSecId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
+                        if (active && !autoOnlySession && currentSecId > 0 && currentSecId != targetDisplayId && vdexExtendedDisplayId != currentSecId) {
+                            attachVdexDisplayExtendedInternal(currentSecId, moe.n4tsu.dextop.display.VdexDisplayHost.secondaryPosition())
+                        }
+                    }, 200L)
+                }
+            }
         }.onFailure {
             plasmaShell = null
             OperationLog.e(this, "PlasmaShell", "Dextop window manager failed to start reason=$reason", it)
@@ -10315,7 +10326,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             .apply()
         externalOutput?.let { hideExternalOutput("vdex_display_replace") }
         val ok = showExternalOutput(display, "extend")
-        if (ok) vdexExtendedDisplayId = displayId
+        if (ok) {
+            vdexExtendedDisplayId = displayId
+            moe.n4tsu.dextop.display.VdexDisplayHost.dismissReadySurface()
+        }
         return ok
     }
 
@@ -10612,6 +10626,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private fun hideExternalOutput(reason: String) {
         val output = externalOutput ?: return
         externalOutput = null
+        if (vdexExtendedDisplayId == output.displayId) vdexExtendedDisplayId = -1
         output.surface.holder.removeCallback(output)
         externalBackend.releaseLayer()
         if (output.mode == "external") {

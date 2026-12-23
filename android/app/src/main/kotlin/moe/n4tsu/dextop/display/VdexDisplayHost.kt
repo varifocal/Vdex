@@ -129,12 +129,17 @@ class VdexDisplayHost(
         /** Returns the active independent secondary display ID when connected, or -1. */
         fun activeSecondaryDisplayId(): Int {
             val h = activeHost ?: return -1
-            if (!h.running.get() || !h.sessionActive.get() || h.mirrorModeEnabled) return -1
+            if (!h.running.get() || !h.sessionActive.get() || h.mirrorModeEnabled || h.companionOnlyEnabled) return -1
             return h.streamedDisplayId.takeIf { it > 0 } ?: -1
         }
 
         /** Returns the configured edge ("right", "left", "top", "bottom") of the secondary display. */
         fun secondaryPosition(): String = activeHost?.displayPosition ?: "right"
+
+        /** Dismisses the idle waiting screen once extended Plasma takes over the secondary display. */
+        fun dismissReadySurface() {
+            activeHost?.dismissReadySurfaceInternal()
+        }
 
         /** Returns the real pixel dimensions (width, height) of the active secondary display, or null. */
         fun activeSecondaryDimensions(): Pair<Int, Int>? {
@@ -539,6 +544,13 @@ class VdexDisplayHost(
         }
     }
 
+    private fun dismissReadySurfaceInternal() {
+        mainHandler.post {
+            runCatching { readyPresentation?.dismiss() }
+            readyPresentation = null
+        }
+    }
+
     private fun showReadySurface(display: Display, width: Int, height: Int, secured: Boolean) {
         mainHandler.post {
             runCatching {
@@ -569,7 +581,11 @@ class VdexDisplayHost(
                             gravity = Gravity.CENTER
                         }
                         val sub = TextView(context).apply {
-                            text = if (secured) "Secured (AES-256-GCM) · ${width}×${height}" else "USB OTG · ${width}×${height}"
+                            text = if (secured) {
+                                "Connected (AES-256-GCM) · ${width}×${height}\nStart Vdex Book on host to extend desktop"
+                            } else {
+                                "Connected (USB OTG) · ${width}×${height}\nStart Vdex Book on host to extend desktop"
+                            }
                             textSize = 15f
                             setTextColor(Color.parseColor("#CAC4D0"))
                             gravity = Gravity.CENTER
@@ -719,20 +735,43 @@ class VdexDisplayHost(
 
                 if (owned != null) {
                     activeOwnedDisplay = owned
-                    val extendedPlasma = if (activeDesktopId >= 0) {
+                    // DisplayManagerGlobal receives DISPLAY_ADDED asynchronously after Shizuku creates
+                    // the virtual display. Wait briefly until getDisplay(id) resolves so MirrorService
+                    // can attach the extended Plasma desktop immediately on the first try.
+                    val dm = context.getSystemService(DisplayManager::class.java)
+                    var resolvedDisplay: Display? = dm?.getDisplay(owned.displayId)
+                    var waitAttempts = 0
+                    while (resolvedDisplay == null && waitAttempts < 20 && running.get() && sessionActive.get()) {
+                        try { Thread.sleep(40L) } catch (_: InterruptedException) { break }
+                        resolvedDisplay = dm?.getDisplay(owned.displayId)
+                        waitAttempts++
+                    }
+                    val desktopNow = MirrorService.activeDisplayId()
+                    val extendedPlasma = if (desktopNow >= 0 && resolvedDisplay != null) {
                         MirrorService.attachVdexDisplayExtended(owned.displayId, displayPosition)
                     } else false
-                    Log.i(TAG, "Streaming secondary displayId=${owned.displayId} (${width}x${height}@${fps}, pos=$displayPosition, plasmaExtended=$extendedPlasma)")
-                    if (!extendedPlasma) {
+                    Log.i(TAG, "Streaming secondary displayId=${owned.displayId} (${width}x${height}@${fps}, pos=$displayPosition, plasmaExtended=$extendedPlasma, waitMs=${waitAttempts * 40})")
+                    if (extendedPlasma) {
+                        dismissReadySurfaceInternal()
+                    } else {
                         mainHandler.postDelayed({
-                            if (running.get() && sessionActive.get() && encodedFrameCount.get() == 0L) {
-                                val dm = context.getSystemService(DisplayManager::class.java)
-                                val disp = dm?.getDisplay(owned.displayId)
-                                if (disp != null) {
-                                    showReadySurface(disp, width, height, secured)
-                                }
+                            if (!running.get() || !sessionActive.get()) return@postDelayed
+                            val retryDesktop = MirrorService.activeDisplayId()
+                            val disp = context.getSystemService(DisplayManager::class.java)?.getDisplay(owned.displayId)
+                            if (retryDesktop >= 0 && disp != null) {
+                                // Retry attaching extended Plasma if MirrorService was still initializing.
+                                Thread({
+                                    val ok = MirrorService.attachVdexDisplayExtended(owned.displayId, displayPosition)
+                                    if (ok) {
+                                        dismissReadySurfaceInternal()
+                                    } else if (running.get() && sessionActive.get()) {
+                                        showReadySurface(disp, width, height, secured)
+                                    }
+                                }, "vdex-extend-retry").start()
+                            } else if (disp != null) {
+                                showReadySurface(disp, width, height, secured)
                             }
-                        }, 600L)
+                        }, 500L)
                     }
                     return owned.displayId
                 }
