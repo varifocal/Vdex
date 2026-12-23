@@ -133,6 +133,7 @@ internal class MultiTouchState(private val maxPointers: Int = 10) {
     private val fingers = ArrayList<Finger>(maxPointers)
 
     val count: Int get() = fingers.size
+    fun fingerAt(index: Int): Finger = fingers[index]
     fun activeFingers(): List<Finger> = fingers.toList()
     fun hasFinger(id: Int): Boolean = fingers.any { it.id == id }
     fun positionOf(id: Int): Pair<Float, Float>? = fingers.firstOrNull { it.id == id }?.let { it.x to it.y }
@@ -210,12 +211,19 @@ internal class GameCaptureEngine(
 
         private const val DIAG_45 = 0.70710678f
         private const val AIM_IDLE_RELEASE_MS = 500L
-        private const val GACHA_DRAG_STEP_MS = 4L
+        private const val GACHA_DRAG_STEP_MS = 1L
 
         // Linux evdev mouse button codes from native EVIOCGRAB reader
         const val EVDEV_BTN_LEFT = 0x110
         const val EVDEV_BTN_RIGHT = 0x111
         const val EVDEV_BTN_MIDDLE = 0x112
+
+        private val fastScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread({
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+                runnable.run()
+            }, "VdexGameFastTouch").apply { isDaemon = true }
+        }
     }
 
     private val touch = MultiTouchState(10)
@@ -241,6 +249,10 @@ internal class GameCaptureEngine(
     private var dDown = false
     private var wasdGeneration = 0
     private val heldKeyPointers = HashMap<Int, Int>()
+    private val keyNodeByCode = HashMap<Int, GameKeymapNode>()
+    private var cachedWasdNode: GameKeymapNode? = null
+    private var cachedCrosshairNode: GameKeymapNode =
+        GameKeymapNode(1, GameNodeType.CROSSHAIR, 0.50f, 0.50f, radius = 0.22f)
 
     private var aimX = 0f
     private var aimY = 0f
@@ -258,6 +270,16 @@ internal class GameCaptureEngine(
         this.profile = profile
         this.displayWidth = width.coerceAtLeast(1)
         this.displayHeight = height.coerceAtLeast(1)
+        keyNodeByCode.clear()
+        cachedWasdNode = null
+        cachedCrosshairNode = GameKeymapNode(1, GameNodeType.CROSSHAIR, 0.50f, 0.50f, radius = 0.22f)
+        for (node in profile.nodes) {
+            when (node.type) {
+                GameNodeType.KEY -> keyNodeByCode[node.keyCode] = node
+                GameNodeType.WASD -> if (cachedWasdNode == null) cachedWasdNode = node
+                GameNodeType.CROSSHAIR -> cachedCrosshairNode = node
+            }
+        }
         recomputeAimArea()
     }
 
@@ -268,9 +290,7 @@ internal class GameCaptureEngine(
         recomputeAimArea()
     }
 
-    private fun crosshairNode(): GameKeymapNode =
-        profile.nodes.firstOrNull { it.type == GameNodeType.CROSSHAIR }
-            ?: GameKeymapNode(1, GameNodeType.CROSSHAIR, 0.50f, 0.50f, radius = 0.22f)
+    private fun crosshairNode(): GameKeymapNode = cachedCrosshairNode
 
     private fun recomputeAimArea() {
         val node = crosshairNode()
@@ -354,8 +374,10 @@ internal class GameCaptureEngine(
         }
 
         // WASD circle (exact N/S/E/W + exact 45-degree diagonals + optional Gacha center-to-edge drag)
-        if (keyCode in setOf(KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_D)) {
-            val wasdNode = profile.nodes.firstOrNull { it.type == GameNodeType.WASD } ?: return false
+        if (keyCode == KeyEvent.KEYCODE_W || keyCode == KeyEvent.KEYCODE_A ||
+            keyCode == KeyEvent.KEYCODE_S || keyCode == KeyEvent.KEYCODE_D
+        ) {
+            val wasdNode = cachedWasdNode ?: return false
             val isDown = action == KeyEvent.ACTION_DOWN
             if (isDown && repeatCount > 0) return true
             when (keyCode) {
@@ -379,7 +401,7 @@ internal class GameCaptureEngine(
     }
 
     private fun handleMappedKey(keyCode: Int, action: Int, repeatCount: Int = 0): Boolean {
-        val node = profile.nodes.firstOrNull { it.type == GameNodeType.KEY && it.keyCode == keyCode } ?: return false
+        val node = keyNodeByCode[keyCode] ?: return false
         if (action == KeyEvent.ACTION_DOWN) {
             if (repeatCount > 0 || heldKeyPointers.containsKey(keyCode)) return true
             val pointerId = pointerIdForKey(keyCode, node.id)
@@ -584,13 +606,15 @@ internal class GameCaptureEngine(
 
         if (!touch.hasFinger(POINTER_WASD)) {
             if (profile.gachaDragJoystick) {
-                // Touch center first, then drag to circle edge in 4 ms so dynamic joysticks engage instantly
+                // Touch center first, then drag to circle edge in 1 ms on urgent thread (zero UI looper lag)
                 pressPointer(POINTER_WASD, cx, cy)
-                handler.postDelayed({
-                    if (wasdGeneration == gen && touch.hasFinger(POINTER_WASD)) {
-                        movePointer(POINTER_WASD, targetX, targetY)
+                fastScheduler.schedule({
+                    synchronized(this@GameCaptureEngine) {
+                        if (wasdGeneration == gen && touch.hasFinger(POINTER_WASD)) {
+                            movePointer(POINTER_WASD, targetX, targetY)
+                        }
                     }
-                }, GACHA_DRAG_STEP_MS)
+                }, GACHA_DRAG_STEP_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             } else {
                 pressPointer(POINTER_WASD, targetX, targetY)
             }
@@ -629,13 +653,12 @@ internal class GameCaptureEngine(
     }
 
     private fun dispatchTouch(action: Int) {
-        val active = touch.activeFingers()
-        val count = active.size.coerceAtMost(scratchProps.size)
+        val count = touch.count.coerceAtMost(scratchProps.size)
         if (count == 0) return
         val now = SystemClock.uptimeMillis()
         if (gestureDownTime == 0L) gestureDownTime = now
         for (i in 0 until count) {
-            val f = active[i]
+            val f = touch.fingerAt(i)
             val p = scratchProps[i]
             p.id = f.id
             p.toolType = MotionEvent.TOOL_TYPE_FINGER

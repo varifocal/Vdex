@@ -463,6 +463,7 @@ internal class V2WindowView(
             ((!window.fullscreen || fullscreenBarRevealed) && y >= grip && y < grip + titleHeight)
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (window.minimized) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             capturesFramePointer = isFramePoint(event.x, event.y)
             framePointerDevice = event.deviceId
@@ -515,12 +516,14 @@ internal class V2WindowView(
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (window.minimized) return false
         if (frameMouseEvent(event)) return true
         super.dispatchGenericMotionEvent(event)
         return true
     }
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        if (window.minimized) return false
         if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER && host.focusFollowsMouse() && !host.isActive(window)) {
             host.activate(window)
         }
@@ -644,7 +647,7 @@ internal class V2TitleBar(
     private fun buttonRect(button: Button): RectF = fillButtonRect(button, RectF())
 
     private fun buttonAt(x: Float, y: Float): Button? = buttons.firstOrNull { button ->
-        fillButtonRect(button, hitRect).apply { inset(-dp(1.5f), -dp(4f)) }.contains(x, y)
+        fillButtonRect(button, hitRect).apply { inset(-dp(3f), -dp(6f)) }.contains(x, y)
     }
 
     private fun animateHover() {

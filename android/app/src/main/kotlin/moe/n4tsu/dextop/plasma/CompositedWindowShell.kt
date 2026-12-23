@@ -125,7 +125,17 @@ internal abstract class CompositedWindowShell(
             java.util.concurrent.ThreadPoolExecutor.DiscardPolicy(),
         )
     private val wmExecutor = safeSingleExecutor("DextopPlasmaV2WM")
-    private val inputExecutor = safeSingleExecutor("DextopPlasmaV2Input")
+    private val inputExecutor = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.LinkedBlockingQueue(),
+        { runnable ->
+            Thread({
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+                runnable.run()
+            }, "DextopPlasmaV2Input")
+        },
+        java.util.concurrent.ThreadPoolExecutor.DiscardPolicy(),
+    )
     private val systemExecutor = safeSingleExecutor("DextopPlasmaV2System")
     private val systemControls by lazy { PlasmaSystemControls(service) { arguments -> host.privilegedCommand(*arguments) } }
     private val gamingMode by lazy { GamingModeController(service, systemExecutor) { arguments -> host.privilegedCommand(*arguments) } }
@@ -1329,7 +1339,81 @@ internal abstract class CompositedWindowShell(
     private var mouseAsTouchActive = false
     private var gameKeymapProfile: GameKeymapProfile? = null
     private var gameOverlayView: GameOverlayView? = null
+    private var gameCaptureSquare: View? = null
     private var gameCapture: GameCaptureEngine? = null
+    private var lastContentMouseX: Float = Float.NaN
+    private var lastContentMouseY: Float = Float.NaN
+
+    private fun createPointerCaptureSquare(window: V2Window): View {
+        val sizePx = dp(28)
+        val strokePx = dp(2).toFloat()
+        val accent = palette.accent
+        return object : View(displayContext) {
+            private val sqStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = strokePx
+                color = PlasmaTheme.withAlpha(accent, 0xCC)
+            }
+            private val sqFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = PlasmaTheme.withAlpha(accent, 0x24)
+            }
+            private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = accent
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                val pad = strokePx
+                canvas.drawRoundRect(pad, pad, width - pad, height - pad, dp(6).toFloat(), dp(6).toFloat(), sqFill)
+                canvas.drawRoundRect(pad, pad, width - pad, height - pad, dp(6).toFloat(), dp(6).toFloat(), sqStroke)
+                canvas.drawCircle(width * 0.5f, height * 0.5f, dp(2).toFloat(), dotPaint)
+            }
+        }.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            pointerIcon = android.view.PointerIcon.getSystemIcon(
+                displayContext,
+                android.view.PointerIcon.TYPE_NULL,
+            )
+            setOnCapturedPointerListener { _, ev ->
+                if (gameControlWindowId != window.id) return@setOnCapturedPointerListener false
+                gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
+                gameCapture?.handleMouse(ev, isCaptured = true) == true
+            }
+            setOnHoverListener { _, ev ->
+                if (gameControlWindowId == window.id && ev.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                    gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
+                    gameCapture?.handleMouse(ev, isCaptured = false) == true
+                } else false
+            }
+            setOnGenericMotionListener { _, ev ->
+                if (gameControlWindowId == window.id && ev.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                    gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
+                    gameCapture?.handleMouse(ev, isCaptured = false) == true
+                } else false
+            }
+            setOnTouchListener { _, ev ->
+                if (gameControlWindowId == window.id && ev.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                    gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
+                    gameCapture?.handleMouse(ev, isCaptured = false) == true
+                } else false
+            }
+            layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+        }
+    }
+
+    private fun positionCaptureSquare(window: V2Window, square: View) {
+        val frameW = window.view.contentFrame.width.takeIf { it > 0 } ?: window.frame.width()
+        val frameH = window.view.contentFrame.height.takeIf { it > 0 } ?: window.frame.height()
+        val sizePx = dp(28)
+        val cx = (if (lastContentMouseX.isNaN()) frameW * 0.5f else lastContentMouseX)
+            .coerceIn(sizePx * 0.5f, (frameW - sizePx * 0.5f).coerceAtLeast(sizePx * 0.5f))
+        val cy = (if (lastContentMouseY.isNaN()) frameH * 0.5f else lastContentMouseY)
+            .coerceIn(sizePx * 0.5f, (frameH - sizePx * 0.5f).coerceAtLeast(sizePx * 0.5f))
+        square.x = cx - sizePx * 0.5f
+        square.y = cy - sizePx * 0.5f
+    }
 
     private fun setGameCapture(window: V2Window, enabled: Boolean, openEditor: Boolean = false) {
         if (!enabled) {
@@ -1355,6 +1439,7 @@ internal abstract class CompositedWindowShell(
                 gameCapture?.configure(saved, window.displayWidth, window.displayHeight)
             },
             onCloseEditor = {
+                gameOverlayView?.visibility = View.GONE
                 if (gameControlWindowId == window.id) {
                     gameCapture?.setMouseLocked(true)
                 }
@@ -1365,19 +1450,34 @@ internal abstract class CompositedWindowShell(
             },
         ).also {
             gameOverlayView = it
+            it.visibility = View.GONE
             window.view.contentFrame.addView(it, FrameLayout.LayoutParams(-1, -1))
-            it.bringToFront()
+        }
+
+        val square = gameCaptureSquare ?: createPointerCaptureSquare(window).also {
+            gameCaptureSquare = it
+            it.visibility = View.GONE
+            window.view.contentFrame.addView(it)
         }
 
         fun syncPointerLock(locked: Boolean) {
             host.setHostPointerCapture(locked)
             if (locked) {
-                // Keep focus on Display 0 so AccessibilityInputFilter intercepts WASD/keys.
+                // No full-window overlay in play mode: spawn only the pointer-sized capture square
+                // right under the mouse pointer to lock & track movement + LMB/RMB.
+                overlay.visibility = View.GONE
+                positionCaptureSquare(window, square)
+                square.visibility = View.VISIBLE
+                square.bringToFront()
+                square.requestFocus()
+                runCatching { square.requestPointerCapture() }
                 window.view.content.pointerIcon = android.view.PointerIcon.getSystemIcon(
                     displayContext,
                     android.view.PointerIcon.TYPE_NULL,
                 )
             } else {
+                runCatching { square.releasePointerCapture() }
+                square.visibility = View.GONE
                 window.view.content.pointerIcon = android.view.PointerIcon.getSystemIcon(
                     displayContext,
                     android.view.PointerIcon.TYPE_ARROW,
@@ -1389,8 +1489,8 @@ internal abstract class CompositedWindowShell(
         val engine = gameCapture ?: GameCaptureEngine(
             injectTouch = { ev ->
                 val target = window.displayId
-                // Zero-latency direct touch injection: never stall on bridge.tasks() / focusDisplay()
-                if (target >= 0) injectAsync(ev, target, ensureFocus = false)
+                // Zero-hop inline async injection: sub-millisecond key-to-touch latency.
+                if (target >= 0) injectTouchDirect(ev, target)
                 else ev.recycle()
             },
             handler = handler,
@@ -1400,10 +1500,14 @@ internal abstract class CompositedWindowShell(
 
         if (openEditor) {
             engine.setMouseLocked(false)
+            square.visibility = View.GONE
+            overlay.visibility = View.VISIBLE
+            overlay.bringToFront()
             overlay.updateState(profile, active = true, locked = false)
             overlay.setEditMode(true)
         } else {
             overlay.setEditMode(false)
+            overlay.visibility = View.GONE
             engine.setMouseLocked(true)
             syncPointerLock(true)
         }
@@ -1426,6 +1530,11 @@ internal abstract class CompositedWindowShell(
         val prevId = gameControlWindowId
         gameCapture?.releaseAll()
         gameCapture = null
+        gameCaptureSquare?.let { sq ->
+            runCatching { sq.releasePointerCapture() }
+            (sq.parent as? android.view.ViewGroup)?.removeView(sq)
+        }
+        gameCaptureSquare = null
         gameOverlayView?.let { v ->
             (v.parent as? android.view.ViewGroup)?.removeView(v)
         }
@@ -1703,6 +1812,10 @@ internal abstract class CompositedWindowShell(
     override fun forwardInput(window: V2Window, event: MotionEvent, source: View) {
         val target = window.displayId
         if (target < 0 || source.width <= 0 || source.height <= 0 || overviewActive) return
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            lastContentMouseX = event.x
+            lastContentMouseY = event.y
+        }
         if (gameControlWindowId == window.id && gameOverlayView?.editMode != true) {
             gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
             if (gameCapture?.handleMouse(event, isCaptured = false) == true) return
@@ -1756,6 +1869,17 @@ internal abstract class CompositedWindowShell(
     private data class PendingHover(val event: MotionEvent, val target: Int)
     private val pendingHover = java.util.concurrent.atomic.AtomicReference<PendingHover?>(null)
     private val hoverDrainScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun injectTouchDirect(event: MotionEvent, target: Int) {
+        try {
+            setEventDisplay.invoke(event, target)
+            injectMethod.invoke(inputService, event, INJECT_ASYNC)
+        } catch (e: Throwable) {
+            Log.w(TAG, "direct touch injection failed", e)
+        } finally {
+            event.recycle()
+        }
+    }
 
     private fun injectAsync(event: InputEvent, target: Int, ensureFocus: Boolean = false) {
         if (!ensureFocus && event is MotionEvent && event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
@@ -2335,16 +2459,21 @@ internal abstract class CompositedWindowShell(
         window.minimized = true
         if (focusedInputDisplayId == window.displayId) focusedInputDisplayId = -1
         bookFrameAnimators.remove(window.id)?.cancel()
-        if (autoMode) { workspace.remove(window.id);layoutAutoWorkspace();autoUi?.updateTasks() }
+        if (autoMode) { workspace.remove(window.id); layoutAutoWorkspace(); autoUi?.updateTasks() }
         // Immediately restore wallpaper and any windows underneath before shrinking away.
         updateOccludedDisplays()
         val view = window.view
         view.animate().cancel()
-        val dur = settings.duration(if (book) 280L else PlasmaTheme.LONG_MS + 100)
-        if (dur <= 0L) {
-            view.visibility = View.INVISIBLE
-            view.alpha = 0f
-            suspendHiddenDisplay(window)
+        val finishMinimize = {
+            if (window.minimized) {
+                view.visibility = View.GONE
+                view.alpha = 0f
+                suspendHiddenDisplay(window)
+            }
+        }
+        val dur = settings.duration(if (book) 240L else PlasmaTheme.LONG_MS + 100)
+        if (dur <= 0L || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            finishMinimize()
         } else {
             val (targetX, targetY) = minimizeAnchor(window)
             view.pivotX = 0f
@@ -2356,19 +2485,16 @@ internal abstract class CompositedWindowShell(
                 .scaleX(scale).scaleY(scale).alpha(0f)
                 .setDuration(dur)
                 .setInterpolator(if (book) BOOK_EMPHASIZED else PlasmaTheme.inOutCubic)
-                .withEndAction {
-                    if (window.minimized) {
-                        view.visibility = View.INVISIBLE
-                        suspendHiddenDisplay(window)
-                    }
-                }
+                .withEndAction { finishMinimize() }
                 .start()
+            // Failsafe in case the animation is cancelled before withEndAction fires.
+            handler.postDelayed({ finishMinimize() }, dur + 50L)
         }
         if (activeId == window.id) {
             activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
             windows.forEach { it.view.refreshElevation(it.id == activeId) }
         }
-        updatePanelFloat()
+        updatePanelFloat(force = true)
         invalidateDesktopPanel()
     }
 
