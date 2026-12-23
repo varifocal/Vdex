@@ -40,6 +40,7 @@ internal data class GameKeymapProfile(
     val gachaDragJoystick: Boolean = true,
     val toggleKeyCode: Int = KeyEvent.KEYCODE_GRAVE,
     val nodes: List<GameKeymapNode> = defaultNodes(),
+    val showKeyHints: Boolean = true,
 ) {
     companion object {
         fun defaultNodes(): List<GameKeymapNode> = listOf(
@@ -116,6 +117,7 @@ internal object GameKeymapStore {
             put("sens", profile.aimSensitivity.toDouble())
             put("gacha", profile.gachaDragJoystick)
             put("toggle", profile.toggleKeyCode)
+            put("hints", profile.showKeyHints)
             put("nodes", arr)
         }.toString()
     }
@@ -125,7 +127,8 @@ internal object GameKeymapStore {
         val sens = obj.optDouble("sens", 1.15).toFloat().coerceIn(0.25f, 4.0f)
         val gacha = obj.optBoolean("gacha", true)
         val toggle = obj.optInt("toggle", KeyEvent.KEYCODE_GRAVE)
-        val arr = obj.optJSONArray("nodes") ?: return GameKeymapProfile(packageName, sens, gacha, toggle)
+        val hints = obj.optBoolean("hints", true)
+        val arr = obj.optJSONArray("nodes") ?: return GameKeymapProfile(packageName, sens, gacha, toggle, showKeyHints = hints)
         val nodes = ArrayList<GameKeymapNode>(arr.length())
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -143,6 +146,7 @@ internal object GameKeymapStore {
         return GameKeymapProfile(
             packageName, sens, gacha, toggle,
             if (nodes.isEmpty()) GameKeymapProfile.defaultNodes() else nodes,
+            showKeyHints = hints,
         )
     }
 }
@@ -256,7 +260,7 @@ internal class GameCaptureEngine(
     private var displayHeight = 1200
     private var gestureDownTime = 0L
 
-    /** True when Capture is armed and mouse is imprisoned (unless Alt is currently held). */
+    /** True when Capture is armed and mouse is imprisoned (unless Alt is held or toggled paused). */
     var captureArmed: Boolean = false
         private set
 
@@ -264,8 +268,15 @@ internal class GameCaptureEngine(
     var altFreeCursor: Boolean = false
         private set
 
-    /** Effective mouse prison state: true iff Capture is armed AND Alt is not held. */
-    val mouseLocked: Boolean get() = captureArmed && !altFreeCursor
+    /** True when toggled off via the Capture toggle key (~) to use mouse as touch without disarming Capture. */
+    var toggleFreeCursor: Boolean = false
+        private set
+
+    /** True whenever Capture is armed but temporarily freed for Mouse-as-Touch (via Alt hold OR toggle key). */
+    val freeCursorForTouch: Boolean get() = captureArmed && (altFreeCursor || toggleFreeCursor)
+
+    /** Effective mouse prison state: true iff Capture is armed AND neither Alt nor toggle-free is active. */
+    val mouseLocked: Boolean get() = captureArmed && !altFreeCursor && !toggleFreeCursor
 
     private var wDown = false
     private var aDown = false
@@ -332,12 +343,21 @@ internal class GameCaptureEngine(
     fun setMouseLocked(locked: Boolean) {
         val prevEffective = mouseLocked
         captureArmed = locked
-        if (!locked) altFreeCursor = false
+        if (!locked) {
+            altFreeCursor = false
+            toggleFreeCursor = false
+        } else {
+            toggleFreeCursor = false
+        }
         applyLockTransition(prevEffective, mouseLocked)
     }
 
+    /** Temporarily toggles mouse capture ON/OFF without disarming Capture (keeps titlebar menu ticked). */
     fun toggleMouseLock(): Boolean {
-        setMouseLocked(!captureArmed)
+        if (!captureArmed) return false
+        val prevEffective = mouseLocked
+        toggleFreeCursor = !toggleFreeCursor
+        applyLockTransition(prevEffective, mouseLocked)
         return mouseLocked
     }
 
@@ -371,6 +391,7 @@ internal class GameCaptureEngine(
         val wasLocked = mouseLocked
         captureArmed = false
         altFreeCursor = false
+        toggleFreeCursor = false
         if (wasLocked) onCaptureLockChanged(false)
     }
 
@@ -389,11 +410,12 @@ internal class GameCaptureEngine(
         }
 
         if (keyCode == profile.toggleKeyCode) {
+            if (!captureArmed) return false
             if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) toggleMouseLock()
             return true
         }
-        if (keyCode == KeyEvent.KEYCODE_ESCAPE && captureArmed) {
-            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) setMouseLocked(false)
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE && captureArmed && mouseLocked) {
+            if (action == KeyEvent.ACTION_DOWN && repeatCount == 0) toggleMouseLock()
             return true
         }
 

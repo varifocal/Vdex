@@ -3147,15 +3147,34 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }, 120L)
     }
 
+    private val volumeKeyRepeater by lazy {
+        moe.n4tsu.dextop.plasma.HardwareKeyRepeater(
+            initialDelayMs = 280L,
+            repeatIntervalMs = 65L,
+            schedule = { delayMs, action -> inputGestureHandler.postDelayed(action, delayMs) },
+            cancelScheduled = { action -> inputGestureHandler.removeCallbacks(action) },
+            onRepeat = { code, count ->
+                if (!active) return@HardwareKeyRepeater
+                val now = SystemClock.uptimeMillis()
+                val synth = KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, count)
+                if (moe.n4tsu.dextop.plasma.PlasmaVolumeKeys.handle(this, synth)) {
+                    plasmaShell?.onVolumeChanged()
+                }
+            },
+        )
+    }
+
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        val focusedWinDisplay = if (active) plasmaShell?.focusedWindowDisplayId() ?: -1 else -1
         val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
         if (active && isVolumeKey) {
-            if (focusedWinDisplay >= 0) {
-                inputDispatcher.send(event, focusedWinDisplay, waitForResult = false)
-                return true
+            if (event.keyCode != KeyEvent.KEYCODE_VOLUME_MUTE) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    volumeKeyRepeater.onKeyDown(event.keyCode, event.repeatCount)
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    volumeKeyRepeater.onKeyUp(event.keyCode)
+                }
             }
             if (moe.n4tsu.dextop.plasma.PlasmaVolumeKeys.handle(this, event)) {
                 if (event.action == KeyEvent.ACTION_DOWN) plasmaShell?.onVolumeChanged()

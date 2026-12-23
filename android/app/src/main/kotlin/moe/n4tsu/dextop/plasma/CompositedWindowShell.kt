@@ -1192,7 +1192,8 @@ internal abstract class CompositedWindowShell(
             wmExecutor.execute { virtualMouseBridge.detach(closingDisplayId) }
         }
         if (gameControlWindowId == window.id) detachGameControls()
-        if (mouseAsTouchWindowId == window.id) { mouseAsTouchWindowId = -1; mouseAsTouchActive = false }
+        mouseAsTouchOverrides.remove(window.id)
+        if (mouseAsTouchActive) mouseAsTouchActive = false
         if (capturedInputWindowId == window.id) releaseDirectInputCapture()
         windows.remove(window)
         if (autoMode) {
@@ -1345,12 +1346,37 @@ internal abstract class CompositedWindowShell(
     private var lastAutoFocusEditableDisplay = -1
 
     @Volatile private var gameControlWindowId = -1
-    @Volatile private var mouseAsTouchWindowId = -1
+    private val mouseAsTouchOverrides = HashMap<Int, Boolean>()
     private var mouseAsTouchDownTime = 0L
     private var mouseAsTouchActive = false
     private var gameKeymapProfile: GameKeymapProfile? = null
     private var gameOverlayView: GameOverlayView? = null
+    private var gameKeyHintsView: GameKeyHintsView? = null
     private var gameCaptureSquare: View? = null
+
+    private fun defaultMouseAsTouch(packageName: String): Boolean {
+        val pkg = packageName.lowercase()
+        if (pkg.isEmpty()) return false
+        // Keep native mouse for browsers and native Android/system/productivity apps
+        if (pkg.startsWith("com.android.") || pkg.startsWith("com.samsung.") ||
+            pkg.startsWith("com.sec.") || pkg.startsWith("com.termux") ||
+            pkg.startsWith("com.varifocal.") || pkg.startsWith("moe.n4tsu.") ||
+            pkg.startsWith("com.google.android.apps.docs") ||
+            pkg.startsWith("com.google.android.gm") ||
+            pkg.startsWith("com.google.android.calendar") ||
+            pkg.startsWith("com.microsoft.office") ||
+            pkg.contains("chrome") || pkg.contains("firefox") || pkg.contains("fenix") ||
+            pkg.contains("brave") || pkg.contains("edge") || pkg.contains("opera") ||
+            pkg.contains("vivaldi") || pkg.contains("sbrowser") || pkg.contains("kiwi") ||
+            pkg.contains("duckduckgo") || pkg.contains("browser") || pkg.contains("webview")
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private fun isMouseAsTouchEnabled(window: V2Window): Boolean =
+        mouseAsTouchOverrides[window.id] ?: defaultMouseAsTouch(window.packageName)
     private var gameCapture: GameCaptureEngine? = null
     private var resumeGameCaptureAfterPopup: Boolean = false
     private var lastContentMouseX: Float = Float.NaN
@@ -1465,9 +1491,11 @@ internal abstract class CompositedWindowShell(
                 gameKeymapProfile = saved
                 GameKeymapStore.save(service, saved)
                 gameCapture?.configure(saved, window.displayWidth, window.displayHeight)
+                gameKeyHintsView?.update(saved, visible = true)
             },
             onCloseEditor = {
                 gameOverlayView?.visibility = View.GONE
+                gameKeyHintsView?.update(gameKeymapProfile, visible = true)
                 if (gameControlWindowId == window.id) {
                     gameCapture?.setMouseLocked(true)
                 }
@@ -1479,6 +1507,14 @@ internal abstract class CompositedWindowShell(
         ).also {
             gameOverlayView = it
             it.visibility = View.GONE
+            window.view.contentFrame.addView(it, FrameLayout.LayoutParams(-1, -1))
+        }
+
+        val hintsView = gameKeyHintsView ?: GameKeyHintsView(
+            context = displayContext,
+            darkTheme = palette.dark,
+        ).also {
+            gameKeyHintsView = it
             window.view.contentFrame.addView(it, FrameLayout.LayoutParams(-1, -1))
         }
 
@@ -1494,6 +1530,8 @@ internal abstract class CompositedWindowShell(
                 // No full-window overlay in play mode: spawn only the pointer-sized capture square
                 // right under the mouse pointer to lock & track movement + LMB/RMB.
                 overlay.visibility = View.GONE
+                hintsView.update(gameKeymapProfile, visible = true)
+                hintsView.bringToFront()
                 positionCaptureSquare(window, square)
                 square.visibility = View.VISIBLE
                 square.bringToFront()
@@ -1506,6 +1544,7 @@ internal abstract class CompositedWindowShell(
             } else {
                 runCatching { square.releasePointerCapture() }
                 square.visibility = View.GONE
+                hintsView.update(gameKeymapProfile, visible = !overlay.editMode)
                 window.view.content.pointerIcon = android.view.PointerIcon.getSystemIcon(
                     displayContext,
                     android.view.PointerIcon.TYPE_ARROW,
@@ -1529,6 +1568,7 @@ internal abstract class CompositedWindowShell(
         if (openEditor) {
             engine.setMouseLocked(false)
             square.visibility = View.GONE
+            hintsView.update(profile, visible = false)
             overlay.visibility = View.VISIBLE
             overlay.bringToFront()
             overlay.updateState(profile, active = true, locked = false)
@@ -1536,6 +1576,7 @@ internal abstract class CompositedWindowShell(
         } else {
             overlay.setEditMode(false)
             overlay.visibility = View.GONE
+            hintsView.update(profile, visible = true)
             engine.setMouseLocked(true)
             syncPointerLock(true)
         }
@@ -1543,15 +1584,10 @@ internal abstract class CompositedWindowShell(
     }
 
     private fun toggleMouseAsTouch(window: V2Window) {
-        if (mouseAsTouchWindowId == window.id) {
-            mouseAsTouchWindowId = -1
-            mouseAsTouchActive = false
-            host.log("Mouse as touch disabled for window ${window.id}")
-        } else {
-            mouseAsTouchWindowId = window.id
-            mouseAsTouchActive = false
-            host.log("Mouse as touch enabled for window ${window.id}")
-        }
+        val next = !isMouseAsTouchEnabled(window)
+        mouseAsTouchOverrides[window.id] = next
+        mouseAsTouchActive = false
+        host.log("Mouse as touch ${if (next) "enabled" else "disabled"} for window ${window.id}")
     }
 
     private fun detachGameControls() {
@@ -1564,6 +1600,10 @@ internal abstract class CompositedWindowShell(
             (sq.parent as? android.view.ViewGroup)?.removeView(sq)
         }
         gameCaptureSquare = null
+        gameKeyHintsView?.let { hv ->
+            (hv.parent as? android.view.ViewGroup)?.removeView(hv)
+        }
+        gameKeyHintsView = null
         gameOverlayView?.let { v ->
             (v.parent as? android.view.ViewGroup)?.removeView(v)
         }
@@ -1894,33 +1934,34 @@ internal abstract class CompositedWindowShell(
         val scaleX = window.displayWidth / source.width.toFloat()
         val scaleY = window.displayHeight / source.height.toFloat()
         val action = event.actionMasked
-        val altTouchPassThrough = (gameControlWindowId == window.id && gameCapture?.altFreeCursor == true) ||
+        val altTouchPassThrough = (gameControlWindowId == window.id && gameCapture?.freeCursorForTouch == true) ||
             (gamingMode.activeWindowId == window.id && altDown)
-        // Mouse as Touch (or while holding Alt in Capture / Gaming Mode): send STRICTLY touch-only events
-        if ((mouseAsTouchWindowId == window.id || altTouchPassThrough) && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+        // Mouse as Touch (default for non-browser/non-system apps like YouTube, or while Alt/toggle-free in Capture/Gaming Mode):
+        // send crisp single-tap touch presses while preserving mouse wheel scroll!
+        if ((isMouseAsTouchEnabled(window) || altTouchPassThrough) && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             val tx = (event.x * scaleX).coerceIn(0f, (window.displayWidth - 1).coerceAtLeast(1).toFloat())
             val ty = (event.y * scaleY).coerceIn(0f, (window.displayHeight - 1).coerceAtLeast(1).toFloat())
-            val pid = if (gameControlWindowId == window.id && gameCapture?.altFreeCursor == true) 9 else 0
+            val pid = if (gameControlWindowId == window.id && gameCapture?.freeCursorForTouch == true) 9 else 0
             when (action) {
                 MotionEvent.ACTION_DOWN -> {
                     mouseAsTouchActive = true
-                    injectAsync(obtainTouchFromMouse(MotionEvent.ACTION_DOWN, tx, ty, pid), target, ensureFocus = false)
+                    injectTouchDirect(obtainTouchFromMouse(MotionEvent.ACTION_DOWN, tx, ty, pid), target)
                     return
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (mouseAsTouchActive) {
-                        injectAsync(obtainTouchFromMouse(MotionEvent.ACTION_MOVE, tx, ty, pid), target, ensureFocus = false)
+                        injectTouchDirect(obtainTouchFromMouse(MotionEvent.ACTION_MOVE, tx, ty, pid), target)
                         return
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (mouseAsTouchActive) {
                         mouseAsTouchActive = false
-                        injectAsync(obtainTouchFromMouse(action, tx, ty, pid), target, ensureFocus = false)
+                        injectTouchDirect(obtainTouchFromMouse(action, tx, ty, pid), target)
                         return
                     }
                 }
-                // Block all mouse-only actions so the game ONLY receives touch presses
+                // Block mouse hover/button-press duplicates so clicks register cleanly as single touch taps
                 MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_EXIT,
                 MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> return
             }
@@ -2870,7 +2911,7 @@ internal abstract class CompositedWindowShell(
         ) { toggleFullscreen(window) }
         val anyGamingActive = gamingMode.activeWindowId == window.id ||
             gameControlWindowId == window.id ||
-            mouseAsTouchWindowId == window.id
+            isMouseAsTouchEnabled(window)
         items += MenuItem(
             "Games  ▸",
             Glyph.TILE,
@@ -2896,7 +2937,7 @@ internal abstract class CompositedWindowShell(
     private fun showGamesSubmenu(window: V2Window, rawX: Float, rawY: Float) {
         val inGamingMode = gamingMode.activeWindowId == window.id
         val isCaptureActive = gameControlWindowId == window.id
-        val isMouseTouch = mouseAsTouchWindowId == window.id
+        val isMouseTouch = isMouseAsTouchEnabled(window)
         val items = listOf(
             MenuItem("Games", header = true),
             MenuItem(
@@ -3483,11 +3524,11 @@ internal abstract class CompositedWindowShell(
         val scrim = View(displayContext)
         scrim.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN) dismissPopup()
-            true
+            // Return false so clicking another menu/titlebar/taskbar button works in a single click!
+            false
         }
-        // Nothing under an open popup reacts to the pointer (hover highlights, scrolling).
-        scrim.setOnHoverListener { _, _ -> true }
-        scrim.setOnGenericMotionListener { _, _ -> true }
+        scrim.setOnHoverListener { _, _ -> false }
+        scrim.setOnGenericMotionListener { _, _ -> false }
         popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         // Book's popups are Material 3 surfaces: extra-large corners.
         val frame = PlasmaPopupFrame(displayContext, palette, if (book) 28f else 8f, onOutside = { dismissPopup() })
@@ -3563,10 +3604,11 @@ internal abstract class CompositedWindowShell(
         val scrim = View(displayContext).apply {
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) dismissSubPopup()
-                true
+                // Return false so clicking the next dropdown/menu works in ONE single click!
+                false
             }
-            setOnHoverListener { _, _ -> true }
-            setOnGenericMotionListener { _, _ -> true }
+            setOnHoverListener { _, _ -> false }
+            setOnGenericMotionListener { _, _ -> false }
         }
         subScrim = scrim
         subPopup = content
@@ -3725,11 +3767,11 @@ internal abstract class CompositedWindowShell(
         val scrim = View(displayContext)
         scrim.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN) dismissPopup()
-            true
+            // Return false so clicking another menu/titlebar/taskbar button works in a single click!
+            false
         }
-        // Nothing under an open popup reacts to the pointer (hover highlights, scrolling).
-        scrim.setOnHoverListener { _, _ -> true }
-        scrim.setOnGenericMotionListener { _, _ -> true }
+        scrim.setOnHoverListener { _, _ -> false }
+        scrim.setOnGenericMotionListener { _, _ -> false }
         popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         popupLayer.addView(content, FrameLayout.LayoutParams(width ?: -2, -2).apply {
             gravity = (if (top != null) Gravity.TOP else Gravity.BOTTOM) or when {

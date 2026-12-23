@@ -90,6 +90,7 @@ internal class GameOverlayView(
     private val presetsRow: LinearLayout
     private val presetsButton: TextView
     private val gachaButton: TextView
+    private val hintsButton: TextView
     private val sensValueView: TextView
     private val sensSlider: android.widget.SeekBar
     private val selectedLabelView: TextView
@@ -161,14 +162,19 @@ internal class GameOverlayView(
         }
         gachaButton = pillButton("Gacha: ON", colTertiaryCont, colOnTertiaryCont) {
             profile = profile.copy(gachaDragJoystick = !profile.gachaDragJoystick)
-            refreshEditorControls()
+            refreshEditorControls(animate = true)
+        }
+        hintsButton = pillButton("Hints: ON", colSecondaryCont, colOnSecondaryCont) {
+            profile = profile.copy(showKeyHints = !profile.showKeyHints)
+            refreshEditorControls(animate = true)
         }
         presetsButton = pillButton("Presets", colSurfaceLow, colOnSurface) {
             presetsOpen = !presetsOpen
-            refreshEditorControls()
+            refreshEditorControls(animate = true)
         }
         topRow.addView(pillButton("+ Key", colPrimaryCont, colOnPrimaryCont) { addKeyNode() })
         topRow.addView(gachaButton)
+        topRow.addView(hintsButton)
         topRow.addView(presetsButton)
         topRow.addView(pillButton("Reset", colSurfaceLow, colOnSurfaceVar) { resetNodes() })
         topRow.addView(
@@ -346,11 +352,25 @@ internal class GameOverlayView(
         if (awaitingKeyForNodeId < 0) bindBanner.visibility = View.GONE
     }
 
-    private fun refreshEditorControls() {
+    private fun refreshEditorControls(animate: Boolean = false) {
+        if (animate && isAttachedToWindow) {
+            android.transition.TransitionManager.beginDelayedTransition(
+                editorCard,
+                android.transition.AutoTransition().apply {
+                    duration = 220L
+                    interpolator = M3ExpressiveMotion.emphasizedDecelerate
+                },
+            )
+        }
         val gachaOn = profile.gachaDragJoystick
         gachaButton.text = if (gachaOn) "Gacha: ON" else "Gacha: OFF"
         (gachaButton.background as? GradientDrawable)?.setColor(if (gachaOn) colTertiaryCont else colSurfaceLow)
         gachaButton.setTextColor(if (gachaOn) colOnTertiaryCont else colOnSurfaceVar)
+
+        val hintsOn = profile.showKeyHints
+        hintsButton.text = if (hintsOn) "Hints: ON" else "Hints: OFF"
+        (hintsButton.background as? GradientDrawable)?.setColor(if (hintsOn) colSecondaryCont else colSurfaceLow)
+        hintsButton.setTextColor(if (hintsOn) colOnSecondaryCont else colOnSurfaceVar)
 
         (presetsButton.background as? GradientDrawable)?.setColor(if (presetsOpen) colSecondaryCont else colSurfaceLow)
         presetsButton.setTextColor(if (presetsOpen) colOnSecondaryCont else colOnSurface)
@@ -711,6 +731,85 @@ internal class GameOverlayView(
             canvas.drawRoundRect(pillRect, ph * 0.5f, ph * 0.5f, strokePaint)
             textPaint.color = if (locked) colOnPrimaryCont else colOnSurfaceVar
             canvas.drawText(badge, w * 0.5f, top + ph * 0.67f, textPaint)
+        }
+    }
+}
+
+/**
+ * 100% non-interactive key-hint overlay shown in play mode when [GameKeymapProfile.showKeyHints]
+ * is enabled. Draws ONLY mapped [GameNodeType.KEY] letters as compact translucent circles/pills
+ * that dynamically adapt their width to label length (e.g. circle for "E", pill for "Space"),
+ * while never consuming any touch, hover, or mouse event.
+ */
+@SuppressLint("ViewConstructor")
+internal class GameKeyHintsView(
+    context: Context,
+    darkTheme: Boolean = true,
+) : View(context) {
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float) = v * density
+
+    private val scheme = BookTheme.scheme(context, darkTheme)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = (scheme.surfaceContainerHigh.toArgb() and 0x00FFFFFF) or (0xBF shl 24)
+    }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.2f)
+        color = (scheme.outlineVariant.toArgb() and 0x00FFFFFF) or (0xCC shl 24)
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = scheme.onSurface.toArgb()
+        textAlign = Paint.Align.CENTER
+        textSize = dp(11f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    }
+    private val pillRect = RectF()
+    private var keyNodes: List<GameKeymapNode> = emptyList()
+
+    init {
+        isClickable = false
+        isFocusable = false
+        isFocusableInTouchMode = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent?): Boolean = false
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
+    override fun onHoverEvent(event: MotionEvent?): Boolean = false
+    override fun onGenericMotionEvent(event: MotionEvent?): Boolean = false
+
+    fun update(profile: GameKeymapProfile?, visible: Boolean) {
+        keyNodes = if (visible && profile != null && profile.showKeyHints) {
+            profile.nodes.filter { it.type == GameNodeType.KEY }
+        } else {
+            emptyList()
+        }
+        visibility = if (keyNodes.isNotEmpty()) VISIBLE else GONE
+        if (keyNodes.isNotEmpty()) invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (keyNodes.isEmpty()) return
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 1f || h <= 1f) return
+        val minDiam = dp(24f)
+        val horizPad = dp(12f)
+        val radius = minDiam * 0.5f
+        val textOffsetY = (textPaint.descent() + textPaint.ascent()) * 0.5f
+
+        for (node in keyNodes) {
+            val label = node.label.ifEmpty { "KEY" }
+            val tw = textPaint.measureText(label)
+            val pillW = maxOf(minDiam, tw + horizPad)
+            val cx = (node.normX * w).coerceIn(pillW * 0.5f + dp(2f), (w - pillW * 0.5f - dp(2f)).coerceAtLeast(pillW * 0.5f))
+            val cy = (node.normY * h).coerceIn(radius + dp(2f), (h - radius - dp(2f)).coerceAtLeast(radius))
+            pillRect.set(cx - pillW * 0.5f, cy - radius, cx + pillW * 0.5f, cy + radius)
+            canvas.drawRoundRect(pillRect, radius, radius, fillPaint)
+            canvas.drawRoundRect(pillRect, radius, radius, strokePaint)
+            canvas.drawText(label, cx, cy - textOffsetY, textPaint)
         }
     }
 }
