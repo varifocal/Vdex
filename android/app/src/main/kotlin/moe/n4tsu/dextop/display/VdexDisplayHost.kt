@@ -116,6 +116,7 @@ class VdexDisplayHost(
                 .putString(KEY_POSITION, normalized)
                 .apply()
             activeHost?.displayPosition = normalized
+            MirrorService.updateVdexDisplayPosition(normalized)
             return normalized
         }
 
@@ -696,7 +697,8 @@ class VdexDisplayHost(
                     }
                 }
 
-                // Secondary display mode: ALWAYS create an independent trusted, public, decorated secondary display.
+                // Secondary display mode: create an independent display WITHOUT system decorations
+                // so Samsung DeX never hijacks it, then extend Plasma/Vdex Book continuously onto it!
                 val owned = runCatching {
                     platform.openOwned(
                         context = context,
@@ -705,7 +707,7 @@ class VdexDisplayHost(
                         width = width,
                         height = height,
                         density = dpi,
-                        decorations = true,
+                        decorations = false,
                         publicDisplay = true,
                         name = displayName,
                         requestedRefreshRate = fps.toFloat(),
@@ -716,16 +718,21 @@ class VdexDisplayHost(
 
                 if (owned != null) {
                     activeOwnedDisplay = owned
-                    Log.i(TAG, "Streaming independent secondary displayId=${owned.displayId} (${width}x${height}@${fps}, pos=$displayPosition)")
-                    mainHandler.postDelayed({
-                        if (running.get() && sessionActive.get() && encodedFrameCount.get() == 0L) {
-                            val dm = context.getSystemService(DisplayManager::class.java)
-                            val disp = dm?.getDisplay(owned.displayId)
-                            if (disp != null) {
-                                showReadySurface(disp, width, height, secured)
+                    val extendedPlasma = if (activeDesktopId >= 0) {
+                        MirrorService.attachVdexDisplayExtended(owned.displayId, displayPosition)
+                    } else false
+                    Log.i(TAG, "Streaming secondary displayId=${owned.displayId} (${width}x${height}@${fps}, pos=$displayPosition, plasmaExtended=$extendedPlasma)")
+                    if (!extendedPlasma) {
+                        mainHandler.postDelayed({
+                            if (running.get() && sessionActive.get() && encodedFrameCount.get() == 0L) {
+                                val dm = context.getSystemService(DisplayManager::class.java)
+                                val disp = dm?.getDisplay(owned.displayId)
+                                if (disp != null) {
+                                    showReadySurface(disp, width, height, secured)
+                                }
                             }
-                        }
-                    }, 600L)
+                        }, 600L)
+                    }
                     return owned.displayId
                 }
             }
@@ -1176,7 +1183,17 @@ class VdexDisplayHost(
                         if (ev.actionMasked == MotionEvent.ACTION_DOWN || touchDownTime == 0L) touchDownTime = now
                         val count = ev.pointers.size
                         if (count > 0) {
-                            val (targetW, targetH) = targetDisplayDimensions(displayId, width, height)
+                            val extRect = MirrorService.extendedExternalRegion()
+                            val desktopId = MirrorService.activeDisplayId()
+                            val useExtended = extRect != null && desktopId >= 0 && !mirrorModeEnabled
+                            val targetId = if (useExtended) desktopId else displayId
+                            val (targetW, targetH) = if (useExtended) {
+                                extRect!!.width() to extRect.height()
+                            } else {
+                                targetDisplayDimensions(displayId, width, height)
+                            }
+                            val offX = if (useExtended) extRect!!.left.toFloat() else 0f
+                            val offY = if (useExtended) extRect!!.top.toFloat() else 0f
                             val props = Array(count) { i ->
                                 MotionEvent.PointerProperties().apply {
                                     id = ev.pointers[i].id
@@ -1185,8 +1202,8 @@ class VdexDisplayHost(
                             }
                             val coords = Array(count) { i ->
                                 MotionEvent.PointerCoords().apply {
-                                    x = (ev.pointers[i].normX * targetW).coerceIn(0f, (targetW - 1).coerceAtLeast(1).toFloat())
-                                    y = (ev.pointers[i].normY * targetH).coerceIn(0f, (targetH - 1).coerceAtLeast(1).toFloat())
+                                    x = offX + (ev.pointers[i].normX * targetW).coerceIn(0f, (targetW - 1).coerceAtLeast(1).toFloat())
+                                    y = offY + (ev.pointers[i].normY * targetH).coerceIn(0f, (targetH - 1).coerceAtLeast(1).toFloat())
                                     pressure = if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
                                         0f
                                     } else {
@@ -1200,7 +1217,7 @@ class VdexDisplayHost(
                                 touchDownTime, now, action, count, props, coords,
                                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
                             )
-                            injectToDisplay(me, displayId)
+                            injectToDisplay(me, targetId)
                             me.recycle()
                         }
                     }
@@ -1208,14 +1225,24 @@ class VdexDisplayHost(
                         val ev = VdexDisplayProtocol.readMouse(frameInput)
                         val now = SystemClock.uptimeMillis()
                         if (ev.actionMasked == MotionEvent.ACTION_DOWN || touchDownTime == 0L) touchDownTime = now
-                        val (targetW, targetH) = targetDisplayDimensions(displayId, width, height)
+                        val extRect = MirrorService.extendedExternalRegion()
+                        val desktopId = MirrorService.activeDisplayId()
+                        val useExtended = extRect != null && desktopId >= 0 && !mirrorModeEnabled
+                        val targetId = if (useExtended) desktopId else displayId
+                        val (targetW, targetH) = if (useExtended) {
+                            extRect!!.width() to extRect.height()
+                        } else {
+                            targetDisplayDimensions(displayId, width, height)
+                        }
+                        val offX = if (useExtended) extRect!!.left.toFloat() else 0f
+                        val offY = if (useExtended) extRect!!.top.toFloat() else 0f
                         val props = arrayOf(MotionEvent.PointerProperties().apply {
                             id = 0
                             toolType = MotionEvent.TOOL_TYPE_MOUSE
                         })
                         val coords = arrayOf(MotionEvent.PointerCoords().apply {
-                            x = (ev.normX * targetW).coerceIn(0f, (targetW - 1).coerceAtLeast(1).toFloat())
-                            y = (ev.normY * targetH).coerceIn(0f, (targetH - 1).coerceAtLeast(1).toFloat())
+                            x = offX + (ev.normX * targetW).coerceIn(0f, (targetW - 1).coerceAtLeast(1).toFloat())
+                            y = offY + (ev.normY * targetH).coerceIn(0f, (targetH - 1).coerceAtLeast(1).toFloat())
                             pressure = if (ev.buttonState != 0) 1f else 0f
                             setAxisValue(MotionEvent.AXIS_VSCROLL, ev.vScroll)
                             setAxisValue(MotionEvent.AXIS_HSCROLL, ev.hScroll)
@@ -1224,7 +1251,7 @@ class VdexDisplayHost(
                             touchDownTime, now, ev.actionMasked, 1, props, coords,
                             0, ev.buttonState, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
                         )
-                        injectToDisplay(me, displayId)
+                        injectToDisplay(me, targetId)
                         me.recycle()
                     }
                     VdexDisplayProtocol.INPUT_KEY -> {
@@ -1276,6 +1303,7 @@ class VdexDisplayHost(
 
     private fun releaseStreamResources() {
         streamedDisplayId = -1
+        runCatching { MirrorService.detachVdexDisplayExtended() }
         runCatching { audioCaptureProcess?.destroy() }
         audioCaptureProcess = null
         if (startedHeadlessDesktop) {

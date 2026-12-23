@@ -87,6 +87,7 @@ internal interface V2WindowHost {
     fun captureLost(window: V2Window)
     fun forwardCapturedInput(window: V2Window, event: MotionEvent)
     fun forwardInput(window: V2Window, event: MotionEvent, source: View)
+    fun releaseWindowInputFocus() {}
     /** Dextop Auto draws its panes flat, without the desktop window shadow. */
     val windowShadows: Boolean get() = true
     /** Corner radius of the window outline in pixels, or a negative value for the desktop default. */
@@ -524,6 +525,9 @@ internal class V2WindowView(
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
         if (window.minimized) return false
+        if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || isFramePoint(event.x, event.y)) {
+            host.releaseWindowInputFocus()
+        }
         if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER && host.focusFollowsMouse() && !host.isActive(window)) {
             host.activate(window)
         }

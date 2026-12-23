@@ -1771,8 +1771,32 @@ internal abstract class CompositedWindowShell(
     }?.displayId?.takeIf { it >= 0 } ?: displayId
 
     @Volatile private var focusedInputDisplayId = -1
+    @Volatile private var directFocusedWindowId = -1
     @Volatile private var lastHoverDisplayId = -1
     private val inputMatrix = android.graphics.Matrix()
+
+    fun hasFocusedWindowCapture(): Boolean =
+        directFocusedWindowId >= 0 && popup == null && !overviewActive && !peeking && bookUi?.hasWindows != true
+
+    override fun focusedWindowDisplayId(): Int {
+        if (!hasFocusedWindowCapture()) return -1
+        return windows.firstOrNull { it.id == directFocusedWindowId && !it.minimized && !it.closing }?.displayId ?: -1
+    }
+
+    private fun engageWindowInputFocus(window: V2Window) {
+        if (window.minimized || window.closing || window.displayId < 0) return
+        if (popup != null || overviewActive || peeking || bookUi?.hasWindows == true) return
+        directFocusedWindowId = window.id
+        if (focusedInputDisplayId != window.displayId) {
+            focusedInputDisplayId = window.displayId
+            focusWindowDisplay(window)
+        }
+    }
+
+    override fun releaseWindowInputFocus() {
+        directFocusedWindowId = -1
+        focusedInputDisplayId = -1
+    }
 
     @Volatile private var cachedMouseDeviceId = -1
     @Volatile private var lastMouseDeviceScanAt = 0L
@@ -1815,6 +1839,16 @@ internal abstract class CompositedWindowShell(
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             lastContentMouseX = event.x
             lastContentMouseY = event.y
+            val edgePad = dp(4).toFloat()
+            val nearEdge = event.x <= edgePad || event.x >= source.width - edgePad ||
+                event.y <= edgePad || event.y >= source.height - edgePad
+            if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || nearEdge) {
+                releaseWindowInputFocus()
+            } else if (window.id == activeId && !window.minimized) {
+                engageWindowInputFocus(window)
+            }
+        } else if (event.actionMasked == MotionEvent.ACTION_DOWN && window.id == activeId && !window.minimized) {
+            engageWindowInputFocus(window)
         }
         if (gameControlWindowId == window.id && gameOverlayView?.editMode != true) {
             gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
@@ -2336,6 +2370,7 @@ internal abstract class CompositedWindowShell(
 
     override fun beginResize(window: V2Window, edge: V2Edge, rawX: Float, rawY: Float) {
         if (autoMode || window.fullscreen) return
+        releaseWindowInputFocus()
         resizing = window
         resizeEdge = edge
         resizeStartFrame.set(window.frame)
@@ -2457,7 +2492,7 @@ internal abstract class CompositedWindowShell(
     override fun minimize(window: V2Window) {
         if (window.minimized) return
         window.minimized = true
-        if (focusedInputDisplayId == window.displayId) focusedInputDisplayId = -1
+        if (directFocusedWindowId == window.id || focusedInputDisplayId == window.displayId) releaseWindowInputFocus()
         bookFrameAnimators.remove(window.id)?.cancel()
         if (autoMode) { workspace.remove(window.id); layoutAutoWorkspace(); autoUi?.updateTasks() }
         // Immediately restore wallpaper and any windows underneath before shrinking away.
@@ -3372,6 +3407,7 @@ internal abstract class CompositedWindowShell(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showPopup(kind: String, content: View, bounds: Rect, fromBelow: Boolean = true) {
+        releaseWindowInputFocus()
         if (autoMode) popupLayer.bringToFront()
         dismissPopupImmediately()
         hideTooltip()

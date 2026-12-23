@@ -32,6 +32,7 @@ internal interface DesktopShell {
     fun onVolumeChanged() {}
     fun onEditableFieldFocused(targetDisplay: Int, bounds: Rect, alreadyFocused: Boolean) {}
     fun handleKey(event: android.view.KeyEvent): Boolean
+    fun focusedWindowDisplayId(): Int = -1
     fun handleHostCapturedMouse(event: android.view.MotionEvent, dx: Float, dy: Float): Boolean = false
     fun handleRawMouseEvent(dx: Int, dy: Int, buttonCode: Int, buttonValue: Int): Boolean = false
     fun resolvePointerIconType(x: Float, y: Float): Int = android.view.PointerIcon.TYPE_ARROW

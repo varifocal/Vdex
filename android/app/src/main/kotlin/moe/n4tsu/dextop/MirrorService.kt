@@ -560,6 +560,40 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
         fun activeDisplayId(): Int = instance?.targetDisplayId ?: -1
 
+        /** Returns the extended external region when a continuous multi-display Plasma desktop is active. */
+        fun extendedExternalRegion(): Rect? = instance?.let { svc ->
+            if (svc.externalOutput?.mode == "extend") svc.externalRegion?.let(::Rect) else null
+        }
+
+        /** Extends the running Plasma desktop continuously onto a Vdex Display virtual display. */
+        fun attachVdexDisplayExtended(displayId: Int, position: String): Boolean {
+            val svc = instance ?: return false
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var ok = false
+            Handler(Looper.getMainLooper()).post {
+                ok = runCatching { svc.attachVdexDisplayExtendedInternal(displayId, position) }.getOrDefault(false)
+                latch.countDown()
+            }
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            return ok
+        }
+
+        /** Updates the side ("left"/"right"/"top"/"bottom") of an extended Vdex Display live. */
+        fun updateVdexDisplayPosition(position: String) {
+            val svc = instance ?: return
+            Handler(Looper.getMainLooper()).post {
+                runCatching { svc.updateVdexDisplayPositionInternal(position) }
+            }
+        }
+
+        /** Detaches an extended Vdex Display and shrinks Plasma back to the host screen. */
+        fun detachVdexDisplayExtended() {
+            val svc = instance ?: return
+            Handler(Looper.getMainLooper()).post {
+                runCatching { svc.detachVdexDisplayExtendedInternal() }
+            }
+        }
+
         /** Shows the desktop on the external screen as the user chose in the app (see setExternalDisplay). */
         fun setExternalDisplay(mode: String, done: (String) -> Unit) {
             val service = instance ?: return done("no_session")
@@ -3114,9 +3148,19 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (active && moe.n4tsu.dextop.plasma.PlasmaVolumeKeys.handle(this, event)) {
-            if (event.action == KeyEvent.ACTION_DOWN) plasmaShell?.onVolumeChanged()
-            return true
+        val focusedWinDisplay = if (active) plasmaShell?.focusedWindowDisplayId() ?: -1 else -1
+        val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        if (active && isVolumeKey) {
+            if (focusedWinDisplay >= 0) {
+                inputDispatcher.send(event, focusedWinDisplay, waitForResult = false)
+                return true
+            }
+            if (moe.n4tsu.dextop.plasma.PlasmaVolumeKeys.handle(this, event)) {
+                if (event.action == KeyEvent.ACTION_DOWN) plasmaShell?.onVolumeChanged()
+                return true
+            }
         }
         if (active && pointerOnSecondaryDisplay) {
             val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
@@ -3131,6 +3175,12 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun routeMouseToSecondaryDisplay(event: MotionEvent, dx: Float, dy: Float): Boolean {
+        // When Plasma is extended continuously across phoneRegion + externalRegion,
+        // the unified Plasma desktop already handles seamless cross-screen pointer movement.
+        if (externalOutput?.mode == "extend") {
+            pointerOnSecondaryDisplay = false
+            return false
+        }
         val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
         if (secId <= 0 || secId == targetDisplayId) {
             pointerOnSecondaryDisplay = false
@@ -10233,6 +10283,38 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (mode == "off") return "ok"
         val display = externalOutputDisplay() ?: return "no_display"
         return if (showExternalOutput(display, mode)) "ok" else "failed"
+    }
+
+    private var vdexExtendedDisplayId: Int = -1
+
+    private fun attachVdexDisplayExtendedInternal(displayId: Int, position: String): Boolean {
+        if (!active || autoOnlySession || targetDisplayId < 0 || surfaceView == null) return false
+        val display = getSystemService(DisplayManager::class.java).getDisplay(displayId) ?: return false
+        getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).edit()
+            .putString("flutter.external_display_position", position)
+            .putString("flutter.external_display_main", "1")
+            .apply()
+        externalOutput?.let { hideExternalOutput("vdex_display_replace") }
+        val ok = showExternalOutput(display, "extend")
+        if (ok) vdexExtendedDisplayId = displayId
+        return ok
+    }
+
+    private fun updateVdexDisplayPositionInternal(position: String) {
+        getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).edit()
+            .putString("flutter.external_display_position", position)
+            .apply()
+        if (vdexExtendedDisplayId >= 0 && externalOutput?.mode == "extend") {
+            rearrangeExtended()
+        }
+    }
+
+    private fun detachVdexDisplayExtendedInternal() {
+        if (vdexExtendedDisplayId < 0) return
+        vdexExtendedDisplayId = -1
+        if (externalOutput?.mode == "extend") {
+            hideExternalOutput("vdex_display_disconnected")
+        }
     }
 
     private fun showExternalOutput(display: Display, mode: String): Boolean {
