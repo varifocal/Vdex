@@ -982,8 +982,15 @@ internal class BookUi(
                         Sym(if (muted || level <= 0f) "volume_off" else "volume_up", colors.onSurface, 22.dp, filled = true)
                         LinearProgressIndicator(progress = { if (muted) 0f else level }, modifier = Modifier.width(220.dp).height(8.dp),
                             color = colors.primary, trackColor = colors.surfaceContainerHighest, drawStopIndicator = {})
-                        Text(if (muted) "0" else (level * 100).roundToInt().toString(), style = MaterialTheme.typography.labelLarge,
-                            color = colors.onSurface, modifier = Modifier.width(28.dp), textAlign = TextAlign.End)
+                        Text(
+                            if (muted) "0" else (level * 100).roundToInt().toString(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.widthIn(min = 40.dp),
+                            textAlign = TextAlign.End,
+                        )
                     }
                 }
             }

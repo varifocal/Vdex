@@ -87,13 +87,19 @@ internal class GameOverlayView(
     private val pillRect = RectF()
 
     private val editorCard: LinearLayout
+    private val presetsRow: LinearLayout
+    private val presetsButton: TextView
     private val gachaButton: TextView
     private val sensValueView: TextView
+    private val sensSlider: android.widget.SeekBar
     private val selectedLabelView: TextView
     private val sizeMinusBtn: TextView
     private val sizePlusBtn: TextView
     private val deleteBtn: TextView
     private val bindBanner: TextView
+    private var presetsOpen: Boolean = false
+    private val presetSlots = listOf("Preset 1", "Preset 2", "Preset 3", "Preset 4")
+    private val presetSlotLoadButtons = ArrayList<TextView>()
 
     init {
         setWillNotDraw(false)
@@ -157,8 +163,13 @@ internal class GameOverlayView(
             profile = profile.copy(gachaDragJoystick = !profile.gachaDragJoystick)
             refreshEditorControls()
         }
+        presetsButton = pillButton("Presets", colSurfaceLow, colOnSurface) {
+            presetsOpen = !presetsOpen
+            refreshEditorControls()
+        }
         topRow.addView(pillButton("+ Key", colPrimaryCont, colOnPrimaryCont) { addKeyNode() })
         topRow.addView(gachaButton)
+        topRow.addView(presetsButton)
         topRow.addView(pillButton("Reset", colSurfaceLow, colOnSurfaceVar) { resetNodes() })
         topRow.addView(
             pillButton("✓ Done", colPrimary, colOnPrimary, endMarginDp = 0f, horizPadDp = 18f, minWidthDp = 82f) {
@@ -168,7 +179,7 @@ internal class GameOverlayView(
             }
         )
 
-        // Row 2: Selected node sizing / delete + Aim sensitivity
+        // Row 2: Mouse sensitivity slider + stepper + selected node controls
         val bottomRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -180,24 +191,24 @@ internal class GameOverlayView(
             }
         }
         selectedLabelView = TextView(context).apply {
-            text = "Tap any control to edit"
+            text = "Tap a control to edit"
             setTextColor(colOnSurfaceVar)
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dpi(4f), 0, dpi(10f), 0)
+            setPadding(dpi(4f), 0, dpi(8f), 0)
         }
-        sizeMinusBtn = pillButton("−", colSurfaceLow, colOnSurface, endMarginDp = 6f, horizPadDp = 14f) {
+        sizeMinusBtn = pillButton("−", colSurfaceLow, colOnSurface, endMarginDp = 6f, horizPadDp = 12f) {
             resizeSelected(-0.015f)
         }
-        sizePlusBtn = pillButton("+", colSurfaceLow, colOnSurface, endMarginDp = 10f, horizPadDp = 14f) {
+        sizePlusBtn = pillButton("+", colSurfaceLow, colOnSurface, endMarginDp = 8f, horizPadDp = 12f) {
             resizeSelected(0.015f)
         }
-        deleteBtn = pillButton("Remove", colErrorCont, colOnErrorCont, endMarginDp = 12f, horizPadDp = 14f) {
+        deleteBtn = pillButton("Remove", colErrorCont, colOnErrorCont, endMarginDp = 10f, horizPadDp = 12f) {
             deleteSelected()
         }
 
         val sensTitle = TextView(context).apply {
-            text = "Aim"
+            text = "Mouse Sens"
             setTextColor(colOnSurfaceVar)
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -208,22 +219,94 @@ internal class GameOverlayView(
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setPadding(dpi(4f), 0, dpi(6f), 0)
+            minWidth = dpi(44f)
+            gravity = Gravity.CENTER
+        }
+        sensSlider = android.widget.SeekBar(context).apply {
+            max = 375 // 0.25x .. 4.00x (0.01x increments)
+            layoutParams = LinearLayout.LayoutParams(dpi(110f), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dpi(4f)
+            }
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val next = ((progress + 25) / 100f).coerceIn(0.25f, 4.0f)
+                    profile = profile.copy(aimSensitivity = next)
+                    sensValueView.text = "%.2fx".format(next)
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+            })
         }
         bottomRow.addView(selectedLabelView)
         bottomRow.addView(sizeMinusBtn)
         bottomRow.addView(sizePlusBtn)
         bottomRow.addView(deleteBtn)
         bottomRow.addView(sensTitle)
-        bottomRow.addView(pillButton("−", colSurfaceLow, colOnSurface, endMarginDp = 4f, horizPadDp = 14f) {
-            adjustSensitivity(-0.15f)
+        bottomRow.addView(pillButton("−", colSurfaceLow, colOnSurface, endMarginDp = 4f, horizPadDp = 11f) {
+            adjustSensitivity(-0.10f)
         })
+        bottomRow.addView(sensSlider)
         bottomRow.addView(sensValueView)
-        bottomRow.addView(pillButton("+", colSurfaceLow, colOnSurface, endMarginDp = 0f, horizPadDp = 14f) {
-            adjustSensitivity(0.15f)
+        bottomRow.addView(pillButton("+", colSurfaceLow, colOnSurface, endMarginDp = 0f, horizPadDp = 11f) {
+            adjustSensitivity(0.10f)
         })
+
+        // Row 3: Expandable Presets tray (save & load overlay layouts in 1 tap)
+        presetsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dpi(10f)
+            }
+        }
+        presetSlots.forEachIndexed { idx, slotName ->
+            val slotBox = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpi(8f), dpi(4f), dpi(6f), dpi(4f))
+                background = GradientDrawable().apply {
+                    setColor(colSurfaceLow)
+                    cornerRadius = dp(16f)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (idx < presetSlots.lastIndex) marginEnd = dpi(8f)
+                }
+            }
+            val loadBtn = pillButton(slotName, colSecondaryCont, colOnSecondaryCont, endMarginDp = 4f, horizPadDp = 10f) {
+                val loaded = GameKeymapStore.loadPreset(context, slotName, profile.packageName)
+                if (loaded != null) {
+                    profile = loaded
+                    selectedNodeId = -1
+                    nextNodeId = (profile.nodes.maxOfOrNull { it.id } ?: 10) + 1
+                    refreshEditorControls()
+                    invalidate()
+                    showStatusBanner("Loaded $slotName")
+                } else {
+                    showStatusBanner("$slotName is empty — tap Save first")
+                }
+            }
+            val saveBtn = pillButton("Save", colPrimaryCont, colOnPrimaryCont, endMarginDp = 0f, horizPadDp = 10f) {
+                GameKeymapStore.savePreset(context, slotName, profile)
+                refreshEditorControls()
+                showStatusBanner("Saved layout to $slotName")
+            }
+            presetSlotLoadButtons += loadBtn
+            slotBox.addView(loadBtn)
+            slotBox.addView(saveBtn)
+            presetsRow.addView(slotBox)
+        }
 
         editorCard.addView(topRow)
         editorCard.addView(bottomRow)
+        editorCard.addView(presetsRow)
 
         addView(
             editorCard,
@@ -252,12 +335,36 @@ internal class GameOverlayView(
         )
     }
 
+    private fun showStatusBanner(msg: String) {
+        bindBanner.text = msg
+        bindBanner.visibility = View.VISIBLE
+        removeCallbacks(hideBannerRunnable)
+        postDelayed(hideBannerRunnable, 1800L)
+    }
+
+    private val hideBannerRunnable = Runnable {
+        if (awaitingKeyForNodeId < 0) bindBanner.visibility = View.GONE
+    }
+
     private fun refreshEditorControls() {
         val gachaOn = profile.gachaDragJoystick
         gachaButton.text = if (gachaOn) "Gacha: ON" else "Gacha: OFF"
         (gachaButton.background as? GradientDrawable)?.setColor(if (gachaOn) colTertiaryCont else colSurfaceLow)
         gachaButton.setTextColor(if (gachaOn) colOnTertiaryCont else colOnSurfaceVar)
+
+        (presetsButton.background as? GradientDrawable)?.setColor(if (presetsOpen) colSecondaryCont else colSurfaceLow)
+        presetsButton.setTextColor(if (presetsOpen) colOnSecondaryCont else colOnSurface)
+        presetsRow.visibility = if (presetsOpen) View.VISIBLE else View.GONE
+        presetSlots.forEachIndexed { idx, slotName ->
+            val btn = presetSlotLoadButtons.getOrNull(idx) ?: return@forEachIndexed
+            val saved = GameKeymapStore.hasPreset(context, slotName)
+            btn.text = if (saved) "● $slotName" else slotName
+            (btn.background as? GradientDrawable)?.setColor(if (saved) colSecondaryCont else colSurface)
+            btn.setTextColor(if (saved) colOnSecondaryCont else colOnSurfaceVar)
+        }
+
         sensValueView.text = "%.2fx".format(profile.aimSensitivity)
+        sensSlider.progress = ((profile.aimSensitivity * 100f).toInt() - 25).coerceIn(0, 375)
 
         val selected = profile.nodes.firstOrNull { it.id == selectedNodeId }
         if (selected != null) {
@@ -272,7 +379,7 @@ internal class GameOverlayView(
             sizePlusBtn.visibility = View.VISIBLE
             deleteBtn.visibility = if (selected.type == GameNodeType.KEY) View.VISIBLE else View.GONE
         } else {
-            selectedLabelView.text = "Tap a button to resize or bind"
+            selectedLabelView.text = "Tap a control"
             selectedLabelView.setTextColor(colOnSurfaceVar)
             sizeMinusBtn.visibility = View.GONE
             sizePlusBtn.visibility = View.GONE
@@ -291,31 +398,33 @@ internal class GameOverlayView(
         this.locked = locked
         nextNodeId = (profile.nodes.maxOfOrNull { it.id } ?: 10) + 1
         refreshEditorControls()
-        val shieldOn = !editMode && active && locked
-        isClickable = editMode || shieldOn
+        // Outside Edit mode, keep GameOverlayView completely GONE so touch passes through 100% natively!
+        isClickable = editMode
         pointerIcon = android.view.PointerIcon.getSystemIcon(
             context,
-            if (shieldOn) android.view.PointerIcon.TYPE_NULL else android.view.PointerIcon.TYPE_ARROW,
+            android.view.PointerIcon.TYPE_ARROW,
         )
-        visibility = if (editMode || active) View.VISIBLE else View.GONE
-        invalidate()
+        visibility = if (editMode) View.VISIBLE else View.GONE
+        if (editMode) invalidate()
     }
 
     fun setEditMode(enabled: Boolean) {
         editMode = enabled
         awaitingKeyForNodeId = -1
         draggingNodeId = -1
-        if (!enabled) selectedNodeId = -1
+        if (!enabled) {
+            selectedNodeId = -1
+            presetsOpen = false
+        }
         bindBanner.visibility = View.GONE
         editorCard.visibility = if (enabled) View.VISIBLE else View.GONE
         refreshEditorControls()
-        val shieldOn = !enabled && captureActive && locked
-        isClickable = enabled || shieldOn
+        isClickable = enabled
         pointerIcon = android.view.PointerIcon.getSystemIcon(
             context,
-            if (shieldOn) android.view.PointerIcon.TYPE_NULL else android.view.PointerIcon.TYPE_ARROW,
+            android.view.PointerIcon.TYPE_ARROW,
         )
-        visibility = if (enabled || captureActive) View.VISIBLE else View.GONE
+        visibility = if (enabled) View.VISIBLE else View.GONE
         if (enabled) requestFocus()
         invalidate()
     }

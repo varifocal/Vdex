@@ -1352,8 +1352,25 @@ internal abstract class CompositedWindowShell(
     private var gameOverlayView: GameOverlayView? = null
     private var gameCaptureSquare: View? = null
     private var gameCapture: GameCaptureEngine? = null
+    private var resumeGameCaptureAfterPopup: Boolean = false
     private var lastContentMouseX: Float = Float.NaN
     private var lastContentMouseY: Float = Float.NaN
+
+    private fun pauseGameCaptureForMenu() {
+        if (gameControlWindowId >= 0 && gameCapture?.captureArmed == true && gameOverlayView?.editMode != true) {
+            resumeGameCaptureAfterPopup = true
+            gameCapture?.setMouseLocked(false)
+        }
+    }
+
+    private fun resumeGameCaptureAfterMenuIfNeeded() {
+        if (resumeGameCaptureAfterPopup && popup == null && !overviewActive &&
+            gameControlWindowId >= 0 && gameOverlayView?.editMode != true
+        ) {
+            resumeGameCaptureAfterPopup = false
+            gameCapture?.setMouseLocked(true)
+        }
+    }
 
     private fun createPointerCaptureSquare(window: V2Window): View {
         val sizePx = dp(28)
@@ -1539,6 +1556,7 @@ internal abstract class CompositedWindowShell(
 
     private fun detachGameControls() {
         val prevId = gameControlWindowId
+        resumeGameCaptureAfterPopup = false
         gameCapture?.releaseAll()
         gameCapture = null
         gameCaptureSquare?.let { sq ->
@@ -1867,7 +1885,9 @@ internal abstract class CompositedWindowShell(
         } else if (event.actionMasked == MotionEvent.ACTION_DOWN && window.id == activeId && !window.minimized) {
             engageWindowInputFocus(window)
         }
-        if (gameControlWindowId == window.id && gameOverlayView?.editMode != true) {
+        if (gameControlWindowId == window.id && gameOverlayView?.editMode != true &&
+            event.isFromSource(InputDevice.SOURCE_MOUSE)
+        ) {
             gameCapture?.updateDisplaySize(window.displayWidth, window.displayHeight)
             if (gameCapture?.handleMouse(event, isCaptured = false) == true) return
         }
@@ -3456,6 +3476,7 @@ internal abstract class CompositedWindowShell(
     @SuppressLint("ClickableViewAccessibility")
     private fun showPopup(kind: String, content: View, bounds: Rect, fromBelow: Boolean = true) {
         releaseWindowInputFocus()
+        pauseGameCaptureForMenu()
         if (autoMode) popupLayer.bringToFront()
         dismissPopupImmediately()
         hideTooltip()
@@ -3610,6 +3631,7 @@ internal abstract class CompositedWindowShell(
         bookUi?.launcherOpen = false
         bookUi?.openPanel = null
         updateShellFocus()
+        resumeGameCaptureAfterMenuIfNeeded()
         val dur = settings.duration(150L)
         if (dur > 0L && settings.performanceMode.expressiveMotion) {
             frame.animate().cancel()
@@ -3695,8 +3717,8 @@ internal abstract class CompositedWindowShell(
     ) {
         dismissPopupImmediately()
         hideTooltip()
-        // Any Book popup (App Menu, QS Panel, Snap, etc.) immediately takes focus and releases Game Capture.
-        if (gameCapture?.mouseLocked == true) gameCapture?.setMouseLocked(false)
+        // Any Book popup (App Menu, QS Panel, Snap, etc.) immediately takes focus and pauses Game Capture.
+        pauseGameCaptureForMenu()
         focusedInputDisplayId = -1
         if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { bridge.focusDisplay(displayId) } } }
 
@@ -4215,7 +4237,7 @@ internal abstract class CompositedWindowShell(
         when (code) {
             KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT -> {
                 if (down) {
-                    if (gameCapture?.mouseLocked == true) gameCapture?.setMouseLocked(false)
+                    pauseGameCaptureForMenu()
                     if (event.repeatCount == 0) { metaDown = true; metaCombo = false }
                 } else {
                     val open = metaDown && !metaCombo

@@ -61,6 +61,7 @@ internal data class GameKeymapProfile(
 /** SharedPreferences-backed JSON persistence for per-package Capture profiles. */
 internal object GameKeymapStore {
     private const val PREFS = "vdex_game_capture_profiles"
+    private const val PRESET_PREFS = "vdex_game_capture_presets"
 
     fun load(context: Context, packageName: String): GameKeymapProfile {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(packageName, null)
@@ -72,6 +73,29 @@ internal object GameKeymapStore {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(profile.packageName, encode(profile))
+            .apply()
+    }
+
+    fun savePreset(context: Context, presetName: String, profile: GameKeymapProfile) {
+        context.getSharedPreferences(PRESET_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(presetName, encode(profile))
+            .apply()
+    }
+
+    fun loadPreset(context: Context, presetName: String, packageName: String): GameKeymapProfile? {
+        val raw = context.getSharedPreferences(PRESET_PREFS, Context.MODE_PRIVATE).getString(presetName, null)
+            ?: return null
+        return runCatching { decode(packageName, raw) }.getOrNull()
+    }
+
+    fun hasPreset(context: Context, presetName: String): Boolean =
+        context.getSharedPreferences(PRESET_PREFS, Context.MODE_PRIVATE).contains(presetName)
+
+    fun deletePreset(context: Context, presetName: String) {
+        context.getSharedPreferences(PRESET_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(presetName)
             .apply()
     }
 
