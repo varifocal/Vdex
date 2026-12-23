@@ -28,6 +28,7 @@ internal class FocusedWindowInputRelay(
     private val injectMethod: Method,
     private val setEventDisplay: Method,
     private val motionFactory: MotionEventFactory,
+    private val virtualMouse: VirtualMouseBridge,
 ) {
     companion object {
         private const val TAG = "VdexFocusedRelay"
@@ -86,6 +87,53 @@ internal class FocusedWindowInputRelay(
             val x = (event.x * scaleX).coerceIn(0f, maxX)
             val y = (event.y * scaleY).coerceIn(0f, maxY)
             val now = SystemClock.uptimeMillis()
+
+            // Primary path (Android 14+): real kernel VirtualMouse on the window's IVirtualDevice display.
+            // Produces 100% genuine InputReader/PointerController hover (Chrome CSS :hover, tooltips, cursors).
+            if (virtualMouse.hasMouse(targetDisplayId)) {
+                when (action) {
+                    MotionEvent.ACTION_HOVER_ENTER -> {
+                        virtualMouse.markNeedsSync(targetDisplayId)
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        return
+                    }
+                    MotionEvent.ACTION_HOVER_MOVE,
+                    MotionEvent.ACTION_MOVE -> {
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        return
+                    }
+                    MotionEvent.ACTION_HOVER_EXIT -> {
+                        virtualMouse.markNeedsSync(targetDisplayId)
+                        return
+                    }
+                    MotionEvent.ACTION_BUTTON_PRESS -> {
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        virtualMouse.sendButton(targetDisplayId, event.actionButton, pressed = true)
+                        return
+                    }
+                    MotionEvent.ACTION_BUTTON_RELEASE -> {
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        virtualMouse.sendButton(targetDisplayId, event.actionButton, pressed = false)
+                        return
+                    }
+                    MotionEvent.ACTION_DOWN,
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_CANCEL -> {
+                        // Mouse clicks also emit ACTION_BUTTON_PRESS/RELEASE; keep cursor synced without double-clicking.
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        return
+                    }
+                    MotionEvent.ACTION_SCROLL -> {
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        virtualMouse.sendScroll(
+                            targetDisplayId,
+                            event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                            event.getAxisValue(MotionEvent.AXIS_VSCROLL),
+                        )
+                        return
+                    }
+                }
+            }
 
             when (action) {
                 MotionEvent.ACTION_HOVER_ENTER,

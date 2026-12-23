@@ -737,6 +737,7 @@ internal abstract class CompositedWindowShell(
         val pendingDisplays = lingeringDisplayReleases.toList()
         lingeringDisplayReleases.clear()
         wmExecutor.execute {
+            virtualMouseBridge.releaseAll()
             pendingDisplays.forEach { release -> runCatching { release() } }
             snapshot.forEach { window ->
                 if (window.displayId >= 0) {
@@ -964,6 +965,11 @@ internal abstract class CompositedWindowShell(
         val dpi = densityFor(window)
         windowDensity[window.id] = dpi
         wmExecutor.execute {
+            val vdm = if (autoMode) {
+                moe.n4tsu.dextop.AutoVirtualDevice.current
+            } else {
+                moe.n4tsu.dextop.AutoVirtualDevice.open(moe.n4tsu.dextop.PrivilegedAccess("VdexWindowVdm"))
+            }
             val created = runCatching {
                 displayPlatform.openApplicationDisplay(
                     service, displayService, "DextopWindow-${window.id}", surface, w, h, dpi,
@@ -971,7 +977,7 @@ internal abstract class CompositedWindowShell(
                     publicDisplay = !privateAppDisplays,
                     // Dextop Auto's apps keep working in the car while the phone is locked.
                     alwaysUnlocked = autoMode,
-                    virtualDevice = if (autoMode) moe.n4tsu.dextop.AutoVirtualDevice.current else null,
+                    virtualDevice = vdm,
                 )
             }.onFailure { host.log("Plasma v2 window display failed: ${it.message}") }.getOrNull()
             handler.post {
@@ -986,6 +992,7 @@ internal abstract class CompositedWindowShell(
                 window.display = created
                 window.displayId = created.displayId
                 wmExecutor.execute {
+                    if (vdm != null) virtualMouseBridge.attach(vdm, created.displayId)
                     showImeInside(created.displayId)
                     syncDisplayOrientation(created.displayId)
                     if (fullscreenAppDisplays) useFullscreenWindowing(created.displayId)
@@ -1180,6 +1187,10 @@ internal abstract class CompositedWindowShell(
     private fun closeWindowNow(window: V2Window) {
         if (window.closing) return
         window.closing = true
+        if (window.displayId >= 0) {
+            val closingDisplayId = window.displayId
+            wmExecutor.execute { virtualMouseBridge.detach(closingDisplayId) }
+        }
         if (gameControlWindowId == window.id) detachGameControls()
         if (mouseAsTouchWindowId == window.id) { mouseAsTouchWindowId = -1; mouseAsTouchActive = false }
         if (capturedInputWindowId == window.id) releaseDirectInputCapture()
@@ -1774,8 +1785,9 @@ internal abstract class CompositedWindowShell(
     @Volatile private var directFocusedWindowId = -1
     @Volatile private var lastHoverDisplayId = -1
     private val inputMatrix = android.graphics.Matrix()
+    private val virtualMouseBridge = VirtualMouseBridge()
     private val focusedInputRelay by lazy {
-        FocusedWindowInputRelay(inputService, injectMethod, setEventDisplay, motionFactory)
+        FocusedWindowInputRelay(inputService, injectMethod, setEventDisplay, motionFactory, virtualMouseBridge)
     }
 
     fun hasFocusedWindowCapture(): Boolean =
