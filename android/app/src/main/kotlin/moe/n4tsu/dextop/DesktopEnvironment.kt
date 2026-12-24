@@ -197,7 +197,7 @@ internal object DesktopEnvironmentRegistry {
         "samsung_dex", "Samsung DeX", true, emptyMap(), false,
         DesktopStartupMode.OEM_MANAGED, DisplayChromeMode.HIDDEN,
         autoResizeWithHostDisplay = autoResizeWithHostDisplay,
-        defaultWindowManager = "system",
+        defaultWindowManager = "dextop_book",
         maxRateApplicationDisplays = true,
         directPlasmaDisplay = true,
     )

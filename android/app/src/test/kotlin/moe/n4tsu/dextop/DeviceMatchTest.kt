@@ -32,7 +32,7 @@ class DeviceMatchTest {
     @Test fun galaxyStartsOnDeXWithHighRefresh() {
         val galaxy = DeviceIdentity("samsung", "samsung", "SM-S942Z", "m1q", "m1q", "samsung/m1q/build", 37)
         val profile = DesktopEnvironmentRegistry.resolve(galaxy)
-        assertEquals("system", profile.defaultWindowManager)
+        assertEquals("dextop_book", profile.defaultWindowManager)
         assertTrue(profile.directPlasmaDisplay)
         assertTrue(profile.maxRateApplicationDisplays)
     }

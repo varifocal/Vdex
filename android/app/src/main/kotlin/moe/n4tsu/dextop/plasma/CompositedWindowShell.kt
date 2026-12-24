@@ -705,6 +705,10 @@ internal abstract class CompositedWindowShell(
             host.privilegedCommand("appops", "set", service.packageName, "SYSTEM_ALERT_WINDOW", "allow")
             host.log("Plasma v2 overlay permission granted=${Settings.canDrawOverlays(service)}")
         }
+        // Allow DexBook to observe clipboard copies made inside unfocused app windows on Android 10-16.
+        runCatching {
+            host.privilegedCommand("appops", "set", service.packageName, "READ_CLIPBOARD_IN_BACKGROUND", "allow")
+        }
         appRepository.refresh { bookUi?.notifyAppsChanged(); invalidateDesktopPanel(); if (autoMode) autoUi?.refreshPage() }
         if (!autoMode) ensureDefaults()
         buildRoot()
@@ -1927,7 +1931,8 @@ internal abstract class CompositedWindowShell(
             val edgePad = dp(4).toFloat()
             val nearEdge = event.x <= edgePad || event.x >= source.width - edgePad ||
                 event.y <= edgePad || event.y >= source.height - edgePad
-            if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || nearEdge) {
+            val dragging = event.buttonState != 0 || mouseAsTouchActive
+            if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || (nearEdge && !dragging)) {
                 releaseWindowInputFocus()
             } else if (window.id == activeId && !window.minimized) {
                 engageWindowInputFocus(window)
@@ -2364,7 +2369,14 @@ internal abstract class CompositedWindowShell(
             restoreFromMinimize(window)
             return
         }
-        if (!window.onAllDesktops && window.desktop != currentDesktop) switchDesktop(window.desktop)
+        val sameDesktop = window.onAllDesktops || window.desktop == currentDesktop
+        val alreadyFocused = activeId == window.id && focusedInputDisplayId == window.displayId && !peeking && sameDesktop && !autoMode
+        if (alreadyFocused) {
+            // Avoid re-invoking ATM.focusTopTask or bringToFront on every press inside an already-focused
+            // window; re-focusing cancels active text selection handles (PopupWindow) mid-drag.
+            return
+        }
+        if (!sameDesktop) switchDesktop(window.desktop)
         if (autoMode) workspace.select(window.id,pendingAutoPane ?: workspace.focusedPane)
         peeking = false
         val previous = activeId
@@ -2375,7 +2387,8 @@ internal abstract class CompositedWindowShell(
             cancelHeldKeyRepeat()
             windows.forEach { it.view.refreshElevation(it.id == activeId) }
             focusWindowDisplay(window)
-        } else if (window.displayId >= 0) {
+        } else if (window.displayId >= 0 && focusedInputDisplayId != window.displayId) {
+            focusedInputDisplayId = window.displayId
             val appDisplay = window.displayId
             runCatching { wmExecutor.execute { bridge.focusDisplay(appDisplay) } }
         }
@@ -4103,6 +4116,7 @@ internal abstract class CompositedWindowShell(
 
     override fun copyToClipboard(text: String) {
         runCatching { service.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Dextop", text)) }
+        bookUi?.showClipboardToast(text)
     }
 
     override fun leave(action: LeaveAction) {

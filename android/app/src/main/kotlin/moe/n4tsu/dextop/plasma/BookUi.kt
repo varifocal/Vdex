@@ -333,7 +333,11 @@ internal class BookUi(
             }
         }.also { root.addView(it, FrameLayout.LayoutParams(-1, (12 * density).toInt(), android.view.Gravity.BOTTOM or android.view.Gravity.START)) }
         BookStore.listen(context, storeListener)
-        runCatching { context.getSystemService(ClipboardManager::class.java)?.addPrimaryClipChangedListener(clipboardListener) }
+        runCatching {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            lastClipboardTimestamp = cm?.primaryClipDescription?.timestamp ?: 0L
+            cm?.addPrimaryClipChangedListener(clipboardListener)
+        }
         runCatching { context.getSystemService(CameraManager::class.java)?.registerAvailabilityCallback(cameraAvailabilityCallback, handler) }
         runCatching {
             val am = context.getSystemService(AudioManager::class.java)
@@ -390,32 +394,47 @@ internal class BookUi(
     // Shell-originated clipboard popup (rendered by BookUi, never posted to Android NotificationManager).
     private var clipboardToast by mutableStateOf<String?>(null)
     private var lastClipboardEventMs = 0L
+    private var lastClipboardTimestamp = 0L
     private val hideClipboardToast = Runnable { clipboardToast = null }
-    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+
+    internal fun showClipboardToast(rawPreview: String) {
         handler.post {
             val now = SystemClock.uptimeMillis()
-            if (now - lastClipboardEventMs < 350L) return@post
+            if (now - lastClipboardEventMs < 300L) return@post
             lastClipboardEventMs = now
-            val cm = context.getSystemService(ClipboardManager::class.java) ?: return@post
-            if (!cm.hasPrimaryClip()) return@post
-            val desc = cm.primaryClipDescription
-            val isSensitive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                desc?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
-            val preview = if (isSensitive) {
-                ""
-            } else {
-                runCatching {
-                    cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-                        ?.coerceToText(context)?.toString()
-                        ?.trim()?.replace(Regex("\\s+"), " ")?.take(72) ?: ""
-                }.getOrDefault("")
-            }
+            val clean = rawPreview.trim().replace(Regex("\\s+"), " ").take(72)
             handler.removeCallbacks(hideToast)
             toastNotification = null
-            clipboardToast = preview
+            clipboardToast = clean
             handler.removeCallbacks(hideClipboardToast)
             handler.postDelayed(hideClipboardToast, 2200L)
         }
+    }
+
+    private fun checkClipboardChanged(fromListener: Boolean) {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull()
+        val ts = desc?.timestamp ?: 0L
+        if (!fromListener && (ts <= 0L || ts == lastClipboardTimestamp)) return
+        if (ts > 0L) {
+            if (ts == lastClipboardTimestamp) return
+            lastClipboardTimestamp = ts
+        }
+        val isSensitive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            desc?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        val preview = if (isSensitive) {
+            ""
+        } else {
+            runCatching {
+                cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                    ?.coerceToText(context)?.toString() ?: ""
+            }.getOrDefault("")
+        }
+        showClipboardToast(preview)
+    }
+
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        handler.post { checkClipboardChanged(fromListener = true) }
     }
 
     // Event-driven camera/mic privacy indicators shown inside the multi-use taskbar peek button.
@@ -587,6 +606,7 @@ internal class BookUi(
                 val artDiffers = artChanged && (art == null || BookLive.mediaArt == null || !art.sameAs(BookLive.mediaArt))
                 val silent = runCatching { host.controls.doNotDisturb() }.getOrDefault(false)
                 handler.post {
+                    checkClipboardChanged(fromListener = false)
                     if (artDiffers) {
                         val prevArt = BookLive.mediaArt
                         BookLive.mediaArt = art

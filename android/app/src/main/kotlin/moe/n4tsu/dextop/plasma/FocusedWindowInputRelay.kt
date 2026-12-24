@@ -259,12 +259,37 @@ internal class FocusedWindowInputRelay(
             }
         }
 
-        // Touchscreen / stylus / multi-pointer fallback: scale directly and inject inline.
-        val matrix = touchMatrix.get()!!
-        matrix.setScale(scaleX, scaleY)
-        val copy = MotionEvent.obtain(event)
-        copy.transform(matrix)
-        injectInline(copy, targetDisplayId, recycle = true)
+        // Touchscreen / stylus / multi-pointer path: synthesize a clean deviceId=0 event in
+        // VirtualDisplay coordinates so rawX/rawY match x/y (required by Android Editor selection
+        // handles) and InputDispatcher never ties the touch to display 0's physical touchscreen.
+        val count = event.pointerCount.coerceAtLeast(1)
+        val props = Array(count) { i ->
+            MotionEvent.PointerProperties().also { event.getPointerProperties(i, it) }
+        }
+        val coords = Array(count) { i ->
+            MotionEvent.PointerCoords().also {
+                event.getPointerCoords(i, it)
+                it.x = (event.getX(i) * scaleX).coerceIn(0f, maxX)
+                it.y = (event.getY(i) * scaleY).coerceIn(0f, maxY)
+            }
+        }
+        val cleanTouch = MotionEvent.obtain(
+            event.downTime,
+            event.eventTime,
+            event.action,
+            count,
+            props,
+            coords,
+            event.metaState,
+            event.buttonState,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0,
+        )
+        injectInline(cleanTouch, targetDisplayId, recycle = true)
     }
 
     private fun releaseVirtualMouseButtons(displayId: Int) {
