@@ -296,11 +296,14 @@ internal class GameCaptureEngine(
     private var lastRawMouseY = Float.NaN
 
     private val releaseAimOnIdle = Runnable {
-        if (touch.hasFinger(POINTER_CROSSHAIR)) {
-            releasePointer(POINTER_CROSSHAIR)
+        synchronized(this@GameCaptureEngine) {
+            if (touch.hasFinger(POINTER_CROSSHAIR)) {
+                releasePointer(POINTER_CROSSHAIR)
+            }
         }
     }
 
+    @Synchronized
     fun configure(profile: GameKeymapProfile, width: Int, height: Int) {
         this.profile = profile
         this.displayWidth = width.coerceAtLeast(1)
@@ -318,6 +321,7 @@ internal class GameCaptureEngine(
         recomputeAimArea()
     }
 
+    @Synchronized
     fun updateDisplaySize(width: Int, height: Int) {
         if (this.displayWidth == width && this.displayHeight == height) return
         this.displayWidth = width.coerceAtLeast(1)
@@ -340,6 +344,7 @@ internal class GameCaptureEngine(
         )
     }
 
+    @Synchronized
     fun setMouseLocked(locked: Boolean) {
         val prevEffective = mouseLocked
         captureArmed = locked
@@ -353,6 +358,7 @@ internal class GameCaptureEngine(
     }
 
     /** Temporarily toggles mouse capture ON/OFF without disarming Capture (keeps titlebar menu ticked). */
+    @Synchronized
     fun toggleMouseLock(): Boolean {
         if (!captureArmed) return false
         val prevEffective = mouseLocked
@@ -379,6 +385,7 @@ internal class GameCaptureEngine(
         onCaptureLockChanged(nowEffective)
     }
 
+    @Synchronized
     fun releaseAll() {
         wasdGeneration++
         handler.removeCallbacksAndMessages(null)
@@ -440,17 +447,20 @@ internal class GameCaptureEngine(
         return handleMappedKey(keyCode, action, repeatCount)
     }
 
-    private fun pointerIdForKey(keyCode: Int, nodeId: Int): Int = when (keyCode) {
+    private fun allocateKeyPointer(keyCode: Int): Int? = when (keyCode) {
         GameKeymapProfile.KEYCODE_MOUSE_LEFT -> POINTER_LMB
         GameKeymapProfile.KEYCODE_MOUSE_RIGHT -> POINTER_RMB
-        else -> POINTER_KEY_BASE + (nodeId % MAX_KEY_SLOTS)
+        else -> {
+            val used = heldKeyPointers.values
+            (POINTER_KEY_BASE until POINTER_KEY_BASE + MAX_KEY_SLOTS).firstOrNull { it !in used }
+        }
     }
 
     private fun handleMappedKey(keyCode: Int, action: Int, repeatCount: Int = 0): Boolean {
         val node = keyNodeByCode[keyCode] ?: return false
         if (action == KeyEvent.ACTION_DOWN) {
             if (repeatCount > 0 || heldKeyPointers.containsKey(keyCode)) return true
-            val pointerId = pointerIdForKey(keyCode, node.id)
+            val pointerId = allocateKeyPointer(keyCode) ?: return true
             heldKeyPointers[keyCode] = pointerId
             pressPointer(pointerId, node.normX * displayWidth, node.normY * displayHeight)
             return true
@@ -508,6 +518,7 @@ internal class GameCaptureEngine(
     }
 
     /** Handles mouse events while mouse is locked in the Crosshair prison. */
+    @Synchronized
     fun handleMouse(event: MotionEvent, isCaptured: Boolean): Boolean {
         val action = event.actionMasked
         if ((action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_DOWN) &&

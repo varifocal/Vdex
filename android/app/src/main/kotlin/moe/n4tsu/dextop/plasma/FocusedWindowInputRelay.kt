@@ -42,7 +42,9 @@ internal class FocusedWindowInputRelay(
 
     private var mouseDownTime: Long = 0L
     private var lastInjectedDisplayId: Int = -1
-    private val touchMatrix = Matrix()
+    private val touchMatrix = ThreadLocal.withInitial { Matrix() }
+    private var virtualMousePressedButtons = 0
+    private var virtualMouseDisplayId = -1
 
     fun isActiveFor(windowId: Int): Boolean = focusedWindowId == windowId && focusedDisplayId >= 0
 
@@ -53,6 +55,7 @@ internal class FocusedWindowInputRelay(
     }
 
     fun release() {
+        releaseVirtualMouseButtons(virtualMouseDisplayId)
         focusedWindowId = -1
         focusedDisplayId = -1
         mouseDownTime = 0L
@@ -107,20 +110,27 @@ internal class FocusedWindowInputRelay(
                         return
                     }
                     MotionEvent.ACTION_BUTTON_PRESS -> {
+                        virtualMouseDisplayId = targetDisplayId
+                        virtualMousePressedButtons = virtualMousePressedButtons or event.actionButton
                         virtualMouse.moveTo(targetDisplayId, x, y)
                         virtualMouse.sendButton(targetDisplayId, event.actionButton, pressed = true)
                         return
                     }
                     MotionEvent.ACTION_BUTTON_RELEASE -> {
+                        virtualMousePressedButtons = virtualMousePressedButtons and event.actionButton.inv()
                         virtualMouse.moveTo(targetDisplayId, x, y)
                         virtualMouse.sendButton(targetDisplayId, event.actionButton, pressed = false)
                         return
                     }
                     MotionEvent.ACTION_DOWN,
-                    MotionEvent.ACTION_UP,
-                    MotionEvent.ACTION_CANCEL -> {
+                    MotionEvent.ACTION_UP -> {
                         // Mouse clicks also emit ACTION_BUTTON_PRESS/RELEASE; keep cursor synced without double-clicking.
                         virtualMouse.moveTo(targetDisplayId, x, y)
+                        return
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        releaseVirtualMouseButtons(targetDisplayId)
                         return
                     }
                     MotionEvent.ACTION_SCROLL -> {
@@ -250,10 +260,30 @@ internal class FocusedWindowInputRelay(
         }
 
         // Touchscreen / stylus / multi-pointer fallback: scale directly and inject inline.
-        touchMatrix.setScale(scaleX, scaleY)
+        val matrix = touchMatrix.get()!!
+        matrix.setScale(scaleX, scaleY)
         val copy = MotionEvent.obtain(event)
-        copy.transform(touchMatrix)
+        copy.transform(matrix)
         injectInline(copy, targetDisplayId, recycle = true)
+    }
+
+    private fun releaseVirtualMouseButtons(displayId: Int) {
+        val mask = virtualMousePressedButtons
+        if (mask == 0 || displayId < 0) {
+            virtualMousePressedButtons = 0
+            return
+        }
+        virtualMousePressedButtons = 0
+        val buttons = intArrayOf(
+            MotionEvent.BUTTON_PRIMARY,
+            MotionEvent.BUTTON_SECONDARY,
+            MotionEvent.BUTTON_TERTIARY,
+            MotionEvent.BUTTON_BACK,
+            MotionEvent.BUTTON_FORWARD,
+        )
+        for (btn in buttons) {
+            if ((mask and btn) != 0) virtualMouse.sendButton(displayId, btn, pressed = false)
+        }
     }
 
     private fun injectInline(event: InputEvent, targetDisplayId: Int, recycle: Boolean): Boolean {

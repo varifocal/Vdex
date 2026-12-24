@@ -5,6 +5,13 @@ package moe.n4tsu.dextop.plasma
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.os.Build
+import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.RectF
@@ -326,6 +333,13 @@ internal class BookUi(
             }
         }.also { root.addView(it, FrameLayout.LayoutParams(-1, (12 * density).toInt(), android.view.Gravity.BOTTOM or android.view.Gravity.START)) }
         BookStore.listen(context, storeListener)
+        runCatching { context.getSystemService(ClipboardManager::class.java)?.addPrimaryClipChangedListener(clipboardListener) }
+        runCatching { context.getSystemService(CameraManager::class.java)?.registerAvailabilityCallback(cameraAvailabilityCallback, handler) }
+        runCatching {
+            val am = context.getSystemService(AudioManager::class.java)
+            am?.registerAudioRecordingCallback(audioRecordingCallback, handler)
+            micInUse = am?.activeRecordingConfigurations?.any { Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !it.isClientSilenced } == true
+        }
         handler.post(poll)
         refresh()
     }
@@ -349,6 +363,13 @@ internal class BookUi(
 
     fun destroy() {
         handler.removeCallbacksAndMessages(null)
+        runCatching { context.getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(clipboardListener) }
+        runCatching { context.getSystemService(CameraManager::class.java)?.unregisterAvailabilityCallback(cameraAvailabilityCallback) }
+        runCatching { context.getSystemService(AudioManager::class.java)?.unregisterAudioRecordingCallback(audioRecordingCallback) }
+        activeCameras.clear()
+        cameraInUse = false
+        micInUse = false
+        clipboardToast = null
         BookStore.unlisten(context, storeListener)
         appWidgets.stop()
         overlay?.let { (it.parent as? FrameLayout)?.removeView(it) }
@@ -365,6 +386,63 @@ internal class BookUi(
     private var seenNotificationKeys: Set<String>? = null
     private var toastNotification by mutableStateOf<DextopNotification?>(null)
     private val hideToast = Runnable { toastNotification = null }
+
+    // Shell-originated clipboard popup (rendered by BookUi, never posted to Android NotificationManager).
+    private var clipboardToast by mutableStateOf<String?>(null)
+    private var lastClipboardEventMs = 0L
+    private val hideClipboardToast = Runnable { clipboardToast = null }
+    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+        handler.post {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastClipboardEventMs < 350L) return@post
+            lastClipboardEventMs = now
+            val cm = context.getSystemService(ClipboardManager::class.java) ?: return@post
+            if (!cm.hasPrimaryClip()) return@post
+            val desc = cm.primaryClipDescription
+            val isSensitive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                desc?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+            val preview = if (isSensitive) {
+                ""
+            } else {
+                runCatching {
+                    cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                        ?.coerceToText(context)?.toString()
+                        ?.trim()?.replace(Regex("\\s+"), " ")?.take(72) ?: ""
+                }.getOrDefault("")
+            }
+            handler.removeCallbacks(hideToast)
+            toastNotification = null
+            clipboardToast = preview
+            handler.removeCallbacks(hideClipboardToast)
+            handler.postDelayed(hideClipboardToast, 2200L)
+        }
+    }
+
+    // Event-driven camera/mic privacy indicators shown inside the multi-use taskbar peek button.
+    private val activeCameras = mutableSetOf<String>()
+    private var cameraInUse by mutableStateOf(false)
+    private var micInUse by mutableStateOf(false)
+    private val cameraAvailabilityCallback = object : CameraManager.AvailabilityCallback() {
+        override fun onCameraUnavailable(cameraId: String) {
+            handler.post {
+                activeCameras.add(cameraId)
+                cameraInUse = activeCameras.isNotEmpty()
+            }
+        }
+
+        override fun onCameraAvailable(cameraId: String) {
+            handler.post {
+                activeCameras.remove(cameraId)
+                cameraInUse = activeCameras.isNotEmpty()
+            }
+        }
+    }
+    private val audioRecordingCallback = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+            val active = configs?.any { Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !it.isClientSilenced } == true
+            handler.post { micInUse = active }
+        }
+    }
 
     fun refresh() {
         val nextTasks = panel.panelEntries()
@@ -1208,7 +1286,8 @@ internal class BookUi(
             horizontalAlignment = Alignment.End,
         ) {
             val toast = toastNotification
-            val showToast = toast != null && openPanel != "quick" && openPanel != "notifications"
+            val clip = clipboardToast
+            val showToast = (toast != null || clip != null) && openPanel != "quick" && openPanel != "notifications"
             AnimatedVisibility(
                 visible = showToast,
                 enter = fadeIn(spring(dampingRatio = 1.0f, stiffness = 1400f)) +
@@ -1218,7 +1297,48 @@ internal class BookUi(
                     slideOutVertically(tween(200)) { it / 3 } +
                     scaleOut(tween(180), targetScale = 0.95f),
             ) {
-                toast?.let { item ->
+                if (clip != null) {
+                    Row(
+                        modifier = Modifier
+                            .padding(end = 16.dp, bottom = 8.dp)
+                            .widthIn(min = 210.dp, max = 340.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(colors.surfaceContainerHigh)
+                            .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                            .clickable {
+                                handler.removeCallbacks(hideClipboardToast)
+                                clipboardToast = null
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(colors.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Sym("content_copy", colors.onPrimaryContainer, 18.dp)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Copied to clipboard",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (clip.isNotBlank()) {
+                                Text(
+                                    clip,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                } else toast?.let { item ->
                     Row(
                         modifier = Modifier
                             .padding(end = 16.dp, bottom = 8.dp)
@@ -1330,20 +1450,37 @@ internal class BookUi(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 DockSystemTray(Modifier.fillMaxHeight())
-                if (taskbarShowDesktopBtn) {
+                val privacyActive = cameraInUse || micInUse
+                if (taskbarShowDesktopBtn || privacyActive) {
                     var peekHovered by remember { mutableStateOf(false) }
-                    Box(
-                        Modifier.width(28.dp).fillMaxHeight().padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (peekHovered) colors.onSurface.copy(alpha = 0.14f) else Color.Transparent)
-                            .pointerButtons(onHover = { peekHovered = it })
-                            .clickable { panel.onShowDesktopClicked() },
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    if (privacyActive) {
+                        Row(
+                            Modifier.fillMaxHeight().padding(vertical = 6.dp)
+                                .clip(CircleShape)
+                                .background(if (peekHovered) Color(0xFF28A745) else Color(0xFF1E8E3E))
+                                .pointerButtons(onHover = { peekHovered = it })
+                                .clickable { panel.onShowDesktopClicked() }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (cameraInUse) Sym("photo_camera", Color.White, 14.dp, filled = true)
+                            if (micInUse) Sym("mic", Color.White, 14.dp, filled = true)
+                        }
+                    } else {
                         Box(
-                            Modifier.width(2.dp).height(20.dp).clip(CircleShape)
-                                .background(colors.outlineVariant.copy(alpha = if (peekHovered) 0.9f else 0.55f)),
-                        )
+                            Modifier.width(28.dp).fillMaxHeight().padding(vertical = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (peekHovered) colors.onSurface.copy(alpha = 0.14f) else Color.Transparent)
+                                .pointerButtons(onHover = { peekHovered = it })
+                                .clickable { panel.onShowDesktopClicked() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.width(2.dp).height(20.dp).clip(CircleShape)
+                                    .background(colors.outlineVariant.copy(alpha = if (peekHovered) 0.9f else 0.55f)),
+                            )
+                        }
                     }
                 }
             }
@@ -1464,7 +1601,7 @@ internal class BookUi(
         val shape = if (launcherOpen) MaterialShapes.Cookie9Sided.toShape() else CircleShape
         val scaleSpec = if (expressiveMotion) spring<Float>(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS) else snap()
         val scale by animateFloatAsState(if (launcherOpen) 1.08f else 1f, scaleSpec, label = "launcher")
-        val spinAngle = if (launcherOpen) {
+        val spinAngle = if (launcherOpen && expressiveMotion) {
             val inf = rememberInfiniteTransition(label = "launcher-spin")
             val angle by inf.animateFloat(
                 initialValue = 0f,
@@ -2361,7 +2498,9 @@ internal class BookUi(
         val active = bookWindows.lastOrNull() === window
         // Minimizing shrinks into its dock icon (the window's centre moves onto the icon's), and
         // restoring grows out of it again. The dock reports screen coordinates.
-        val origin = remember { IntArray(2) }.also(LocalView.current::getLocationOnScreen)
+        val hostView = LocalView.current
+        val origin = remember(hostView) { IntArray(2) }
+        LaunchedEffect(hostView, area, window.minimized) { hostView.getLocationOnScreen(origin) }
         val icon = window.dockIcon
         val centerX = left + width / 2f
         val centerY = top + height / 2f

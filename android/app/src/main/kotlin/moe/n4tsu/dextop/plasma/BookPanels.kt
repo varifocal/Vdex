@@ -271,6 +271,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private var dismissedNotifKeys by mutableStateOf(setOf<String>())
     private var clearingNotifKeys by mutableStateOf(setOf<String>())
     private var qsHasLoadedOnce = false
+    private var qsLoadSeq = 0L
+    private var clearAllGen = 0L
+    private val clearAllRunnables = mutableListOf<Runnable>()
     private var selectedEditTileId by mutableStateOf<String?>(null)
     private var qsTiles by mutableStateOf(BookStore.qsTiles(context))
     private var editUndoStack by mutableStateOf<List<List<QsTileSpec>>>(emptyList())
@@ -285,7 +288,15 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
 
     /** Reads the switches' state; opens instantly once pre-warmed without waiting on skeleton boxes. */
+    private fun cancelClearAllNotifications() {
+        clearAllGen++
+        clearAllRunnables.forEach(main::removeCallbacks)
+        clearAllRunnables.clear()
+    }
+
     fun loadQuickSettings(startPage: String = "main", showSkeleton: Boolean = false) {
+        val seq = ++qsLoadSeq
+        cancelClearAllNotifications()
         page = startPage
         dismissedNotifKeys = emptySet()
         clearingNotifKeys = emptySet()
@@ -318,6 +329,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 runCatching { host.controls.discoverStockQsTileSpecs() }.getOrNull()
             } else null
             main.post {
+                if (seq != qsLoadSeq) return@post
                 network = n; power = p; ssid = name?.trim('"'); dnd = d; nightLight = night
                 autoRotate = rotate; torchOn = torch; micBlocked = micOff; cameraBlocked = camOff
                 locationOn = locOn; bluetoothDevices = btDevs; output = outName; oemTiles = discoveredOem
@@ -341,15 +353,23 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
 
     private fun animateClearAllNotifications(clearable: List<DextopNotification>) {
+        cancelClearAllNotifications()
+        val gen = clearAllGen
         clearable.forEachIndexed { index, notif ->
-            main.postDelayed({
+            val markClearing = Runnable {
+                if (gen != clearAllGen) return@Runnable
                 clearingNotifKeys = clearingNotifKeys + notif.key
-            }, index * 55L)
-            main.postDelayed({
+            }
+            val commitDismiss = Runnable {
+                if (gen != clearAllGen) return@Runnable
                 dismissedNotifKeys = dismissedNotifKeys + notif.key
                 clearingNotifKeys = clearingNotifKeys - notif.key
                 host.dismissNotification(notif)
-            }, index * 55L + 220L)
+            }
+            clearAllRunnables.add(markClearing)
+            clearAllRunnables.add(commitDismiss)
+            main.postDelayed(markClearing, index * 55L)
+            main.postDelayed(commitDismiss, index * 55L + 220L)
         }
     }
 
@@ -437,7 +457,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 },
             ))
             put("dnd", QsTileData("do_not_disturb_on", tr("uiDoNotDisturb"), if (dnd) tr("uiOn") else tr("uiOffb5dc78ef"), dnd) {
-                dnd = !dnd; toggle { host.controls.setDoNotDisturb(!host.controls.doNotDisturb()) }
+                val next = !dnd
+                dnd = next
+                toggle { host.controls.setDoNotDisturb(next) }
             })
             put("battery_saver", QsTileData("battery_saver", tr("uiBatterySaver"), if (power?.batterySaver == true) tr("uiOn") else tr("uiOffb5dc78ef"), power?.batterySaver == true) {
                 val next = power?.batterySaver != true
@@ -610,7 +632,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             packedRows.chunked(QuickSettingsLayout.ROWS_PER_PAGE).ifEmpty { listOf(emptyList()) }
         }
         val safePage = qsPageIndex.coerceIn(0, tilePages.lastIndex)
-        if (safePage != qsPageIndex) qsPageIndex = safePage
+        LaunchedEffect(safePage) { if (safePage != qsPageIndex) qsPageIndex = safePage }
         val visibleNotifs = remember(notifications, dismissedNotifKeys) {
             notifications.filter { it.key !in dismissedNotifKeys }
         }
@@ -1060,7 +1082,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     Box(
                         Modifier.size(width = 52.dp, height = 42.dp).clip(RoundedCornerShape(playCorner.coerceAtLeast(0.dp)))
                             .background(colors.primaryContainer)
-                            .clickable { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
+                            .clickable { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) } },
                         contentAlignment = Alignment.Center,
                     ) {
                         Sym(if (media.playing) "pause" else "play_arrow", colors.onPrimaryContainer, 24.dp, filled = true)
@@ -1073,7 +1095,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    BookIconButton("skip_previous", { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, size = 32.dp, tint = fg)
+                    BookIconButton("skip_previous", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) } }, size = 32.dp, tint = fg)
                     SquigglyProgressBar(
                         progress = progress,
                         playing = media.playing,
@@ -1086,7 +1108,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         },
                         modifier = Modifier.weight(1f).height(24.dp),
                     )
-                    BookIconButton("skip_next", { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) }, size = 32.dp, tint = fg)
+                    BookIconButton("skip_next", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) } }, size = 32.dp, tint = fg)
                     if (media.packageName.isNotEmpty()) {
                         BookIconButton("open_in_new", { host.closePanel(); host.launch(media.packageName) }, size = 30.dp, tint = fgSub)
                     }
@@ -1256,6 +1278,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             val tileBounds = remember { mutableMapOf<String, androidx.compose.ui.geometry.Rect>() }
             var draggedTileId by remember { mutableStateOf<String?>(null) }
             var dragOffset by remember { mutableStateOf(Offset.Zero) }
+            var awaitingSwapLayout by remember { mutableStateOf(false) }
             Column(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(28.dp))
@@ -1282,6 +1305,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                 modifier = Modifier.weight(spec.clampedSpan.toFloat())
                                     .onGloballyPositioned { coords ->
                                         tileBounds[spec.id] = coords.boundsInRoot()
+                                        if (spec.id == draggedTileId) awaitingSwapLayout = false
                                     },
                                 onClick = { selectedEditTileId = if (selected) null else spec.id },
                                 onSetSpan = { targetSpan ->
@@ -1293,14 +1317,17 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                     draggedTileId = spec.id
                                     selectedEditTileId = spec.id
                                     dragOffset = Offset.Zero
+                                    awaitingSwapLayout = false
                                     editUndoStack = (editUndoStack + listOf(qsTiles)).takeLast(12)
                                 },
                                 onDragDelta = { delta ->
                                     dragOffset += delta
+                                    if (awaitingSwapLayout) return@EditableQsTile
                                     val myRect = tileBounds[spec.id] ?: return@EditableQsTile
                                     val pt = Offset(myRect.center.x + dragOffset.x, myRect.center.y + dragOffset.y)
+                                    val activeIds = qsTiles.mapTo(hashSetOf()) { it.id }
                                     val targetId = tileBounds.entries.firstOrNull { (id, rect) ->
-                                        id != spec.id && rect.contains(pt)
+                                        id != spec.id && id in activeIds && rect.contains(pt)
                                     }?.key
                                     if (targetId != null) {
                                         val fromIdx = qsTiles.indexOfFirst { it.id == spec.id }
@@ -1311,12 +1338,14 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                             mutable.add(toIdx, moved)
                                             qsTiles = mutable
                                             dragOffset = Offset.Zero
+                                            awaitingSwapLayout = true
                                         }
                                     }
                                 },
                                 onDragEnd = {
                                     draggedTileId = null
                                     dragOffset = Offset.Zero
+                                    awaitingSwapLayout = false
                                     BookStore.setQsTiles(context, qsTiles)
                                 },
                             )
@@ -1642,7 +1671,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val tx by animateDpAsState(nudgeX, spring(dampingRatio = 0.52f, stiffness = 700f), label = "big-tile-nx")
         val ty by animateDpAsState(nudgeY, spring(dampingRatio = 0.52f, stiffness = 700f), label = "big-tile-ny")
         val iconBounce = remember { Animatable(1f) }
+        var didInitBounce by remember { mutableStateOf(false) }
         LaunchedEffect(on) {
+            if (!didInitBounce) {
+                didInitBounce = true
+                return@LaunchedEffect
+            }
             iconBounce.snapTo(0.76f)
             iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
         }
@@ -1745,7 +1779,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val tx by animateDpAsState(nudgeX, spring(dampingRatio = 0.52f, stiffness = 700f), label = "qs-tile-nx")
         val ty by animateDpAsState(nudgeY, spring(dampingRatio = 0.52f, stiffness = 700f), label = "qs-tile-ny")
         val iconBounce = remember { Animatable(1f) }
+        var didInitBounce by remember { mutableStateOf(false) }
         LaunchedEffect(tile.on) {
+            if (!didInitBounce) {
+                didInitBounce = true
+                return@LaunchedEffect
+            }
             iconBounce.snapTo(0.74f)
             iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
         }
@@ -1934,9 +1973,18 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
 
     private fun openSound() {
-        streams = host.controls.streams.map { host.controls.streamVolume(it) }
-        output = host.controls.mediaOutput()?.productName?.toString()
         page = "sound"
+        val seq = ++qsLoadSeq
+        host.background {
+            val loadedStreams = host.controls.streams.map { host.controls.streamVolume(it) }
+            val loadedOutput = host.controls.mediaOutput()?.productName?.toString()
+            host.onMain {
+                if (seq == qsLoadSeq) {
+                    streams = loadedStreams
+                    output = loadedOutput
+                }
+            }
+        }
     }
 
     @Composable
@@ -2186,10 +2234,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         placeholder = { Text(pendingReply.remoteInputs.firstOrNull()?.label?.toString() ?: pendingReply.title) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = {
-                            if (replyDraft.isNotBlank()) {
-                                DextopNotificationListener.sendAction(pendingReply, replyDraft)
+                            val text = replyDraft
+                            if (text.isNotBlank()) {
                                 replyAction = null
                                 replyDraft = ""
+                                host.background { DextopNotificationListener.sendAction(pendingReply, text) }
                             }
                         }),
                         colors = TextFieldDefaults.colors(
@@ -2200,10 +2249,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         ),
                     )
                     BookIconButton("arrow_forward", {
-                        if (replyDraft.isNotBlank()) {
-                            DextopNotificationListener.sendAction(pendingReply, replyDraft)
+                        val text = replyDraft
+                        if (text.isNotBlank()) {
                             replyAction = null
                             replyDraft = ""
+                            host.background { DextopNotificationListener.sendAction(pendingReply, text) }
                         }
                     }, size = 40.dp, container = colors.primary, tint = colors.onPrimary)
                 }
@@ -2291,10 +2341,10 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    BookIconButton("skip_previous", { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, size = 52.dp, tint = colors.onSurface)
+                    BookIconButton("skip_previous", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) } }, size = 52.dp, tint = colors.onSurface)
                     BookIconButton(if (media?.playing == true) "pause" else "play_arrow",
-                        { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }, size = 64.dp, selected = true)
-                    BookIconButton("skip_next", { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) }, size = 52.dp, tint = colors.onSurface)
+                        { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) } }, size = 64.dp, selected = true)
+                    BookIconButton("skip_next", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) } }, size = 52.dp, tint = colors.onSurface)
                 }
                 if (media != null && media.packageName.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().clip(CircleShape).background(colors.surfaceContainerHighest)

@@ -10062,7 +10062,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
      *   chosen in the app); each shows its part, and Plasma treats them as two outputs.
      * Unplugging the screen returns to the phone alone.
      */
-    private var externalOutput: ExternalOutput? = null
+    @Volatile private var externalOutput: ExternalOutput? = null
     private val externalBackend by lazy {
         DisplayMirrorBackend(this, contentResolver, getSystemService(DisplayManager::class.java),
             privilegedAccess, desktopEnvironment)
@@ -10086,8 +10086,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private fun externalOutputDisplay(): Display? = externalOutputDisplay(this)
 
     /** In "extend": the parts of the desktop the phone and the external screen show. */
-    private var phoneRegion: Rect? = null
-    private var externalRegion: Rect? = null
+    @Volatile private var phoneRegion: Rect? = null
+    @Volatile private var externalRegion: Rect? = null
     /** In "extend": the desktop's density, that of the main screen (see [arrangeExtended]). */
     private var extendedDensity: Int? = null
     private var externalCursor: CursorView? = null

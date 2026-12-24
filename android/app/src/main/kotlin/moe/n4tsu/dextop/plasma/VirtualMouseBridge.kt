@@ -24,15 +24,30 @@ internal class VirtualMouseBridge {
         private const val TAG = "VdexVirtualMouse"
     }
 
+    private class DeviceMethods(cls: Class<*>) {
+        val createVirtualMouse: Method = cls.methods.first { it.name == "createVirtualMouse" && it.parameterTypes.size == 2 }
+        val createTokenFirst: Boolean = IBinder::class.java.isAssignableFrom(createVirtualMouse.parameterTypes[0])
+        val sendRelativeEvent: Method = cls.methods.first { it.name == "sendRelativeEvent" && it.parameterTypes.size == 2 }
+        val sendButtonEvent: Method = cls.methods.first { it.name == "sendButtonEvent" && it.parameterTypes.size == 2 }
+        val sendScrollEvent: Method = cls.methods.first { it.name == "sendScrollEvent" && it.parameterTypes.size == 2 }
+        val unregisterInputDevice: Method = cls.methods.first { it.name == "unregisterInputDevice" && it.parameterTypes.size == 1 }
+        val getCursorPosition: Method = cls.methods.first { it.name == "getCursorPosition" && it.parameterTypes.size == 1 }
+    }
+
     private data class Handle(
         val device: Any,
         val token: IBinder,
+        val methods: DeviceMethods,
         var cursorX: Float,
         var cursorY: Float,
         var needsSync: Boolean = true,
     )
 
+    private val lock = Any()
     private val handles = ConcurrentHashMap<Int, Handle>()
+    private val methodCache = ConcurrentHashMap<Class<*>, DeviceMethods>()
+    private fun deviceMethods(device: Any): DeviceMethods =
+        methodCache.getOrPut(device.javaClass) { DeviceMethods(device.javaClass) }
 
     // Resolved reflectively once on API 34+ so numeric constants are always exact.
     private val api by lazy { resolveApi() }
@@ -103,70 +118,69 @@ internal class VirtualMouseBridge {
 
     fun attach(virtualDevice: Any, displayId: Int): Boolean {
         if (displayId < 0) return false
-        if (handles.containsKey(displayId)) return true
         val a = api ?: return false
-        return runCatching {
-            val builder = a.configBuilderClass.getConstructor().newInstance()
-            a.setInputDeviceName.invoke(builder, "VdexMouse-$displayId")
-            a.setAssociatedDisplayId.invoke(builder, displayId)
-            val config = a.buildConfig.invoke(builder)
-            val token = Binder()
-            val createMethod = virtualDevice.javaClass.methods.first {
-                it.name == "createVirtualMouse" && it.parameterTypes.size == 2
-            }
-            // Parameter order in IVirtualDevice.aidl: (VirtualMouseConfig, IBinder) or (IBinder, VirtualMouseConfig)
-            if (IBinder::class.java.isAssignableFrom(createMethod.parameterTypes[0])) {
-                createMethod.invoke(virtualDevice, token, config)
-            } else {
-                createMethod.invoke(virtualDevice, config, token)
-            }
-            val pos = queryCursorPosition(virtualDevice, token)
-            handles[displayId] = Handle(
-                device = virtualDevice,
-                token = token,
-                cursorX = pos?.x ?: 0f,
-                cursorY = pos?.y ?: 0f,
-                needsSync = pos == null,
-            )
-            Log.i(TAG, "Attached VirtualMouse to displayId=$displayId initial=(${pos?.x}, ${pos?.y})")
-            true
-        }.onFailure { err ->
-            Log.w(TAG, "Failed to attach VirtualMouse to displayId=$displayId: ${err.message}")
-        }.getOrDefault(false)
+        return synchronized(lock) {
+            if (handles.containsKey(displayId)) return@synchronized true
+            runCatching {
+                val methods = deviceMethods(virtualDevice)
+                val builder = a.configBuilderClass.getConstructor().newInstance()
+                a.setInputDeviceName.invoke(builder, "VdexMouse-$displayId")
+                a.setAssociatedDisplayId.invoke(builder, displayId)
+                val config = a.buildConfig.invoke(builder)
+                val token = Binder()
+                if (methods.createTokenFirst) {
+                    methods.createVirtualMouse.invoke(virtualDevice, token, config)
+                } else {
+                    methods.createVirtualMouse.invoke(virtualDevice, config, token)
+                }
+                val pos = queryCursorPosition(virtualDevice, token, methods)
+                handles[displayId] = Handle(
+                    device = virtualDevice,
+                    token = token,
+                    methods = methods,
+                    cursorX = pos?.x ?: 0f,
+                    cursorY = pos?.y ?: 0f,
+                    needsSync = pos == null,
+                )
+                Log.i(TAG, "Attached VirtualMouse to displayId=$displayId initial=(${pos?.x}, ${pos?.y})")
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to attach VirtualMouse to displayId=$displayId: ${err.message}")
+            }.getOrDefault(false)
+        }
     }
 
     fun markNeedsSync(displayId: Int) {
-        handles[displayId]?.needsSync = true
+        handles[displayId]?.let { h -> synchronized(h) { h.needsSync = true } }
     }
 
     fun moveTo(displayId: Int, targetX: Float, targetY: Float): Boolean {
         val h = handles[displayId] ?: return false
         val a = api ?: return false
-        return runCatching {
-            if (h.needsSync) {
-                queryCursorPosition(h.device, h.token)?.let { pos ->
-                    h.cursorX = pos.x
-                    h.cursorY = pos.y
+        return synchronized(h) {
+            runCatching {
+                if (h.needsSync) {
+                    queryCursorPosition(h.device, h.token, h.methods)?.let { pos ->
+                        h.cursorX = pos.x
+                        h.cursorY = pos.y
+                    }
+                    h.needsSync = false
                 }
-                h.needsSync = false
-            }
-            val dx = targetX - h.cursorX
-            val dy = targetY - h.cursorY
-            if (kotlin.math.abs(dx) < 0.25f && kotlin.math.abs(dy) < 0.25f) return true
-            val b = a.relBuilderClass.getConstructor().newInstance()
-            a.setRelX.invoke(b, dx)
-            a.setRelY.invoke(b, dy)
-            val ev = a.buildRel.invoke(b)
-            val send = h.device.javaClass.methods.first {
-                it.name == "sendRelativeEvent" && it.parameterTypes.size == 2
-            }
-            send.invoke(h.device, h.token, ev)
-            h.cursorX = targetX
-            h.cursorY = targetY
-            true
-        }.onFailure {
-            h.needsSync = true
-        }.getOrDefault(false)
+                val dx = targetX - h.cursorX
+                val dy = targetY - h.cursorY
+                if (kotlin.math.abs(dx) < 0.25f && kotlin.math.abs(dy) < 0.25f) return@synchronized true
+                val b = a.relBuilderClass.getConstructor().newInstance()
+                a.setRelX.invoke(b, dx)
+                a.setRelY.invoke(b, dy)
+                val ev = a.buildRel.invoke(b)
+                h.methods.sendRelativeEvent.invoke(h.device, h.token, ev)
+                h.cursorX = targetX
+                h.cursorY = targetY
+                true
+            }.onFailure {
+                h.needsSync = true
+            }.getOrDefault(false)
+        }
     }
 
     fun sendButton(displayId: Int, motionActionButton: Int, pressed: Boolean): Boolean {
@@ -185,10 +199,7 @@ internal class VirtualMouseBridge {
             a.setBtnCode.invoke(b, code)
             a.setBtnAction.invoke(b, if (pressed) a.actionPress else a.actionRelease)
             val ev = a.buildBtn.invoke(b)
-            val send = h.device.javaClass.methods.first {
-                it.name == "sendButtonEvent" && it.parameterTypes.size == 2
-            }
-            send.invoke(h.device, h.token, ev)
+            h.methods.sendButtonEvent.invoke(h.device, h.token, ev)
             true
         }.getOrDefault(false)
     }
@@ -201,32 +212,26 @@ internal class VirtualMouseBridge {
             a.setScrollX.invoke(b, hScroll.coerceIn(-1f, 1f))
             a.setScrollY.invoke(b, vScroll.coerceIn(-1f, 1f))
             val ev = a.buildScroll.invoke(b)
-            val send = h.device.javaClass.methods.first {
-                it.name == "sendScrollEvent" && it.parameterTypes.size == 2
-            }
-            send.invoke(h.device, h.token, ev)
+            h.methods.sendScrollEvent.invoke(h.device, h.token, ev)
             true
         }.getOrDefault(false)
     }
 
     fun detach(displayId: Int) {
-        val h = handles.remove(displayId) ?: return
-        runCatching {
-            val unreg = h.device.javaClass.methods.first {
-                it.name == "unregisterInputDevice" && it.parameterTypes.size == 1
-            }
-            unreg.invoke(h.device, h.token)
+        synchronized(lock) {
+            val h = handles.remove(displayId) ?: return
+            runCatching { h.methods.unregisterInputDevice.invoke(h.device, h.token) }
+                .onFailure { Log.w(TAG, "unregisterInputDevice failed for displayId=$displayId: ${it.message}") }
         }
     }
 
     fun releaseAll() {
-        handles.keys.toList().forEach(::detach)
+        synchronized(lock) {
+            handles.keys.toList().forEach(::detach)
+        }
     }
 
-    private fun queryCursorPosition(device: Any, token: IBinder): PointF? = runCatching {
-        val m = device.javaClass.methods.first {
-            it.name == "getCursorPosition" && it.parameterTypes.size == 1
-        }
-        m.invoke(device, token) as? PointF
+    private fun queryCursorPosition(device: Any, token: IBinder, methods: DeviceMethods): PointF? = runCatching {
+        methods.getCursorPosition.invoke(device, token) as? PointF
     }.getOrNull()
 }
