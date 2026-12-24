@@ -152,7 +152,8 @@ class ExternalDisplayModeCard extends StatefulWidget {
       _ExternalDisplayModeCardState();
 }
 
-class _ExternalDisplayModeCardState extends State<ExternalDisplayModeCard> {
+class _ExternalDisplayModeCardState extends State<ExternalDisplayModeCard>
+    with WidgetsBindingObserver {
   Map<String, dynamic> state = const {};
   String main = '2';
   String phoneRole = 'phone';
@@ -160,20 +161,40 @@ class _ExternalDisplayModeCardState extends State<ExternalDisplayModeCard> {
   Timer? monitor;
   String t(String key) => localText(context, key);
 
-  @override
-  void initState() {
-    super.initState();
-    load();
-    // Plugging the screen in or starting the desktop shows up while the page is open.
+  void _startMonitor() {
+    monitor?.cancel();
     monitor = Timer.periodic(const Duration(seconds: 2), (_) {
       if (!busy) load();
     });
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    load();
+    // Plugging the screen in or starting the desktop shows up while the page is open.
+    _startMonitor();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     monitor?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startMonitor();
+      if (!busy) load();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      monitor?.cancel();
+      monitor = null;
+    }
   }
 
   Future<void> load() async {
@@ -705,7 +726,7 @@ class DisplayTopologyEditor extends StatefulWidget {
   State<DisplayTopologyEditor> createState() => _DisplayTopologyEditorState();
 }
 
-class _DisplayTopologyEditorState extends State<DisplayTopologyEditor> {
+class _DisplayTopologyEditorState extends State<DisplayTopologyEditor> with WidgetsBindingObserver {
   var loading = true;
   var applying = false;
   String? error;
@@ -729,10 +750,8 @@ class _DisplayTopologyEditorState extends State<DisplayTopologyEditor> {
     return null;
   }
 
-  @override
-  void initState() {
-    super.initState();
-    load();
+  void _startTopologyMonitor() {
+    topologyMonitor?.cancel();
     topologyMonitor = Timer.periodic(
       const Duration(milliseconds: 800),
       (_) => refreshIfTopologyChanged(),
@@ -740,9 +759,31 @@ class _DisplayTopologyEditorState extends State<DisplayTopologyEditor> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    load();
+    _startTopologyMonitor();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     topologyMonitor?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startTopologyMonitor();
+      refreshIfTopologyChanged();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      topologyMonitor?.cancel();
+      topologyMonitor = null;
+    }
   }
 
   String topologySignature(List<_TopologyDisplay> value) =>

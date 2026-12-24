@@ -170,7 +170,9 @@ class _KeyboardThemesPageState extends State<KeyboardThemesPage> {
 
   Color _color(Map<String, dynamic> theme, String key) {
     final value = theme[key] as String? ?? '#FFFFFF';
-    return Color(int.parse(value.substring(1), radix: 16) | 0xFF000000);
+    final hex = value.startsWith('#') ? value.substring(1) : value;
+    final parsed = int.tryParse(hex, radix: 16) ?? 0xFFFFFF;
+    return Color(parsed | 0xFF000000);
   }
 
   Future<void> _select(String id) async {
@@ -195,31 +197,36 @@ class _KeyboardThemesPageState extends State<KeyboardThemesPage> {
 
   Future<void> _showCreateDialog() async {
     final controller = TextEditingController(text: 'Custom theme');
-    final name = await M3EDialog.show<String>(
-      context,
-      dialog: Builder(
-        builder: (dialogContext) => M3EDialog(
-          icon: const Icon(M3EIcons.palette_outlined),
-          title: _l10n.keyboardThemesNew,
-          content: M3ETextField(
-            controller: controller,
-            autofocus: true,
-            variant: M3ETextFieldVariant.outlined,
-            label: _l10n.keyboardThemesName,
+    final String? name;
+    try {
+      name = await M3EDialog.show<String>(
+        context,
+        dialog: Builder(
+          builder: (dialogContext) => M3EDialog(
+            icon: const Icon(M3EIcons.palette_outlined),
+            title: _l10n.keyboardThemesNew,
+            content: M3ETextField(
+              controller: controller,
+              autofocus: true,
+              variant: M3ETextFieldVariant.outlined,
+              label: _l10n.keyboardThemesName,
+            ),
+            actions: [
+              M3EButton.text(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: Text(currentLocalizations().uiCancel),
+              ),
+              M3EButton.filled(
+                onPressed: () => Navigator.pop(dialogContext, controller.text),
+                child: Text(_l10n.keyboardThemesCreate),
+              ),
+            ],
           ),
-          actions: [
-            M3EButton.text(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(currentLocalizations().uiCancel),
-            ),
-            M3EButton.filled(
-              onPressed: () => Navigator.pop(dialogContext, controller.text),
-              child: Text(_l10n.keyboardThemesCreate),
-            ),
-          ],
         ),
-      ),
-    );
+      );
+    } finally {
+      controller.dispose();
+    }
     if (name != null) {
       final theme = await _createTheme(name: name);
       if (mounted) await _showEditDialog(theme);

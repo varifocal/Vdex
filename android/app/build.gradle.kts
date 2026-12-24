@@ -31,9 +31,11 @@ val releaseAlias = releaseValue("DEXTOP_KEY_ALIAS")
 val releaseStorePassword = releaseValue("DEXTOP_STORE_PASSWORD")
 val releaseKeyPassword = releaseValue("DEXTOP_KEY_PASSWORD")
 val castReceiverAppId = releaseValue("DEXTOP_CAST_RECEIVER_APP_ID") ?: "BABD4047"
+val releaseKeystoreFile = releaseKeystore?.let { rootProject.file("../$it") }
 val releaseSigningReady = listOf(
     releaseKeystore, releaseAlias, releaseStorePassword, releaseKeyPassword
-).all { !it.isNullOrBlank() }
+).all { !it.isNullOrBlank() } && releaseKeystoreFile != null &&
+    releaseKeystoreFile.exists() && releaseKeystoreFile.length() > 0L
 
 android {
     namespace = "moe.n4tsu.dextop"
@@ -112,7 +114,7 @@ android {
     signingConfigs {
         if (releaseSigningReady) {
             create("release") {
-                storeFile = rootProject.file("../$releaseKeystore")
+                storeFile = releaseKeystoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseAlias
                 keyPassword = releaseKeyPassword

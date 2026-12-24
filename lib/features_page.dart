@@ -763,7 +763,7 @@ class _DextopFeaturesPageState extends State<DextopFeaturesPage> {
   }
 
   Future<void> updateGestureFingerCount(String value) async {
-    final count = int.parse(value);
+    final count = int.tryParse(value) ?? 3;
     final preferences = await SharedPreferences.getInstance();
     await preferences.setInt('gesture_finger_count', count);
     setState(() => gestureFingerCount = count);

@@ -7,9 +7,13 @@ import 'package:flutter/services.dart';
 abstract final class NativeDisplayEvents {
   static const _channel = MethodChannel('app.freedextop/display');
   static final _events = StreamController<MethodCall>.broadcast();
+  static bool _installed = false;
 
   static Stream<MethodCall> get stream {
-    _channel.setMethodCallHandler((call) async => _events.add(call));
+    if (!_installed) {
+      _installed = true;
+      _channel.setMethodCallHandler((call) async => _events.add(call));
+    }
     return _events.stream;
   }
 }

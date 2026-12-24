@@ -308,16 +308,6 @@ class NativeBridge {
   Future<Map<String, dynamic>> embeddedPrivilegeInfo() async =>
       await channel.invokeMapMethod<String, dynamic>('embeddedPrivilegeInfo') ??
       {};
-  Future<Map<String, dynamic>> pairEmbeddedPrivilege(String code) async =>
-      await channel.invokeMapMethod<String, dynamic>('pairEmbeddedPrivilege', {
-        'code': code,
-      }) ??
-      {};
-  Future<Map<String, dynamic>> startEmbeddedPrivilege() async =>
-      await channel.invokeMapMethod<String, dynamic>(
-        'startEmbeddedPrivilege',
-      ) ??
-      {};
   Future<Map<String, dynamic>> selectPrivilegeProvider(String provider) async =>
       await channel.invokeMapMethod<String, dynamic>(
         'selectPrivilegeProvider',

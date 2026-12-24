@@ -44,7 +44,7 @@ class _DextopSetupPageState extends State<DextopSetupPage>
     _shizukuSub = NativeDisplayEvents.stream
         .where((call) => call.method == 'shizukuStatusChanged')
         .listen((_) => _refresh(silent: true));
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refresh(silent: true));
+    _startPollTimer();
   }
 
   @override
@@ -55,10 +55,21 @@ class _DextopSetupPageState extends State<DextopSetupPage>
     super.dispose();
   }
 
+  void _startPollTimer() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refresh(silent: true));
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _startPollTimer();
       _refresh(silent: true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
     }
   }
 

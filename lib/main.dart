@@ -26,7 +26,6 @@ import 'l10n/inline_text.dart';
 
 part 'app_info.dart';
 part 'samsung_desktop_settings.dart';
-part 'overlay_entry.dart';
 part 'app_shell.dart';
 part 'home_screen.dart';
 part 'home_content.dart';

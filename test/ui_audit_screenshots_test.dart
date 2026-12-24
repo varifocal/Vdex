@@ -68,7 +68,7 @@ void main() {
             'shizukuGranted': shizukuGranted,
             'overlayGranted': overlayGranted,
             'accessibilityEnabled': true,
-            'windowManager': 'book',
+            'windowManager': 'dextop_book',
           };
         case 'launchContext':
           return {

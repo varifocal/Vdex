@@ -725,12 +725,17 @@ open class MainActivity : FlutterActivity() {
                 "shareDiagnosticReport" -> Thread {
                     val report = DiagnosticReport(this).build()
                     runOnUiThread {
-                        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, moe.n4tsu.dextop.localText("uiDextopDiagnosticReport"))
-                            putExtra(Intent.EXTRA_TEXT, report)
-                        }, moe.n4tsu.dextop.localText("uiShareDiagnosticReport")))
-                        result.success(null)
+                        runCatching {
+                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, moe.n4tsu.dextop.localText("uiDextopDiagnosticReport"))
+                                putExtra(Intent.EXTRA_TEXT, report)
+                            }, moe.n4tsu.dextop.localText("uiShareDiagnosticReport")))
+                        }.onSuccess {
+                            result.success(null)
+                        }.onFailure { err ->
+                            result.error("SHARE_FAILED", err.message ?: "Unable to share diagnostic report", null)
+                        }
                     }
                 }.start()
                 "performanceHud" -> {
@@ -750,8 +755,18 @@ open class MainActivity : FlutterActivity() {
                 "requestStoreNotificationPermission" -> result.success(false)
                 "prepareEmbeddedPairingNotification" -> result.success(null)
                 "openUrl" -> {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url"))))
-                    result.success(null)
+                    val url = call.argument<String>("url")
+                    if (url.isNullOrBlank()) {
+                        result.error("INVALID_URL", "URL is empty", null)
+                    } else {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }.onSuccess {
+                            result.success(null)
+                        }.onFailure { err ->
+                            result.error("OPEN_URL_FAILED", err.message ?: "No app can open URL", null)
+                        }
+                    }
                 }
                 else -> result.notImplemented()
             }

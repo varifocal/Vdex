@@ -400,10 +400,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Android Auto is a separate Activity, so Flutter does not receive a
     // lifecycle callback when its source/session changes. Poll only the
     // lightweight native session state to keep the hero card authoritative.
-    sessionStateTimer = Timer.periodic(
-      const Duration(milliseconds: 700),
-      (_) => _refreshSessionState(),
-    );
+    _startSessionStateTimer();
     _loadHomeSelections();
     pinResultSubscription = NativeBridge.pinResults.listen(_showPinResult);
     shortcutActionSubscription = NativeBridge.shortcutActions.listen(
@@ -1035,15 +1032,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void _startSessionStateTimer() {
+    sessionStateTimer?.cancel();
+    sessionStateTimer = Timer.periodic(
+      const Duration(milliseconds: 700),
+      (_) => _refreshSessionState(),
+    );
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _startSessionStateTimer();
       refresh();
       _consumeTileAction();
       _consumeShortcutAction();
       if (profiles.isNotEmpty) {
         _loadProfiles(profiles.first, profiles.first.density);
       }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      sessionStateTimer?.cancel();
+      sessionStateTimer = null;
     }
   }
 

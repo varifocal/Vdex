@@ -188,14 +188,22 @@ jobs:
         env:
           DEXTOP_RELEASE_KEYSTORE_B64: ${{ secrets.DEXTOP_RELEASE_KEYSTORE_B64 }}
         run: |
+          if [ -z "$DEXTOP_RELEASE_KEYSTORE_B64" ]; then
+            echo "DEXTOP_RELEASE_KEYSTORE_B64 secret is empty" >&2
+            exit 1
+          fi
           printf '%s' "$DEXTOP_RELEASE_KEYSTORE_B64" | base64 -d > dextop-release.jks
+          if [ ! -s dextop-release.jks ]; then
+            echo "Decoded dextop-release.jks is empty" >&2
+            exit 1
+          fi
 
       - name: Build Vdex-arm64-release.apk
         env:
           DEXTOP_KEYSTORE_FILE: dextop-release.jks
-          DEXTOP_KEY_ALIAS: dextop-personal
-          DEXTOP_STORE_PASSWORD: android
-          DEXTOP_KEY_PASSWORD: android
+          DEXTOP_KEY_ALIAS: ${{ secrets.DEXTOP_KEY_ALIAS || 'dextop-personal' }}
+          DEXTOP_STORE_PASSWORD: ${{ secrets.DEXTOP_STORE_PASSWORD || 'android' }}
+          DEXTOP_KEY_PASSWORD: ${{ secrets.DEXTOP_KEY_PASSWORD || 'android' }}
         run: |
           BUILD_NUM=$((45 + ${{ github.run_number }}))
           flutter pub get --offline || flutter pub get

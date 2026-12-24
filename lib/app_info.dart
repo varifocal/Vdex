@@ -788,8 +788,3 @@ class _KeepAwakeTileState extends State<_KeepAwakeTile> {
   );
 }
 
-@pragma('vm:entry-point')
-void overlayMain() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const OverlayApp());
-}
