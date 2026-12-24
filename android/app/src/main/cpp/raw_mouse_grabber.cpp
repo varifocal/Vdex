@@ -16,7 +16,9 @@
 
 #include <array>
 #include <cstdint>
+#include <algorithm>
 #include <cstring>
+#include <unordered_map>
 
 namespace dextop::input {
 
@@ -31,11 +33,22 @@ RawMouseGrabber::~RawMouseGrabber() {
 bool RawMouseGrabber::start(JavaVM* vm, jobject serviceGlobalRef) {
     std::lock_guard<std::mutex> lock(mutex_);
     stopLocked();
-    if (vm == nullptr || serviceGlobalRef == nullptr) return false;
+    auto deleteRefOnFail = [vm, serviceGlobalRef]() {
+        if (vm == nullptr || serviceGlobalRef == nullptr) return;
+        JNIEnv* env = nullptr;
+        if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env != nullptr) {
+            env->DeleteGlobalRef(serviceGlobalRef);
+        }
+    };
+    if (vm == nullptr || serviceGlobalRef == nullptr) {
+        deleteRefOnFail();
+        return false;
+    }
 
     std::vector<int> fds = openAndGrabPhysicalMice();
     if (fds.empty()) {
         LOGW("RawMouseGrabber: no physical mouse devices available to grab");
+        deleteRefOnFail();
         return false;
     }
 
@@ -43,6 +56,7 @@ bool RawMouseGrabber::start(JavaVM* vm, jobject serviceGlobalRef) {
     UniqueFd ep(::epoll_create1(EPOLL_CLOEXEC));
     if (!wake || !ep) {
         releaseFds(fds);
+        deleteRefOnFail();
         return false;
     }
 
@@ -51,10 +65,11 @@ bool RawMouseGrabber::start(JavaVM* vm, jobject serviceGlobalRef) {
     ev.data.fd = wake.get();
     if (::epoll_ctl(ep.get(), EPOLL_CTL_ADD, wake.get(), &ev) < 0) {
         releaseFds(fds);
+        deleteRefOnFail();
         return false;
     }
     for (int fd : fds) {
-        ev.events = EPOLLIN;
+        ev.events = EPOLLIN | EPOLLERR | EPOLLHUP;
         ev.data.fd = fd;
         ::epoll_ctl(ep.get(), EPOLL_CTL_ADD, fd, &ev);
     }
@@ -146,6 +161,17 @@ void RawMouseGrabber::stopLocked() {
     epollFd_.reset();
     wakeFd_.reset();
     releaseFds(mouseFds_);
+    if (serviceRef_ != nullptr && vm_ != nullptr) {
+        JNIEnv* env = nullptr;
+        bool attached = false;
+        if (vm_->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+            if (vm_->AttachCurrentThread(&env, nullptr) == JNI_OK) attached = true;
+        }
+        if (env != nullptr) env->DeleteGlobalRef(serviceRef_);
+        if (attached) vm_->DetachCurrentThread();
+        serviceRef_ = nullptr;
+    }
+    vm_ = nullptr;
 }
 
 void RawMouseGrabber::runLoop() {
@@ -167,10 +193,20 @@ void RawMouseGrabber::runLoop() {
         return;
     }
 
+    struct PendingDelta { int dx = 0; int dy = 0; };
     struct epoll_event events[8];
     struct input_event batch[kEventBatchSize];
-    int accumDx = 0;
-    int accumDy = 0;
+    std::unordered_map<int, PendingDelta> deltas;
+
+    auto dropDevice = [&](int fd) {
+        ::epoll_ctl(epollFd_.get(), EPOLL_CTL_DEL, fd, nullptr);
+        ::ioctl(fd, EVIOCGRAB, 0);
+        ::close(fd);
+        deltas.erase(fd);
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = std::find(mouseFds_.begin(), mouseFds_.end(), fd);
+        if (it != mouseFds_.end()) *it = -1;
+    };
 
     while (running_.load(std::memory_order_relaxed)) {
         const int n = ::epoll_wait(epollFd_.get(), events, 8, -1);
@@ -187,19 +223,27 @@ void RawMouseGrabber::runLoop() {
                 (void)ignored;
                 continue;
             }
+            if ((events[i].events & (EPOLLERR | EPOLLHUP)) != 0) {
+                LOGW("RawMouseGrabber: fd=%d unplugged (epoll 0x%x)", fd, events[i].events);
+                dropDevice(fd);
+                continue;
+            }
 
+            bool disconnected = false;
             while (true) {
                 const ssize_t bytes = ::read(fd, batch, sizeof(batch));
                 if (bytes <= 0) {
                     if (bytes < 0 && errno == EINTR) continue;
+                    if (bytes == 0 || (bytes < 0 && errno == ENODEV)) disconnected = true;
                     break;
                 }
+                PendingDelta& delta = deltas[fd];
                 const size_t count = static_cast<size_t>(bytes) / sizeof(struct input_event);
                 for (size_t k = 0; k < count; ++k) {
                     const struct input_event& ie = batch[k];
                     if (ie.type == EV_REL) {
-                        if (ie.code == REL_X) accumDx += ie.value;
-                        else if (ie.code == REL_Y) accumDy += ie.value;
+                        if (ie.code == REL_X) delta.dx += ie.value;
+                        else if (ie.code == REL_Y) delta.dy += ie.value;
                     } else if (ie.type == EV_KEY &&
                                (ie.code == BTN_LEFT || ie.code == BTN_RIGHT || ie.code == BTN_MIDDLE) &&
                                (ie.value == 0 || ie.value == 1)) {
@@ -207,19 +251,22 @@ void RawMouseGrabber::runLoop() {
                                             static_cast<jint>(ie.code), static_cast<jint>(ie.value));
                         if (env->ExceptionCheck()) env->ExceptionClear();
                     } else if (ie.type == EV_SYN && ie.code == SYN_REPORT) {
-                        if (accumDx != 0 || accumDy != 0) {
+                        if (delta.dx != 0 || delta.dy != 0) {
                             env->CallVoidMethod(serviceRef_, onRawMouse,
-                                                static_cast<jint>(accumDx), static_cast<jint>(accumDy), 0, 0);
+                                                static_cast<jint>(delta.dx), static_cast<jint>(delta.dy), 0, 0);
                             if (env->ExceptionCheck()) env->ExceptionClear();
-                            accumDx = 0;
-                            accumDy = 0;
+                            delta.dx = 0;
+                            delta.dy = 0;
                         }
                     }
                 }
             }
+            if (disconnected) {
+                LOGW("RawMouseGrabber: fd=%d disconnected (ENODEV/EOF)", fd);
+                dropDevice(fd);
+            }
         }
     }
-
     if (attached) vm_->DetachCurrentThread();
 }
 

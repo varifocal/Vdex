@@ -60,9 +60,9 @@ public:
         // before releasing the JNI object as well.
         destroyKeyboard();
         destroyGamepad();
-        JNIEnv* env = attach();
-        if (env != nullptr && service_ != nullptr) {
-            env->DeleteGlobalRef(service_);
+        ScopedJniEnv jni(vm_);
+        if (jni.env != nullptr && service_ != nullptr) {
+            jni.env->DeleteGlobalRef(service_);
             service_ = nullptr;
         }
     }
@@ -361,14 +361,23 @@ private:
         return config_;
     }
 
-    JNIEnv* attach() const {
-        if (vm_ == nullptr) return nullptr;
+    struct ScopedJniEnv {
+        JavaVM* vm = nullptr;
         JNIEnv* env = nullptr;
-        const jint status = vm_->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
-        if (status == JNI_OK) return env;
-        if (vm_->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
-        return env;
-    }
+        bool attached = false;
+
+        explicit ScopedJniEnv(JavaVM* javaVm) : vm(javaVm) {
+            if (vm == nullptr) return;
+            if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) return;
+            if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) attached = true;
+            else env = nullptr;
+        }
+        ~ScopedJniEnv() {
+            if (attached && vm != nullptr) vm->DetachCurrentThread();
+        }
+        ScopedJniEnv(const ScopedJniEnv&) = delete;
+        ScopedJniEnv& operator=(const ScopedJniEnv&) = delete;
+    };
 
     void clearJavaException(JNIEnv* env, const char* callback) const {
         if (env != nullptr && env->ExceptionCheck()) {
@@ -380,7 +389,8 @@ private:
 
     void state(const std::string& category, const std::string& message) const {
         LOGI("%s: %s", category.c_str(), message.c_str());
-        JNIEnv* env = attach();
+        ScopedJniEnv jni(vm_);
+        JNIEnv* env = jni.env;
         if (env == nullptr || service_ == nullptr || onState_ == nullptr) return;
         jstring jCategory = env->NewStringUTF(category.c_str());
         jstring jMessage = env->NewStringUTF(message.c_str());
@@ -391,14 +401,16 @@ private:
     }
 
     void callbackThreeFinger() const {
-        JNIEnv* env = attach();
+        ScopedJniEnv jni(vm_);
+        JNIEnv* env = jni.env;
         if (env == nullptr || service_ == nullptr || onThreeFinger_ == nullptr) return;
         env->CallVoidMethod(service_, onThreeFinger_);
         clearJavaException(env, "onNativeThreeFinger");
     }
 
     void callbackHaptic(bool strong) const {
-        JNIEnv* env = attach();
+        ScopedJniEnv jni(vm_);
+        JNIEnv* env = jni.env;
         if (env == nullptr || service_ == nullptr || onHaptic_ == nullptr) return;
         env->CallVoidMethod(service_, onHaptic_, strong ? JNI_TRUE : JNI_FALSE);
         clearJavaException(env, "onNativeHaptic");
@@ -412,27 +424,29 @@ private:
         return event;
     }
 
-    void logOutputEvents(const std::vector<input_event>& events, const std::string& reason) const {
+    void logOutputEvents(const input_event* data, size_t count, const std::string& reason) const {
         if (!configSnapshot().debugAllEvents) return;
-        for (const auto& event : events) {
+        for (size_t i = 0; i < count; ++i) {
+            const auto& event = data[i];
             LOGD("uinput reason=%s type=%u code=%u value=%d", reason.c_str(), event.type, event.code, event.value);
         }
     }
 
-    bool writeEvents(
+    bool writeEventsRaw(
         int fd,
-        const std::vector<input_event>& events,
+        const input_event* data,
+        size_t count,
         const std::string& reason,
-        const char* failureCategory = "native_error") {
-        if (fd < 0 || events.empty()) return false;
-        logOutputEvents(events, reason);
-        const auto* bytes = reinterpret_cast<const uint8_t*>(events.data());
-        size_t remaining = events.size() * sizeof(input_event);
+        std::string* outError = nullptr) {
+        if (fd < 0 || data == nullptr || count == 0) return false;
+        logOutputEvents(data, count, reason);
+        const auto* bytes = reinterpret_cast<const uint8_t*>(data);
+        size_t remaining = count * sizeof(input_event);
         while (remaining > 0) {
             const ssize_t written = write(fd, bytes, remaining);
             if (written < 0 && errno == EINTR) continue;
             if (written <= 0) {
-                state(failureCategory, errnoText("write uinput"));
+                if (outError != nullptr) *outError = errnoText("write uinput");
                 return false;
             }
             bytes += written;
@@ -442,14 +456,35 @@ private:
         return true;
     }
 
-    bool emit(const std::vector<input_event>& events, bool force, const std::string& reason) {
-        std::lock_guard<std::recursive_mutex> lock(outputMutex_);
-        if (!force && !outputReady_.load()) {
-            droppedFrames_.fetch_add(1);
-            if (configSnapshot().debugAllEvents) LOGD("drop output frame reason=%s outputReady=false", reason.c_str());
-            return false;
+    bool writeEvents(
+        int fd,
+        const std::vector<input_event>& events,
+        const std::string& reason,
+        const char* failureCategory = "native_error") {
+        std::string err;
+        const bool ok = writeEventsRaw(fd, events.data(), events.size(), reason, &err);
+        if (!ok && !err.empty()) state(failureCategory, err);
+        return ok;
+    }
+
+    bool emitSpan(const input_event* data, size_t count, bool force, const std::string& reason) {
+        std::string err;
+        bool ok = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(outputMutex_);
+            if (!force && !outputReady_.load()) {
+                droppedFrames_.fetch_add(1);
+                if (configSnapshot().debugAllEvents) LOGD("drop output frame reason=%s outputReady=false", reason.c_str());
+                return false;
+            }
+            ok = writeEventsRaw(outputFd_, data, count, reason, &err);
         }
-        return writeEvents(outputFd_, events, reason);
+        if (!ok && !err.empty()) state("native_error", err);
+        return ok;
+    }
+
+    bool emit(const std::vector<input_event>& events, bool force, const std::string& reason) {
+        return emitSpan(events.data(), events.size(), force, reason);
     }
 
     void run() {
@@ -961,19 +996,19 @@ private:
 
     void readDevice(Device& device) {
         std::array<input_event, 64> events{};
+        const Config cfg = configSnapshot();
         while (running_.load()) {
             const ssize_t bytes = read(device.fd, events.data(), sizeof(events));
             if (bytes < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
             if (bytes < 0 && errno == EINTR) continue;
             if (bytes <= 0) return;
             const size_t count = static_cast<size_t>(bytes) / sizeof(input_event);
-            for (size_t index = 0; index < count; ++index) processRawEvent(device, events[index]);
+            for (size_t index = 0; index < count; ++index) processRawEvent(device, events[index], cfg);
         }
     }
 
-    void processRawEvent(Device& device, const input_event& event) {
+    void processRawEvent(Device& device, const input_event& event, const Config& cfg) {
         rawEvents_.fetch_add(1);
-        const Config cfg = configSnapshot();
         if (cfg.debugAllEvents) {
             LOGD("raw path=%s sec=%lld usec=%lld type=%u code=%u value=%d slot=%d",
                 device.path.c_str(), static_cast<long long>(event.time.tv_sec),
@@ -1002,7 +1037,7 @@ private:
             state("syn_dropped", "path=" + device.path);
         } else if (event.type == EV_SYN && event.code == SYN_REPORT) {
             rawFrames_.fetch_add(1);
-            handleFrame(device, device.contacts());
+            handleFrame(device, device.contacts(), cfg);
         }
     }
 
@@ -1133,8 +1168,7 @@ private:
         if (gestureMaxTravel_ > tapSlopPixels(cfg)) gestureMoved_ = true;
     }
 
-    void handleFrame(Device& device, const std::vector<PhysicalContact>& physical) {
-        const Config cfg = configSnapshot();
+    void handleFrame(Device& device, const std::vector<PhysicalContact>& physical, const Config& cfg) {
         if (suppressedPhysicalFd_ >= 0) {
             if (device.fd == suppressedPhysicalFd_ && physical.empty()) {
                 state(
@@ -1241,14 +1275,22 @@ private:
 
     void forwardTouchpad(const std::vector<MappedContact>& contacts, const Config&) {
         const int previousCount = activeVirtualSlots();
-        std::set<int> activeIds;
-        for (const auto& contact : contacts) activeIds.insert(contact.trackingId);
-        std::vector<input_event> events;
+        auto hasActiveId = [&](int id) {
+            for (const auto& c : contacts) {
+                if (c.trackingId == id) return true;
+            }
+            return false;
+        };
+        std::array<input_event, 64> events{};
+        size_t eventCount = 0;
+        auto pushEvent = [&](const input_event& ev) {
+            if (eventCount < events.size()) events[eventCount++] = ev;
+        };
         for (int slot = 0; slot < kMaxVirtualSlots; ++slot) {
             const int physicalId = virtualSlotPhysicalIds_[static_cast<size_t>(slot)];
-            if (physicalId < 0 || activeIds.contains(physicalId)) continue;
-            events.push_back(makeEvent(EV_ABS, ABS_MT_SLOT, slot));
-            events.push_back(makeEvent(EV_ABS, ABS_MT_TRACKING_ID, -1));
+            if (physicalId < 0 || hasActiveId(physicalId)) continue;
+            pushEvent(makeEvent(EV_ABS, ABS_MT_SLOT, slot));
+            pushEvent(makeEvent(EV_ABS, ABS_MT_TRACKING_ID, -1));
             virtualSlotPhysicalIds_[static_cast<size_t>(slot)] = -1;
             virtualSlotTrackingIds_[static_cast<size_t>(slot)] = -1;
         }
@@ -1259,25 +1301,25 @@ private:
             }
             const int slot = allocateVirtualSlot(contact.trackingId);
             if (slot < 0) continue;
-            events.push_back(makeEvent(EV_ABS, ABS_MT_SLOT, slot));
+            pushEvent(makeEvent(EV_ABS, ABS_MT_SLOT, slot));
             if (existing < 0) {
-                events.push_back(makeEvent(EV_ABS, ABS_MT_TRACKING_ID,
+                pushEvent(makeEvent(EV_ABS, ABS_MT_TRACKING_ID,
                     virtualSlotTrackingIds_[static_cast<size_t>(slot)]));
             }
-            events.push_back(makeEvent(EV_ABS, ABS_MT_POSITION_X, contact.virtualX));
-            events.push_back(makeEvent(EV_ABS, ABS_MT_POSITION_Y, contact.virtualY));
-            events.push_back(makeEvent(EV_ABS, ABS_MT_TOUCH_MAJOR, contact.major));
-            events.push_back(makeEvent(EV_ABS, ABS_MT_PRESSURE, 40));
+            pushEvent(makeEvent(EV_ABS, ABS_MT_POSITION_X, contact.virtualX));
+            pushEvent(makeEvent(EV_ABS, ABS_MT_POSITION_Y, contact.virtualY));
+            pushEvent(makeEvent(EV_ABS, ABS_MT_TOUCH_MAJOR, contact.major));
+            pushEvent(makeEvent(EV_ABS, ABS_MT_PRESSURE, 40));
         }
         const int currentCount = activeVirtualSlots();
-        if (previousCount == 0 && currentCount > 0) events.push_back(makeEvent(EV_KEY, BTN_TOUCH, 1));
+        if (previousCount == 0 && currentCount > 0) pushEvent(makeEvent(EV_KEY, BTN_TOUCH, 1));
         const int nextToolKey = toolKeyForContacts(currentCount);
         if (activeToolKey_ != nextToolKey) {
             if (activeToolKey_ >= 0) {
-                events.push_back(makeEvent(EV_KEY, static_cast<uint16_t>(activeToolKey_), 0));
+                pushEvent(makeEvent(EV_KEY, static_cast<uint16_t>(activeToolKey_), 0));
             }
             if (nextToolKey >= 0) {
-                events.push_back(makeEvent(EV_KEY, static_cast<uint16_t>(nextToolKey), 1));
+                pushEvent(makeEvent(EV_KEY, static_cast<uint16_t>(nextToolKey), 1));
             }
             activeToolKey_ = nextToolKey;
             state(
@@ -1292,21 +1334,21 @@ private:
         // double-tap clicks; the first frame after the hold begins dragging.
         if (touchpadSecondTap_ && !leftButtonDown_ && currentCount > 0 &&
             nowMs() - touchpadSecondTapStartedAt_ >= 180) {
-            events.push_back(makeEvent(EV_KEY, BTN_LEFT, 1));
+            pushEvent(makeEvent(EV_KEY, BTN_LEFT, 1));
             leftButtonDown_ = true;
             touchpadDragStarted_ = true;
             state("drag", "touchpad second tap hold complete BTN_LEFT_DOWN");
             callbackHaptic(false);
         }
-        if (previousCount > 0 && currentCount == 0) events.push_back(makeEvent(EV_KEY, BTN_TOUCH, 0));
+        if (previousCount > 0 && currentCount == 0) pushEvent(makeEvent(EV_KEY, BTN_TOUCH, 0));
         if (currentCount == 0 && leftButtonDown_) {
-            events.push_back(makeEvent(EV_KEY, BTN_LEFT, 0));
+            pushEvent(makeEvent(EV_KEY, BTN_LEFT, 0));
             leftButtonDown_ = false;
             state("drag", "touchpad BTN_LEFT_UP all_contacts_up");
         }
-        if (!events.empty()) {
-            events.push_back(makeEvent(EV_SYN, SYN_REPORT, 0));
-            emit(events, false, "touchpad_frame");
+        if (eventCount > 0) {
+            pushEvent(makeEvent(EV_SYN, SYN_REPORT, 0));
+            emitSpan(events.data(), eventCount, false, "touchpad_frame");
         }
     }
 

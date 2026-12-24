@@ -4,7 +4,6 @@
  */
 #include <jni.h>
 
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -16,8 +15,6 @@ namespace {
 using dextop::input::Engine;
 using dextop::input::rawMouseGrabber;
 
-std::mutex gRawMouseRefMutex;
-jobject gRawMouseServiceRef = nullptr;
 
 std::string jstringText(JNIEnv* env, jstring value) {
     if (value == nullptr) return {};
@@ -30,8 +27,13 @@ std::string jstringText(JNIEnv* env, jstring value) {
 std::vector<int> jintArrayValues(JNIEnv* env, jintArray array) {
     if (array == nullptr) return {};
     const jsize size = env->GetArrayLength(array);
+    if (size <= 0) return {};
     std::vector<int> values(static_cast<size_t>(size));
     env->GetIntArrayRegion(array, 0, size, reinterpret_cast<jint*>(values.data()));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return {};
+    }
     return values;
 }
 
@@ -43,17 +45,11 @@ Java_moe_n4tsu_dextop_input_PrivilegedInputService_nativeSetRawMouseGrab(
     JavaVM* vm = nullptr;
     if (env->GetJavaVM(&vm) != JNI_OK || vm == nullptr) return JNI_FALSE;
     if (grab == JNI_TRUE) {
-        std::lock_guard<std::mutex> lock(gRawMouseRefMutex);
-        if (gRawMouseServiceRef != nullptr) env->DeleteGlobalRef(gRawMouseServiceRef);
-        gRawMouseServiceRef = env->NewGlobalRef(service);
-        return rawMouseGrabber().start(vm, gRawMouseServiceRef) ? JNI_TRUE : JNI_FALSE;
+        jobject ref = env->NewGlobalRef(service);
+        if (ref == nullptr) return JNI_FALSE;
+        return rawMouseGrabber().start(vm, ref) ? JNI_TRUE : JNI_FALSE;
     }
     rawMouseGrabber().stop();
-    std::lock_guard<std::mutex> lock(gRawMouseRefMutex);
-    if (gRawMouseServiceRef != nullptr) {
-        env->DeleteGlobalRef(gRawMouseServiceRef);
-        gRawMouseServiceRef = nullptr;
-    }
     return JNI_TRUE;
 }
 
