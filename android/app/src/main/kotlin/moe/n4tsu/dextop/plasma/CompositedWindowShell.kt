@@ -3570,8 +3570,8 @@ internal abstract class CompositedWindowShell(
             // Return false so clicking another menu/titlebar/taskbar button works in a single click!
             false
         }
-        scrim.setOnHoverListener { _, _ -> false }
-        scrim.setOnGenericMotionListener { _, _ -> false }
+        scrim.setOnHoverListener { _, _ -> true }
+        scrim.setOnGenericMotionListener { _, _ -> true }
         popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         // Book's popups are Material 3 surfaces: extra-large corners.
         val frame = PlasmaPopupFrame(displayContext, palette, if (book) 28f else 8f, onOutside = { dismissPopup() })
@@ -3650,8 +3650,8 @@ internal abstract class CompositedWindowShell(
                 // Return false so clicking the next dropdown/menu works in ONE single click!
                 false
             }
-            setOnHoverListener { _, _ -> false }
-            setOnGenericMotionListener { _, _ -> false }
+            setOnHoverListener { _, _ -> true }
+            setOnGenericMotionListener { _, _ -> true }
         }
         subScrim = scrim
         subPopup = content
@@ -3768,6 +3768,7 @@ internal abstract class CompositedWindowShell(
             dismissPopup()
             return
         }
+        if (recentlyDismissed("kickoff")) return
         bookUi?.let { ui ->
             // Book's launcher opens above the taskbar, aligned with the All Apps button.
             val output = primaryOutput()
@@ -3813,8 +3814,8 @@ internal abstract class CompositedWindowShell(
             // Return false so clicking another menu/titlebar/taskbar button works in a single click!
             false
         }
-        scrim.setOnHoverListener { _, _ -> false }
-        scrim.setOnGenericMotionListener { _, _ -> false }
+        scrim.setOnHoverListener { _, _ -> true }
+        scrim.setOnGenericMotionListener { _, _ -> true }
         popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         popupLayer.addView(content, FrameLayout.LayoutParams(width ?: -2, -2).apply {
             gravity = (if (top != null) Gravity.TOP else Gravity.BOTTOM) or when {
