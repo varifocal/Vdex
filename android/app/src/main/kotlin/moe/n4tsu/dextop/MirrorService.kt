@@ -565,35 +565,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             if (svc.externalOutput?.mode == "extend") svc.externalRegion?.let(::Rect) else null
         }
 
-        /** Extends the running Plasma desktop continuously onto a Vdex Display virtual display. */
-        fun attachVdexDisplayExtended(displayId: Int, position: String): Boolean {
-            val svc = instance ?: return false
-            val latch = java.util.concurrent.CountDownLatch(1)
-            var ok = false
-            Handler(Looper.getMainLooper()).post {
-                ok = runCatching { svc.attachVdexDisplayExtendedInternal(displayId, position) }.getOrDefault(false)
-                latch.countDown()
-            }
-            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
-            return ok
-        }
-
-        /** Updates the side ("left"/"right"/"top"/"bottom") of an extended Vdex Display live. */
-        fun updateVdexDisplayPosition(position: String) {
-            val svc = instance ?: return
-            Handler(Looper.getMainLooper()).post {
-                runCatching { svc.updateVdexDisplayPositionInternal(position) }
-            }
-        }
-
-        /** Detaches an extended Vdex Display and shrinks Plasma back to the host screen. */
-        fun detachVdexDisplayExtended() {
-            val svc = instance ?: return
-            Handler(Looper.getMainLooper()).post {
-                runCatching { svc.detachVdexDisplayExtendedInternal() }
-            }
-        }
-
         /** Shows the desktop on the external screen as the user chose in the app (see setExternalDisplay). */
         fun setExternalDisplay(mode: String, done: (String) -> Unit) {
             val service = instance ?: return done("no_session")
@@ -1391,10 +1362,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var overlayTextInputActive = false
     private var cursorX = 960f
     private var cursorY = 540f
-    private var pointerOnSecondaryDisplay = false
-    private var secondaryCursorX = 0f
-    private var secondaryCursorY = 0f
-    private var secondaryMouseDownTime = 0L
     private var lastX = 0f
     private var lastY = 0f
     private var touchStartX = 0f
@@ -3181,122 +3148,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 return true
             }
         }
-        if (active && pointerOnSecondaryDisplay) {
-            val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
-            if (secId > 0 && secId != targetDisplayId) {
-                inputDispatcher.send(event, secId, waitForResult = false)
-                return true
-            } else {
-                pointerOnSecondaryDisplay = false
-            }
-        }
         return plasmaShell?.handleKey(event) == true || forwardKeyEvent(event)
     }
 
-    private fun routeMouseToSecondaryDisplay(event: MotionEvent, dx: Float, dy: Float): Boolean {
-        // When Plasma is extended continuously across phoneRegion + externalRegion,
-        // the unified Plasma desktop already handles seamless cross-screen pointer movement.
-        if (externalOutput?.mode == "extend") {
-            pointerOnSecondaryDisplay = false
-            return false
-        }
-        val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
-        if (secId <= 0 || secId == targetDisplayId) {
-            pointerOnSecondaryDisplay = false
-            return false
-        }
-        val (secW, secH) = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDimensions() ?: return false
-        val pos = moe.n4tsu.dextop.display.VdexDisplayHost.secondaryPosition()
-        val hostW = targetWidth.coerceAtLeast(1).toFloat()
-        val hostH = targetHeight.coerceAtLeast(1).toFloat()
-
-        if (!pointerOnSecondaryDisplay) {
-            val entered = when (pos) {
-                "left" -> cursorX <= 3f && dx < 0f
-                "top" -> cursorY <= 3f && dy < 0f
-                "bottom" -> cursorY >= hostH - 4f && dy > 0f
-                else -> cursorX >= hostW - 4f && dx > 0f
-            }
-            if (!entered) return false
-            pointerOnSecondaryDisplay = true
-            when (pos) {
-                "left" -> {
-                    secondaryCursorX = (secW - 5).coerceAtLeast(0).toFloat()
-                    secondaryCursorY = ((cursorY / hostH) * secH).coerceIn(0f, (secH - 1).toFloat())
-                }
-                "top" -> {
-                    secondaryCursorX = ((cursorX / hostW) * secW).coerceIn(0f, (secW - 1).toFloat())
-                    secondaryCursorY = (secH - 5).coerceAtLeast(0).toFloat()
-                }
-                "bottom" -> {
-                    secondaryCursorX = ((cursorX / hostW) * secW).coerceIn(0f, (secW - 1).toFloat())
-                    secondaryCursorY = 4f
-                }
-                else -> {
-                    secondaryCursorX = 4f
-                    secondaryCursorY = ((cursorY / hostH) * secH).coerceIn(0f, (secH - 1).toFloat())
-                }
-            }
-            Log.i(logTag, "Pointer crossed onto secondary displayId=$secId ($pos)")
-            return true
-        }
-
-        secondaryCursorX += dx
-        secondaryCursorY += dy
-        val exited = when (pos) {
-            "left" -> secondaryCursorX >= secW
-            "top" -> secondaryCursorY >= secH
-            "bottom" -> secondaryCursorY < 0f
-            else -> secondaryCursorX < 0f
-        }
-        if (exited) {
-            pointerOnSecondaryDisplay = false
-            when (pos) {
-                "left" -> {
-                    cursorX = 5f
-                    cursorY = ((secondaryCursorY / secH.coerceAtLeast(1)) * hostH).coerceIn(0f, hostH - 1f)
-                }
-                "top" -> {
-                    cursorX = ((secondaryCursorX / secW.coerceAtLeast(1)) * hostW).coerceIn(0f, hostW - 1f)
-                    cursorY = 5f
-                }
-                "bottom" -> {
-                    cursorX = ((secondaryCursorX / secW.coerceAtLeast(1)) * hostW).coerceIn(0f, hostW - 1f)
-                    cursorY = hostH - 6f
-                }
-                else -> {
-                    cursorX = hostW - 6f
-                    cursorY = ((secondaryCursorY / secH.coerceAtLeast(1)) * hostH).coerceIn(0f, hostH - 1f)
-                }
-            }
-            Log.i(logTag, "Pointer returned to host displayId=$targetDisplayId")
-            return false
-        }
-
-        secondaryCursorX = secondaryCursorX.coerceIn(0f, (secW - 1).coerceAtLeast(1).toFloat())
-        secondaryCursorY = secondaryCursorY.coerceIn(0f, (secH - 1).coerceAtLeast(1).toFloat())
-        val now = SystemClock.uptimeMillis()
-        val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN || secondaryMouseDownTime == 0L) secondaryMouseDownTime = now
-        val props = arrayOf(MotionEvent.PointerProperties().apply {
-            id = 0
-            toolType = MotionEvent.TOOL_TYPE_MOUSE
-        })
-        val coords = arrayOf(MotionEvent.PointerCoords().apply {
-            x = secondaryCursorX
-            y = secondaryCursorY
-            pressure = if (event.buttonState != 0) 1f else 0f
-            setAxisValue(MotionEvent.AXIS_VSCROLL, event.getAxisValue(MotionEvent.AXIS_VSCROLL))
-            setAxisValue(MotionEvent.AXIS_HSCROLL, event.getAxisValue(MotionEvent.AXIS_HSCROLL))
-        })
-        val me = MotionEvent.obtain(
-            secondaryMouseDownTime, now, action, 1, props, coords,
-            0, event.buttonState, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
-        )
-        inputDispatcher.send(me, secId, waitForResult = false)
-        me.recycle()
-        return true
-    }
 
     private fun applyCarCompanionKeyFilter() {
         val info = serviceInfo ?: return
@@ -3317,7 +3171,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (!active || !routePhysicalMouseToDextop || !event.isFromSource(InputDevice.SOURCE_MOUSE)) return
         val relativeX = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
         val relativeY = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
-        if (routeMouseToSecondaryDisplay(event, relativeX, relativeY)) return
         when {
             relativeX != 0f || relativeY != 0f -> {
                 if (hostPointerCaptureForGame && plasmaShell?.handleHostCapturedMouse(event, relativeX, relativeY) == true) {
@@ -3721,17 +3574,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }.onSuccess {
             setSamsungTaskbarHidden(true)
             OperationLog.i(this, "PlasmaShell", "Dextop window manager active display=$targetDisplayId mode=${perfMode.key} reason=$reason")
-            if (!carShell && !autoOnlySession) {
-                val secId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
-                if (secId > 0 && secId != targetDisplayId && vdexExtendedDisplayId != secId) {
-                    serviceMainHandler.postDelayed({
-                        val currentSecId = moe.n4tsu.dextop.display.VdexDisplayHost.activeSecondaryDisplayId()
-                        if (active && !autoOnlySession && currentSecId > 0 && currentSecId != targetDisplayId && vdexExtendedDisplayId != currentSecId) {
-                            attachVdexDisplayExtendedInternal(currentSecId, moe.n4tsu.dextop.display.VdexDisplayHost.secondaryPosition())
-                        }
-                    }, 200L)
-                }
-            }
         }.onFailure {
             plasmaShell = null
             OperationLog.e(this, "PlasmaShell", "Dextop window manager failed to start reason=$reason", it)
@@ -10315,41 +10157,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         return if (showExternalOutput(display, mode)) "ok" else "failed"
     }
 
-    private var vdexExtendedDisplayId: Int = -1
-
-    private fun attachVdexDisplayExtendedInternal(displayId: Int, position: String): Boolean {
-        if (!active || autoOnlySession || targetDisplayId < 0 || surfaceView == null) return false
-        val display = getSystemService(DisplayManager::class.java).getDisplay(displayId) ?: return false
-        getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).edit()
-            .putString("flutter.external_display_position", position)
-            .putString("flutter.external_display_main", "1")
-            .apply()
-        externalOutput?.let { hideExternalOutput("vdex_display_replace") }
-        val ok = showExternalOutput(display, "extend")
-        if (ok) {
-            vdexExtendedDisplayId = displayId
-            moe.n4tsu.dextop.display.VdexDisplayHost.dismissReadySurface()
-        }
-        return ok
-    }
-
-    private fun updateVdexDisplayPositionInternal(position: String) {
-        getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).edit()
-            .putString("flutter.external_display_position", position)
-            .apply()
-        if (vdexExtendedDisplayId >= 0 && externalOutput?.mode == "extend") {
-            rearrangeExtended()
-        }
-    }
-
-    private fun detachVdexDisplayExtendedInternal() {
-        if (vdexExtendedDisplayId < 0) return
-        vdexExtendedDisplayId = -1
-        if (externalOutput?.mode == "extend") {
-            hideExternalOutput("vdex_display_disconnected")
-        }
-    }
-
     private fun showExternalOutput(display: Display, mode: String): Boolean {
         val phone = surfaceView ?: return false
         return runCatching {
@@ -10626,7 +10433,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private fun hideExternalOutput(reason: String) {
         val output = externalOutput ?: return
         externalOutput = null
-        if (vdexExtendedDisplayId == output.displayId) vdexExtendedDisplayId = -1
         output.surface.holder.removeCallback(output)
         externalBackend.releaseLayer()
         if (output.mode == "external") {

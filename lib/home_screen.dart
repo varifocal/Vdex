@@ -331,7 +331,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String mirrorBackend = 'virtual_display';
   String castMode = 'simple';
   String windowManager = 'dextop_book';
-  bool vdexDisplayUnlocked = false;
   bool experimentalWindowManagerEnabled = false;
   var loading = true;
   var active = false;
@@ -417,8 +416,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) {
       setState(() {
         secure = preferences.getBool('secure_display') ?? false;
-        vdexDisplayUnlocked =
-            preferences.getBool('vdex_display_unlocked') ?? false;
         receivePreReleases = preferences.getBool(_preReleasesKey) ?? false;
         final savedOrientation = preferences.getString('home_orientation_mode');
         orientationMode = switch (savedOrientation) {

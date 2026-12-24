@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <usb-accessory
-        manufacturer="Vdex"
-        model="VdexDisplay"
-        version="1.0" />
-</resources>

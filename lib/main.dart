@@ -10,7 +10,6 @@ import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:free_dextop/expressive/dextop_expressive.dart';
 import 'package:free_dextop/expressive/vdex_typography.dart';
-import 'package:free_dextop/vdex_display_card.dart';
 import 'package:free_dextop/expressive/dextop_widgets.dart';
 import 'package:free_dextop/l10n/app_localizations.dart';
 import 'package:free_dextop/l10n/current_localizations.dart';

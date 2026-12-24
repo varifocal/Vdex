@@ -18,8 +18,6 @@ class AppInfoPage extends StatefulWidget {
     this.onExperimentalFeaturesChanged,
     this.receivePreReleases = false,
     this.onReceivePreReleasesChanged,
-    this.vdexDisplayUnlocked = false,
-    this.onVdexDisplayUnlocked,
     super.key,
   });
 
@@ -41,42 +39,12 @@ class AppInfoPage extends StatefulWidget {
 
   /// Null where updates do not come from GitHub releases (the Play build).
   final ValueChanged<bool>? onReceivePreReleasesChanged;
-  final bool vdexDisplayUnlocked;
-  final VoidCallback? onVdexDisplayUnlocked;
 
   @override
   State<AppInfoPage> createState() => _AppInfoPageState();
 }
 
 class _AppInfoPageState extends State<AppInfoPage> {
-  int _logoTapCount = 0;
-  late bool _displayUnlocked = widget.vdexDisplayUnlocked;
-
-  Future<void> _onLogoTapped() async {
-    if (_displayUnlocked) {
-      M3ESnackbar.show(context, message: 'Vdex Display is already unlocked');
-      return;
-    }
-    _logoTapCount++;
-    final remaining = 10 - _logoTapCount;
-    if (remaining <= 0) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('vdex_display_unlocked', true);
-      if (!mounted) return;
-      setState(() => _displayUnlocked = true);
-      widget.onVdexDisplayUnlocked?.call();
-      M3ESnackbar.show(
-        context,
-        message: 'Vdex Display permanently unlocked',
-      );
-    } else if (_logoTapCount >= 5) {
-      M3ESnackbar.show(
-        context,
-        message: '$remaining more tap${remaining == 1 ? '' : 's'} to unlock Vdex Display',
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
@@ -93,13 +61,10 @@ class _AppInfoPageState extends State<AppInfoPage> {
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
           child: Column(
             children: [
-              GestureDetector(
-                onTap: _onLogoTapped,
-                child: const VdexLogoMark(
-                  size: 92,
-                  badged: true,
-                  borderRadius: 24,
-                ),
+              const VdexLogoMark(
+                size: 92,
+                badged: true,
+                borderRadius: 24,
               ),
               const SizedBox(height: 16),
               Wrap(
@@ -117,12 +82,6 @@ class _AppInfoPageState extends State<AppInfoPage> {
                     containerColor: colors.secondaryContainer,
                     contentColor: colors.onSecondaryContainer,
                   ),
-                  if (_displayUnlocked)
-                    DextopStatusPill(
-                      label: 'Display Unlocked',
-                      containerColor: colors.tertiaryContainer,
-                      contentColor: colors.onTertiaryContainer,
-                    ),
                 ],
               ),
               if (widget.updateAvailable) ...[
@@ -364,7 +323,6 @@ class _CreditsPage extends StatelessWidget {
     ('Shizuku API & Provider', 'dev.rikka.shizuku — non-root privileged Binder IPC', 'Apache-2.0'),
     ('LSPosed HiddenApiBypass', 'org.lsposed.hiddenapibypass — Android hidden API access', 'Apache-2.0'),
     ('AndroidX Window, AppCompat & Media3', 'Display windowing, compatibility & media muxer', 'Apache-2.0'),
-    ('JmDNS', 'org.jmdns — zero-configuration LAN service discovery', 'Apache-2.0'),
     ('shared_preferences & intl', 'Persistent preferences and multi-locale formatting', 'BSD-3-Clause'),
     ('archive, file_picker & share_plus', 'Diagnostic bundle export & system share sheet', 'MIT / BSD-3-Clause'),
   ];

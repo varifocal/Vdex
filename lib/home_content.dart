@@ -32,10 +32,6 @@ extension _HomeContent on _HomeScreenState {
 
         final leftColumn = <Widget>[
           _displayCard(),
-          if (vdexDisplayUnlocked) ...[
-            const SizedBox(height: 16),
-            workspacePanel(),
-          ],
           if (error != null) ...[
             const SizedBox(height: 16),
             errorPanel(),
@@ -43,10 +39,7 @@ extension _HomeContent on _HomeScreenState {
         ];
 
         final rightColumn = <Widget>[
-          if (vdexDisplayUnlocked)
-            const VdexDisplayCard()
-          else
-            workspacePanel(),
+          workspacePanel(),
         ];
 
         return CustomScrollView(

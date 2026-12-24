@@ -8,7 +8,7 @@
 
 Desktop mode for Android tablets and phones, powered by Shizuku.
 
-Vdex runs a windowed desktop shell (**Vdex Book**) directly on your device screen or hands off to **Samsung DeX** on One UI devices. It also includes a companion receiver app (`vdex-display/`) for streaming a secondary display to another Android phone, tablet, or TV over LAN or USB.
+Vdex runs a windowed desktop shell (**Vdex Book**) directly on your device screen or hands off to **Samsung DeX** on One UI devices.
 
 ## Screenshots
 
@@ -44,10 +44,6 @@ Vdex runs a windowed desktop shell (**Vdex Book**) directly on your device scree
 - Game Capture uses kernel `EVIOCGRAB` via Shizuku to lock the physical mouse for 360-degree camera aim, 8-way WASD movement (with Gacha center-to-edge stick drag), custom key-to-touch bindings, hold-`Alt` free-cursor touch, and a live overlay editor.
 - Gaming Mode (`Ctrl+Shift+G`) hides desktop chrome, detaches background displays, kills cached background processes, sets system animation scales to `0x`, and restores everything when you exit.
 
-### Vdex Display (`vdex-display/`)
-- Standalone Jetpack Compose receiver APK for phones, tablets, and Android TV.
-- Streams hardware-encoded H.264 video and 48 kHz PCM audio over AES-256-GCM encrypted LAN or USB OTG connections.
-- Hidden by default in the host app: open **Settings -> App info** and tap the app logo 10 times to unlock it permanently.
 
 ## Getting started
 
@@ -70,7 +66,6 @@ Companion display receiver:
 
 ```bash
 cd android
-./gradlew -p ../vdex-display :app:assembleRelease
 ```
 
 ## Credits & license

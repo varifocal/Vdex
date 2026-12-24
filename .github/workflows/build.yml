@@ -11,10 +11,6 @@ on:
         description: Build Vdex-arm64-release.apk
         type: boolean
         default: true
-      build_display:
-        description: Build VdexDisplay-universal-release.apk
-        type: boolean
-        default: true
       run_tests:
         description: Run Flutter & Kotlin unit tests
         type: boolean
@@ -212,72 +208,6 @@ jobs:
         with:
           name: Vdex-arm64-release
           path: out/Vdex-arm64-release.apk
-          if-no-files-found: error
-          retention-days: 14
-
-  vdex-display:
-    name: Vdex Display Universal Release
-    if: ${{ inputs.build_display != false }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Tune Gradle for runner specs
-        run: |
-          CPUS=$(nproc)
-          RAM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
-          HEAP=$([ "$RAM_GB" -ge 12 ] && echo "3g" || echo "2g")
-          mkdir -p "$HOME/.gradle"
-          cat <<GRADLE >> "$HOME/.gradle/gradle.properties"
-          org.gradle.caching=true
-          org.gradle.parallel=true
-          org.gradle.workers.max=$CPUS
-          org.gradle.vfs.watch=false
-          org.gradle.jvmargs=-Xmx$HEAP -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC
-          kotlin.incremental=true
-          kotlin.caching.enabled=true
-          GRADLE
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
-          cache-cleanup: on-success
-
-      - name: Cache Android SDK 36 (no NDK/CMake needed)
-        id: android-sdk-lite
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/platforms/android-36
-            ${{ env.ANDROID_HOME }}/build-tools/36.0.0
-          key: android-sdk-lite-36-36.0.0
-
-      - name: Install Android SDK 36 (cache miss only)
-        if: steps.android-sdk-lite.outputs.cache-hit != 'true'
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"             "platforms;android-${{ env.ANDROID_PLATFORM }}"             "build-tools;${{ env.ANDROID_BUILD_TOOLS }}"
-
-      - name: Build VdexDisplay-universal-release.apk
-        run: |
-          export VDEX_VERSION_CODE=$((45 + ${{ github.run_number }}))
-          cd android
-          ./gradlew -p ../vdex-display :app:testDebugUnitTest :app:assembleRelease --build-cache --parallel
-          cd ..
-          mkdir -p out
-          cp vdex-display/app/build/outputs/apk/release/app-release.apk out/VdexDisplay-universal-release.apk
-          ls -lh out/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VdexDisplay-universal-release
-          path: out/VdexDisplay-universal-release.apk
           if-no-files-found: error
           retention-days: 14
 

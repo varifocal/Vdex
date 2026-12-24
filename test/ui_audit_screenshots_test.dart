@@ -76,21 +76,6 @@ void main() {
             'externalDisplay': false,
             'windowed': false,
           };
-        case 'vdexDisplayStatus':
-          return {
-            'running': true,
-            'connected': false,
-            'connectionState': 'listening',
-            'transport': '',
-            'error': '',
-            'bitrateMbps': 14,
-            'port': 47920,
-            'addresses': ['192.168.1.57'],
-            'mirrorMode': false,
-            'clientAddress': '',
-            'password': 'VDX-4829',
-            'secured': true,
-          };
         case 'consumeTileAction':
           return false;
         case 'consumeShortcutAction':

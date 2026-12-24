@@ -182,7 +182,6 @@ androidComponents {
 }
 
 dependencies {
-    implementation("org.jmdns:jmdns:3.5.9")
     implementation("androidx.window:window:1.5.1")
     implementation("androidx.appcompat:appcompat:1.7.1")
     // Material 3 Expressive (MaterialExpressiveTheme, floating toolbar, MaterialShapes) for Dextop Book.

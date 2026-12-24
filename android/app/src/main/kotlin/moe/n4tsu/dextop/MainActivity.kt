@@ -749,35 +749,6 @@ open class MainActivity : FlutterActivity() {
                 "requestEmbeddedNotificationPermission" -> result.success(false)
                 "requestStoreNotificationPermission" -> result.success(false)
                 "prepareEmbeddedPairingNotification" -> result.success(null)
-                "startDisplayShare" -> {
-                    val mirror = call.argument<Boolean>("mirrorMode") == true
-                    val bitrate = call.argument<Int>("bitrateMbps") ?: 10
-                    val password = call.argument<String>("password")
-                    val companionOnly = call.argument<Boolean>("companionOnly") == true
-                    val position = call.argument<String>("position")
-                    result.success(
-                        moe.n4tsu.dextop.display.VdexDisplayHost.start(
-                            this,
-                            mirrorMode = mirror,
-                            bitrateMbps = bitrate,
-                            password = password,
-                            companionOnly = companionOnly,
-                            position = position,
-                        )
-                    )
-                }
-                "setDisplaySharePosition" -> {
-                    val pos = call.argument<String>("position") ?: "right"
-                    val applied = moe.n4tsu.dextop.display.VdexDisplayHost.setPosition(this, pos)
-                    result.success(applied)
-                }
-                "stopDisplayShare" -> {
-                    moe.n4tsu.dextop.display.VdexDisplayHost.stop(this)
-                    result.success(moe.n4tsu.dextop.display.VdexDisplayHost.currentStatus(this))
-                }
-                "displayShareStatus" -> {
-                    result.success(moe.n4tsu.dextop.display.VdexDisplayHost.currentStatus(this))
-                }
                 "openUrl" -> {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.argument<String>("url"))))
                     result.success(null)

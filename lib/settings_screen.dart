@@ -406,9 +406,6 @@ extension _SettingsContent on _HomeScreenState {
                 onReceivePreReleasesChanged: isPlayDistribution
                     ? null
                     : _setReceivePreReleases,
-                vdexDisplayUnlocked: vdexDisplayUnlocked,
-                onVdexDisplayUnlocked: () =>
-                    mutate(() => vdexDisplayUnlocked = true),
               ),
             ),
           ),
