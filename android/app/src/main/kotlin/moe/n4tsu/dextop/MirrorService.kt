@@ -2554,7 +2554,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                         laptopLastEditorBounds = bounds
                         laptopLastEditorBoundsAt = SystemClock.uptimeMillis()
                     }
-                    plasmaShell?.onEditableFieldFocused(event.displayId, bounds, source.isFocused)
+                    if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+                        plasmaShell?.onEditableFieldFocused(event.displayId, bounds, source.isFocused)
+                    }
                 }
             }
         }

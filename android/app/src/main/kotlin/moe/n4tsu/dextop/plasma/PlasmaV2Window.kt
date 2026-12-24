@@ -563,7 +563,11 @@ internal class V2WindowView(
 
     override fun dispatchHoverEvent(event: MotionEvent): Boolean {
         if (window.minimized) return false
-        if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || isFramePoint(event.x, event.y)) {
+        val onFrame = isFramePoint(event.x, event.y)
+        val exitedBounds = event.actionMasked == MotionEvent.ACTION_HOVER_EXIT &&
+            event.buttonState == 0 &&
+            (event.x <= grip || event.x >= width - grip || event.y <= grip + titleHeight || event.y >= height - grip)
+        if (onFrame || exitedBounds) {
             host.releaseWindowInputFocus()
         }
         handleFullscreenTopEdgeHover(event)

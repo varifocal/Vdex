@@ -122,7 +122,12 @@ internal class FocusedWindowInputRelay(
                         virtualMouse.sendButton(targetDisplayId, event.actionButton, pressed = false)
                         return
                     }
-                    MotionEvent.ACTION_DOWN,
+                    MotionEvent.ACTION_DOWN -> {
+                        // Resync cursor before ACTION_BUTTON_PRESS so clicks land accurately on small selection handles.
+                        virtualMouse.markNeedsSync(targetDisplayId)
+                        virtualMouse.moveTo(targetDisplayId, x, y)
+                        return
+                    }
                     MotionEvent.ACTION_UP -> {
                         // Mouse clicks also emit ACTION_BUTTON_PRESS/RELEASE; keep cursor synced without double-clicking.
                         virtualMouse.moveTo(targetDisplayId, x, y)

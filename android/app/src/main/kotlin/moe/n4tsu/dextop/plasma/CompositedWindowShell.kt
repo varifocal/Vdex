@@ -1772,26 +1772,17 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun onEditableFieldFocused(targetDisplay: Int, bounds: Rect, alreadyFocused: Boolean) {
-        if (!running || targetDisplay < 0) return
+        if (!running || targetDisplay < 0 || contentPointerDown) return
+        if (focusedInputDisplayId == targetDisplay) return
         val window = windows.firstOrNull { it.displayId == targetDisplay && !it.closing && !it.minimized } ?: return
         if (window.id != activeId && window.id != capturedInputWindowId) return
         val now = SystemClock.uptimeMillis()
         if (lastAutoFocusEditableDisplay == targetDisplay && now - lastAutoFocusEditableAt < 350L) return
         lastAutoFocusEditableDisplay = targetDisplay
         lastAutoFocusEditableAt = now
-        // Focus the app's virtual display so keyboard capture types directly into the newly opened text field.
-        focusWindowDisplay(window)
+        // Focus the app's virtual display without injecting synthetic taps that cancel text selection handles.
         focusedInputDisplayId = targetDisplay
-        if (!alreadyFocused && bounds.width() > 0 && bounds.height() > 0) {
-            val cx = bounds.centerX().toFloat().coerceIn(1f, (window.displayWidth - 1).coerceAtLeast(1).toFloat())
-            val cy = bounds.centerY().toFloat().coerceIn(1f, (window.displayHeight - 1).coerceAtLeast(1).toFloat())
-            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cx, cy, 0)
-            down.source = InputDevice.SOURCE_TOUCHSCREEN
-            val up = MotionEvent.obtain(now, now + 18L, MotionEvent.ACTION_UP, cx, cy, 0)
-            up.source = InputDevice.SOURCE_TOUCHSCREEN
-            injectAsync(down, targetDisplay, ensureFocus = true)
-            injectAsync(up, targetDisplay, ensureFocus = false)
-        }
+        focusWindowDisplay(window)
     }
 
     /** Makes tasks on [appDisplay] fill it instead of opening as freeform windows. */
@@ -1856,6 +1847,7 @@ internal abstract class CompositedWindowShell(
     @Volatile private var focusedInputDisplayId = -1
     @Volatile private var directFocusedWindowId = -1
     @Volatile private var lastHoverDisplayId = -1
+    @Volatile private var contentPointerDown = false
     private val inputMatrix = android.graphics.Matrix()
     private val virtualMouseBridge = VirtualMouseBridge()
     private val focusedInputRelay by lazy {
@@ -1882,6 +1874,7 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun releaseWindowInputFocus() {
+        contentPointerDown = false
         directFocusedWindowId = -1
         focusedInputDisplayId = -1
         focusedInputRelay.release()
@@ -1925,14 +1918,19 @@ internal abstract class CompositedWindowShell(
     override fun forwardInput(window: V2Window, event: MotionEvent, source: View) {
         val target = window.displayId
         if (target < 0 || source.width <= 0 || source.height <= 0 || overviewActive) return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS -> contentPointerDown = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> contentPointerDown = false
+            MotionEvent.ACTION_BUTTON_RELEASE -> if (event.buttonState == 0) contentPointerDown = false
+        }
         if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             lastContentMouseX = event.x
             lastContentMouseY = event.y
             val edgePad = dp(4).toFloat()
             val nearEdge = event.x <= edgePad || event.x >= source.width - edgePad ||
                 event.y <= edgePad || event.y >= source.height - edgePad
-            val dragging = event.buttonState != 0 || mouseAsTouchActive
-            if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT || (nearEdge && !dragging)) {
+            val dragging = contentPointerDown || event.buttonState != 0 || mouseAsTouchActive
+            if (nearEdge && !dragging) {
                 releaseWindowInputFocus()
             } else if (window.id == activeId && !window.minimized) {
                 engageWindowInputFocus(window)
