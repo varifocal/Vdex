@@ -37,15 +37,14 @@ commands:
             fi
             CPUS=$(nproc)
             mkdir -p "$HOME/.gradle"
-            cat <<GRADLE >> "$HOME/.gradle/gradle.properties"
-            org.gradle.caching=true
-            org.gradle.parallel=true
-            org.gradle.workers.max=$CPUS
-            org.gradle.vfs.watch=false
-            org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=512m -XX:+UseParallelGC
-            kotlin.incremental=true
-            kotlin.caching.enabled=true
-            GRADLE
+            printf '%s\n' \
+              "org.gradle.caching=true" \
+              "org.gradle.parallel=true" \
+              "org.gradle.workers.max=$CPUS" \
+              "org.gradle.vfs.watch=false" \
+              "org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=512m -XX:+UseParallelGC" \
+              "kotlin.incremental=true" \
+              "kotlin.caching.enabled=true" >> "$HOME/.gradle/gradle.properties"
 
       - restore_cache:
           keys:
