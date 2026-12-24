@@ -33,7 +33,7 @@ class DeviceMatchTest {
         val galaxy = DeviceIdentity("samsung", "samsung", "SM-S942Z", "m1q", "m1q", "samsung/m1q/build", 37)
         val profile = DesktopEnvironmentRegistry.resolve(galaxy)
         assertEquals("system", profile.defaultWindowManager)
-        assertFalse(profile.directPlasmaDisplay)
+        assertTrue(profile.directPlasmaDisplay)
         assertTrue(profile.maxRateApplicationDisplays)
     }
 
