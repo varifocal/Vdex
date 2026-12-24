@@ -1,0 +1,226 @@
+version: 2.1
+
+# Highest x86_64 spec available on CircleCI Free plan:
+# Linux VM Gen 2 `large.gen2` (4 vCPU, 16 GB RAM, 150 GB SSD) with `android:current`.
+# (`xlarge` / `xlarge.gen2` require Performance plan; Arm runners lack Linux aarch64 Android NDK.)
+
+executors:
+  android_gen2:
+    machine:
+      image: android:current
+    resource_class: large.gen2
+    environment:
+      FLUTTER_VERSION: "3.47.7"
+      ANDROID_PLATFORM: "36"
+      ANDROID_BUILD_TOOLS: "36.0.0"
+      ANDROID_NDK: "28.2.13676358"
+      ANDROID_CMAKE: "3.22.1"
+      GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dkotlin.daemon.jvm.options=-Xmx2g"
+
+commands:
+  setup_toolchain:
+    steps:
+      - checkout
+      - run:
+          name: Ensure Java 17 and tune Gradle for 4 vCPU / 16 GB RAM
+          command: |
+            if ! java -version 2>&1 | grep -q 'version "17\.'; then
+              if [ -d /usr/lib/jvm/java-17-openjdk-amd64 ]; then
+                echo 'export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64' >> "$BASH_ENV"
+                echo 'export PATH="$JAVA_HOME/bin:$PATH"' >> "$BASH_ENV"
+              else
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq openjdk-17-jdk-headless
+                echo 'export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64' >> "$BASH_ENV"
+                echo 'export PATH="$JAVA_HOME/bin:$PATH"' >> "$BASH_ENV"
+              fi
+            fi
+            CPUS=$(nproc)
+            mkdir -p "$HOME/.gradle"
+            cat <<GRADLE >> "$HOME/.gradle/gradle.properties"
+            org.gradle.caching=true
+            org.gradle.parallel=true
+            org.gradle.workers.max=$CPUS
+            org.gradle.vfs.watch=false
+            org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=512m -XX:+UseParallelGC
+            kotlin.incremental=true
+            kotlin.caching.enabled=true
+            GRADLE
+
+      - restore_cache:
+          keys:
+            - flutter-sdk-v1-3.47.7
+
+      - run:
+          name: Install Flutter 3.47.7 (cache miss only)
+          command: |
+            if [ ! -x "$HOME/flutter/bin/flutter" ]; then
+              git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$HOME/flutter"
+            fi
+            echo 'export PATH="$HOME/flutter/bin:$PATH"' >> "$BASH_ENV"
+            source "$BASH_ENV"
+            flutter config --no-analytics
+            flutter precache --android
+            flutter --version
+
+      - save_cache:
+          key: flutter-sdk-v1-3.47.7
+          paths:
+            - ~/flutter
+
+      - restore_cache:
+          keys:
+            - android-sdk-v1-36-ndk28.2.13676358-cmake3.22.1
+
+      - run:
+          name: Install Android SDK 36, NDK 28.2, CMake 3.22.1 (cache miss only)
+          command: |
+            SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/android-sdk}}"
+            echo "export ANDROID_HOME=$SDK_ROOT" >> "$BASH_ENV"
+            echo "export ANDROID_SDK_ROOT=$SDK_ROOT" >> "$BASH_ENV"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then
+              SDKMANAGER="$(command -v sdkmanager)"
+            fi
+            if [ ! -d "$SDK_ROOT/platforms/android-$ANDROID_PLATFORM" ] || \
+               [ ! -d "$SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS" ] || \
+               [ ! -d "$SDK_ROOT/ndk/$ANDROID_NDK" ] || \
+               [ ! -d "$SDK_ROOT/cmake/$ANDROID_CMAKE" ]; then
+              yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+              "$SDKMANAGER" \
+                "platforms;android-$ANDROID_PLATFORM" \
+                "build-tools;$ANDROID_BUILD_TOOLS" \
+                "ndk;$ANDROID_NDK" \
+                "cmake;$ANDROID_CMAKE"
+            fi
+
+      - save_cache:
+          key: android-sdk-v1-36-ndk28.2.13676358-cmake3.22.1
+          paths:
+            - ~/android-sdk/platforms/android-36
+            - ~/android-sdk/build-tools/36.0.0
+            - ~/android-sdk/ndk/28.2.13676358
+            - ~/android-sdk/cmake/3.22.1
+
+      - restore_cache:
+          keys:
+            - pub-cache-v1-3.47.7-{{ checksum "pubspec.lock" }}
+            - pub-cache-v1-3.47.7-
+
+      - restore_cache:
+          keys:
+            - gradle-v1-{{ checksum "android/app/build.gradle.kts" }}-{{ checksum "android/settings.gradle.kts" }}
+            - gradle-v1-
+
+  save_dep_caches:
+    steps:
+      - save_cache:
+          key: pub-cache-v1-3.47.7-{{ checksum "pubspec.lock" }}
+          paths:
+            - ~/.pub-cache
+      - save_cache:
+          key: gradle-v1-{{ checksum "android/app/build.gradle.kts" }}-{{ checksum "android/settings.gradle.kts" }}
+          paths:
+            - ~/.gradle/caches
+            - ~/.gradle/wrapper
+
+jobs:
+  vdex-arm64-debug:
+    executor: android_gen2
+    steps:
+      - setup_toolchain
+      - run:
+          name: Restore debug keystore (if configured)
+          command: |
+            if [ -n "${DEXTOP_DEBUG_KEYSTORE_B64:-}" ]; then
+              mkdir -p "$HOME/.android"
+              printf '%s' "$DEXTOP_DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            fi
+      - run:
+          name: Build Vdex-arm64-debug.apk
+          no_output_timeout: 20m
+          command: |
+            BUILD_NUM=$((45 + ${CIRCLE_BUILD_NUM:-1}))
+            flutter pub get --offline || flutter pub get
+            flutter build apk --flavor github --debug \
+              --build-number="$BUILD_NUM" \
+              --dart-define=DISTRIBUTION_CHANNEL=github \
+              --target-platform android-arm64
+            mkdir -p out
+            cp build/app/outputs/flutter-apk/app-github-debug.apk out/Vdex-arm64-debug.apk
+            ls -lh out/
+      - save_dep_caches
+      - store_artifacts:
+          path: out/Vdex-arm64-debug.apk
+          destination: Vdex-arm64-debug.apk
+
+  vdex-arm64-release:
+    executor: android_gen2
+    steps:
+      - setup_toolchain
+      - run:
+          name: Restore release keystore
+          command: |
+            if [ -z "${DEXTOP_RELEASE_KEYSTORE_B64:-}" ]; then
+              echo "DEXTOP_RELEASE_KEYSTORE_B64 is not set in CircleCI Project Settings -> Environment Variables" >&2
+              exit 1
+            fi
+            printf '%s' "$DEXTOP_RELEASE_KEYSTORE_B64" | base64 -d > dextop-release.jks
+            if [ ! -s dextop-release.jks ]; then
+              echo "Decoded dextop-release.jks is empty" >&2
+              exit 1
+            fi
+      - run:
+          name: Build Vdex-arm64-release.apk
+          no_output_timeout: 20m
+          command: |
+            export DEXTOP_KEYSTORE_FILE="dextop-release.jks"
+            export DEXTOP_KEY_ALIAS="${DEXTOP_KEY_ALIAS:-dextop-personal}"
+            export DEXTOP_STORE_PASSWORD="${DEXTOP_STORE_PASSWORD:-android}"
+            export DEXTOP_KEY_PASSWORD="${DEXTOP_KEY_PASSWORD:-android}"
+            BUILD_NUM=$((45 + ${CIRCLE_BUILD_NUM:-1}))
+            flutter pub get --offline || flutter pub get
+            flutter build apk --flavor github --release \
+              --build-number="$BUILD_NUM" \
+              --dart-define=DISTRIBUTION_CHANNEL=github \
+              --target-platform android-arm64
+            mkdir -p out
+            cp build/app/outputs/flutter-apk/app-github-release.apk out/Vdex-arm64-release.apk
+            ls -lh out/
+      - save_dep_caches
+      - store_artifacts:
+          path: out/Vdex-arm64-release.apk
+          destination: Vdex-arm64-release.apk
+
+  tests:
+    executor: android_gen2
+    steps:
+      - setup_toolchain
+      - run:
+          name: Run Flutter analyze, unit tests, and UI audit screenshots
+          command: |
+            flutter pub get --offline || flutter pub get
+            flutter analyze --no-fatal-infos --no-fatal-warnings
+            flutter test
+            flutter test --dart-define=UI_AUDIT=true --update-goldens test/ui_audit_screenshots_test.dart
+            ls -lh test/ui_audit_out/ || true
+      - store_artifacts:
+          path: test/ui_audit_out
+          destination: flutter-ui-screenshots
+      - run:
+          name: Run Kotlin unit tests and Vdex Book UI screenshots
+          working_directory: android
+          command: |
+            ./gradlew :app:testGithubDebugUnitTest -Dvdex.ui.audit=true --build-cache --parallel
+            ls -lh app/build/ui-audit/ || true
+      - save_dep_caches
+      - store_artifacts:
+          path: android/app/build/ui-audit
+          destination: book-ui-screenshots
+
+workflows:
+  build-and-test:
+    jobs:
+      - tests
+      - vdex-arm64-debug
+      - vdex-arm64-release
