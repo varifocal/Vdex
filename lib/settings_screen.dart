@@ -303,7 +303,11 @@ extension _SettingsContent on _HomeScreenState {
           trailing: const Icon(M3EIcons.chevron_right_rounded),
           onTap: () => Navigator.of(context).push(
             dextopRoute<void>(
-              DextopFeaturesPage(isRunning: active, category: 'interaction'),
+              DextopFeaturesPage(
+                isRunning: active,
+                category: 'interaction',
+                onAddHomeShortcut: addHomeScreenShortcut,
+              ),
             ),
           ),
         ),

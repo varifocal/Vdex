@@ -1978,7 +1978,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         host.background {
             val loadedStreams = host.controls.streams.map { host.controls.streamVolume(it) }
             val loadedOutput = host.controls.mediaOutput()?.productName?.toString()
-            host.onMain {
+            main.post {
                 if (seq == qsLoadSeq) {
                     streams = loadedStreams
                     output = loadedOutput

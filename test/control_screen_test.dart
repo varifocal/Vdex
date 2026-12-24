@@ -38,7 +38,7 @@ void main() {
     for (var frame = 0; frame < 12; frame++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
-    expect(find.byType(VdexWordmark), findsWidgets);
+    expect(find.byType(VdexLogoMark), findsWidgets);
     expect(find.text('Vdex is ready'), findsOneWidget);
     expect(find.text('Start'), findsOneWidget);
     expect(find.textContaining('Shizuku'), findsNothing);
