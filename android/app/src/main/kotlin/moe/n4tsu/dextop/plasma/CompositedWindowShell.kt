@@ -963,22 +963,21 @@ internal abstract class CompositedWindowShell(
         windowsLayer.addView(window.view, params)
         window.view.x = (frame.left - grip).toFloat()
         window.view.y = (frame.top - grip).toFloat()
-        // AOSP Android 17 Expressive app-open animation: lift + scale + fade on GPU hardware layer.
-        val openDur = settings.duration(if (book) 260L else 180L)
+        // GPU transform app-open animation (no .withLayer() offscreen FBO copy on TextureView).
+        val openDur = settings.duration(if (book) 190L else 150L)
         if (openDur > 0L && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            val liftPx = dp(22).toFloat()
+            val liftPx = dp(18).toFloat()
             window.view.alpha = 0f
-            window.view.scaleX = 0.91f
-            window.view.scaleY = 0.91f
-            window.view.translationY = liftPx
+            window.view.scaleX = 0.93f
+            window.view.scaleY = 0.93f
+            window.view.y = (frame.top - grip).toFloat() + liftPx
             window.view.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .translationY(0f)
+                .y((frame.top - grip).toFloat())
                 .setDuration(openDur)
                 .setInterpolator(AospMotion.VIEW_EMPHASIZED_DECELERATE)
-                .withLayer()
                 .start()
         }
         activate(window)
@@ -1251,9 +1250,8 @@ internal abstract class CompositedWindowShell(
         }
         if (activeId == window.id) activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
         window.view.animate().alpha(0f).scaleX(if (book) .92f else .85f).scaleY(if (book) .92f else .85f)
-            .setDuration(settings.duration(if (book) 190L else PlasmaTheme.LONG_MS))
+            .setDuration(settings.duration(if (book) 160L else PlasmaTheme.LONG_MS))
             .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_ACCELERATE else PlasmaTheme.inCubic)
-            .withLayer()
             .withEndAction { removeWindowView(window) }
             .start()
         updatePanelFloat()
@@ -2269,87 +2267,66 @@ internal abstract class CompositedWindowShell(
 
     private val frameAnimators = HashMap<Int, ValueAnimator>()
 
-    /** Animates live window content between two frames, then resizes the application display. */
+    /** Animates live window content between two frames using a single layout pass + GPU transform. */
     private fun animateFrame(window: V2Window, target: Rect) {
-        if (book) { animateBookFrame(window, target); return }
-        val from = Rect(window.frame)
-        val to = Rect(target)
-        frameAnimators.remove(window.id)?.cancel()
-        val duration = settings.duration(PlasmaTheme.LONG_MS + 60)
-        if (duration <= 0L) {
-            setFrame(window, to, resizeDisplay = true)
-            return
-        }
-        val step = Rect()
-        frameAnimators[window.id] = ValueAnimator.ofFloat(0f, 1f).apply {
-            this.duration = duration
-            interpolator = PlasmaTheme.inOutCubic
-            addUpdateListener {
-                val t = it.animatedValue as Float
-                step.set(
-                    (from.left + (to.left - from.left) * t).roundToInt(),
-                    (from.top + (to.top - from.top) * t).roundToInt(),
-                    (from.right + (to.right - from.right) * t).roundToInt(),
-                    (from.bottom + (to.bottom - from.bottom) * t).roundToInt(),
-                )
-                setFrame(window, step, resizeDisplay = false)
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (frameAnimators[window.id] === animation) frameAnimators.remove(window.id)
-                    setFrame(window, to, resizeDisplay = true)
-                    updatePanelFloat()
-                }
-            })
-            start()
-        }
+        animateBookFrame(window, target)
     }
     // endregion
 
     private val bookFrameAnimators = HashMap<Int, ValueAnimator>()
+    private val minimizeEndRunnables = HashMap<Int, Runnable>()
 
     /**
-     * Book's maximize, restore, snap and double-click: the frame itself (title bar, corners and
-     * live content) grows or shrinks every frame along Material's emphasized curve; the
-     * application display takes the final size when it lands.
+     * Maximize, restore, and snap animation: applies the target LayoutParams once and
+     * animates pure GPU x/y/scaleX/scaleY on RenderThread (zero per-frame requestLayout
+     * or SurfaceTexture buffer reallocation), then resizes the VirtualDisplay when it lands.
      */
     private fun animateBookFrame(window: V2Window, target: Rect) {
         val to = Rect(target)
         val from = Rect(window.frame)
         bookFrameAnimators.remove(window.id)?.cancel()
-        val duration = settings.duration(320L)
-        if (duration <= 0L || from.isEmpty) {
+        frameAnimators.remove(window.id)?.cancel()
+        val view = window.view
+        view.animate().cancel()
+        val duration = settings.duration(if (book) 220L else PlasmaTheme.LONG_MS)
+        if (duration <= 0L || from.isEmpty || to.isEmpty || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            view.scaleX = 1f
+            view.scaleY = 1f
             setFrame(window, to, resizeDisplay = true)
+            updateOccludedDisplays()
+            updatePanelFloat()
             return
         }
-        val step = Rect()
-        bookFrameAnimators[window.id] = ValueAnimator.ofFloat(0f, 1f).apply {
-            this.duration = duration
-            interpolator = AospMotion.VIEW_EMPHASIZED_DECELERATE
-            addUpdateListener {
-                val t = it.animatedValue as Float
-                step.set(
-                    (from.left + (to.left - from.left) * t).roundToInt(),
-                    (from.top + (to.top - from.top) * t).roundToInt(),
-                    (from.right + (to.right - from.right) * t).roundToInt(),
-                    (from.bottom + (to.bottom - from.bottom) * t).roundToInt(),
-                )
-                setFrame(window, step, resizeDisplay = false)
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    cancelled = true
-                }
-                override fun onAnimationEnd(animation: Animator) {
-                    if (bookFrameAnimators[window.id] === animation) bookFrameAnimators.remove(window.id)
-                    if (cancelled) return
-                    setFrame(window, to, resizeDisplay = true)
+        // Lay out once at target dimensions, then visually transform from the old rect to the new rect.
+        setFrame(window, to, resizeDisplay = false)
+        val toFullW = (to.width() + grip * 2).coerceAtLeast(1).toFloat()
+        val toFullH = (to.height() + grip * 2).coerceAtLeast(1).toFloat()
+        val fromFullW = (from.width() + grip * 2).coerceAtLeast(1).toFloat()
+        val fromFullH = (from.height() + grip * 2).coerceAtLeast(1).toFloat()
+        view.pivotX = 0f
+        view.pivotY = 0f
+        view.scaleX = (fromFullW / toFullW).coerceIn(0.15f, 4f)
+        view.scaleY = (fromFullH / toFullH).coerceIn(0.15f, 4f)
+        view.x = (from.left - grip).toFloat()
+        view.y = (from.top - grip).toFloat()
+        view.animate()
+            .x((to.left - grip).toFloat())
+            .y((to.top - grip).toFloat())
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(duration)
+            .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_DECELERATE else PlasmaTheme.inOutCubic)
+            .withEndAction {
+                view.scaleX = 1f
+                view.scaleY = 1f
+                if (!window.closing && !window.minimized) {
+                    resizeWindowDisplay(window)
+                    windows.forEach { it.view.refreshElevation(it.id == activeId) }
+                    updateOccludedDisplays()
                     updatePanelFloat()
                 }
-            })
-            start()
-        }
+            }
+            .start()
     }
 
     // region V2WindowHost
@@ -2457,6 +2434,9 @@ internal abstract class CompositedWindowShell(
             val ratio = ((rawX - window.frame.left) / window.frame.width().coerceAtLeast(1)).coerceIn(0f, 1f)
             val left = (rawX - restore.width() * ratio).roundToInt()
             bookFrameAnimators.remove(window.id)?.cancel()
+            window.view.animate().cancel()
+            window.view.scaleX = 1f
+            window.view.scaleY = 1f
             window.maximized = false
             window.tile = TileZone.NONE
             window.restoreFrame = null
@@ -2654,8 +2634,7 @@ internal abstract class CompositedWindowShell(
         }
         window.view.titleBar.invalidate()
         activate(window)
-        updateOccludedDisplays()
-        updateOccludedDisplays()
+        if (!window.maximized) updateOccludedDisplays()
         updatePanelFloat()
     }
 
@@ -2697,7 +2676,8 @@ internal abstract class CompositedWindowShell(
                 suspendHiddenDisplay(window)
             }
         }
-        val dur = settings.duration(if (book) 240L else PlasmaTheme.LONG_MS + 100)
+        minimizeEndRunnables.remove(window.id)?.let(handler::removeCallbacks)
+        val dur = settings.duration(if (book) 180L else PlasmaTheme.LONG_MS)
         if (dur <= 0L || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
             finishMinimize()
         } else {
@@ -2705,17 +2685,24 @@ internal abstract class CompositedWindowShell(
             view.pivotX = 0f
             view.pivotY = 0f
             val scale = MINIMIZED_SCALE
+            val failsafe = Runnable {
+                minimizeEndRunnables.remove(window.id)
+                finishMinimize()
+            }
+            minimizeEndRunnables[window.id] = failsafe
             view.animate()
                 .x(targetX - view.width * scale / 2f)
                 .y(targetY - view.height * scale / 2f)
                 .scaleX(scale).scaleY(scale).alpha(0f)
                 .setDuration(dur)
                 .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_ACCELERATE else PlasmaTheme.inOutCubic)
-                .withLayer()
-                .withEndAction { finishMinimize() }
+                .withEndAction {
+                    minimizeEndRunnables.remove(window.id)?.let(handler::removeCallbacks)
+                    finishMinimize()
+                }
                 .start()
             // Failsafe in case the animation is cancelled before withEndAction fires.
-            handler.postDelayed({ finishMinimize() }, dur + 50L)
+            handler.postDelayed(failsafe, dur + 50L)
         }
         if (activeId == window.id) {
             activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
@@ -2759,7 +2746,9 @@ internal abstract class CompositedWindowShell(
     }
 
     private fun restoreFromMinimize(window: V2Window) {
+        minimizeEndRunnables.remove(window.id)?.let(handler::removeCallbacks)
         window.minimized = false
+        focusedInputDisplayId = -1
         resumeVisibleDisplay(window)
         if (!window.onAllDesktops && window.desktop != currentDesktop) switchDesktop(window.desktop)
         val view = window.view
@@ -2776,13 +2765,22 @@ internal abstract class CompositedWindowShell(
             view.alpha = 0f
         }
         view.visibility = View.VISIBLE
-        view.animate()
-            .x((window.frame.left - grip).toFloat()).y((window.frame.top - grip).toFloat())
-            .scaleX(1f).scaleY(1f).alpha(1f)
-            .setDuration(settings.duration(if (book) 300L else PlasmaTheme.LONG_MS + 80))
-            .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_DECELERATE else PlasmaTheme.outCubic)
-            .withLayer()
-            .start()
+        view.bringToFront()
+        val dur = settings.duration(if (book) 210L else PlasmaTheme.LONG_MS)
+        if (dur <= 0L || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            view.x = (window.frame.left - grip).toFloat()
+            view.y = (window.frame.top - grip).toFloat()
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.alpha = 1f
+        } else {
+            view.animate()
+                .x((window.frame.left - grip).toFloat()).y((window.frame.top - grip).toFloat())
+                .scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(dur)
+                .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_DECELERATE else PlasmaTheme.outCubic)
+                .start()
+        }
         activate(window)
     }
 
@@ -4384,6 +4382,7 @@ internal abstract class CompositedWindowShell(
             },
         ) ?: return
         if (reverse) view.index = candidates.lastIndex
+        else if (activeId == -1 || candidates.firstOrNull()?.minimized == true) view.index = 0
         switcher = view
         val (w, h) = view.desiredSize((width * .9f).roundToInt())
         root.addView(view.view, FrameLayout.LayoutParams(w, h, Gravity.CENTER))
@@ -4398,12 +4397,18 @@ internal abstract class CompositedWindowShell(
     private fun commitSwitcher() {
         switcherRequested = false
         val view = switcher ?: run {
-            switcherCandidates().getOrNull(1)?.let(::activate)
+            val candidates = switcherCandidates()
+            val pick = if (activeId == -1 || candidates.firstOrNull()?.minimized == true) {
+                candidates.firstOrNull()
+            } else {
+                candidates.getOrNull(1) ?: candidates.firstOrNull()
+            }
+            pick?.let(::activate)
             return
         }
         switcher = null
-        view.selectedWindow()?.let(::windowFor)?.let(::activate)
         root.removeView(view.view)
+        view.selectedWindow()?.let(::windowFor)?.let(::activate)
     }
 
     private fun triggerHotCorner() {

@@ -436,7 +436,7 @@ internal class NativeFreeformBookShell(
 
     private fun stepNativeSwitcher(reverse: Boolean) {
         val ui = bookUi ?: return
-        val candidates = managedWindows.toList()
+        val candidates = managedWindows.sortedByDescending { it.lastActivated }
         if (candidates.isEmpty()) return
         val existing = activeSwitcher
         if (existing != null && popupKind == "switcher") {
@@ -455,6 +455,7 @@ internal class NativeFreeformBookShell(
             },
         )
         if (reverse) sw.index = candidates.lastIndex
+        else if (candidates.firstOrNull()?.minimized == true) sw.index = 0
         activeSwitcher = sw
         val (w, h) = sw.desiredSize((width * 0.9f).roundToInt())
         val left = ((width - w) / 2).coerceAtLeast(dp(12))

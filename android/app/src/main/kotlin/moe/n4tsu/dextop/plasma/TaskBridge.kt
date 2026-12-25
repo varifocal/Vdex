@@ -116,11 +116,12 @@ internal class TaskBridge(
         )
     }
 
-    /** Raises and focuses a task, including one parked behind the desktop. */
+    /** Raises and focuses a task, including one parked behind the desktop or minimized. */
     fun focus(task: TaskSnapshot): Boolean {
         val service = atm()
-        val attempts = listOf<() -> Unit>(
-            { checkNotNull(method("setFocusedTask") { it.parameterTypes.size == 1 }).invoke(service, task.taskId) },
+        // Bring minimized/background tasks to the foreground first; setFocusedTask alone
+        // succeeds without raising a task sent to the back via sendToBack().
+        val raised = listOf<() -> Unit>(
             { reorder(task, toTop = true) },
             {
                 checkNotNull(method("moveTaskToFront") { it.parameterTypes.size == 5 })
@@ -130,11 +131,12 @@ internal class TaskBridge(
                 checkNotNull(method("startActivityFromRecents") { it.parameterTypes.size == 2 })
                     .invoke(service, task.taskId, null)
             },
-        )
-        // setFocusedTask only focuses when the task is already reachable.
-        // Reordering first guarantees the task leaves the minimized layer.
-        if (!task.visible) runCatching { reorder(task, toTop = true) }
-        return attempts.any { attempt -> runCatching { attempt() }.onFailure { log("focus", it) }.isSuccess }
+        ).any { attempt -> runCatching { attempt() }.onFailure { log("focus.raise", it) }.isSuccess }
+        val focused = runCatching {
+            checkNotNull(method("setFocusedTask") { it.parameterTypes.size == 1 }).invoke(service, task.taskId)
+            true
+        }.onFailure { log("focus", it) }.getOrDefault(false)
+        return raised || focused
     }
 
     /**
