@@ -784,7 +784,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             AospMotion.spatialExpressive(),
             label = "qs-panel-width",
         )
-        BookPanelSurface(panelWidth.coerceAtLeast(360.dp), floating = host.settings().floatingPanel) {
+        BookPanelSurface(panelWidth.coerceAtLeast(360.dp), floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
             AnimatedContent(
                 page,
                 transitionSpec = { AospMotion.subPageTransition() },
@@ -2658,8 +2658,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             if (p != null) {
                 BookSlider(
                     value = p.brightness,
-                    icon = "brightness_high",
-                    label = "Brightness",
+                    symbol = "brightness_high",
                     onChange = { v ->
                         lastBrightnessApplyAt = android.os.SystemClock.uptimeMillis()
                         power = p.copy(brightness = v)
@@ -2993,7 +2992,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val listenerConnected = DextopNotificationListener.isConnected()
         val activeItems = remember(items) { items.filter { !it.isSilent } }
         val silentItems = remember(items) { items.filter { it.isSilent } }
-        BookPanelSurface(420.dp, floating = host.settings().floatingPanel) {
+        BookPanelSurface(420.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
             Column(Modifier.padding(16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (dnd) tr("uiSilent") else tr("uiNotifications"), style = MaterialTheme.typography.titleMedium,
@@ -3384,7 +3383,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     @Composable
     fun CalendarPanel() {
         val colors = MaterialTheme.colorScheme
-        BookPanelSurface(380.dp, floating = host.settings().floatingPanel) {
+        BookPanelSurface(380.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
             Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.clip(CircleShape).clickable { pickingMonth = !pickingMonth }.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3431,7 +3430,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     fun MediaPanel() {
         val colors = MaterialTheme.colorScheme
         val media = BookLive.media
-        BookPanelSurface(400.dp, floating = host.settings().floatingPanel) {
+        BookPanelSurface(400.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (media != null) {
                     QsLiveMediaCard(media, allowCollapse = false)
@@ -3478,7 +3477,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         var floatState by remember(floating) { mutableStateOf(floating) }
         var compactState by remember(compact) { mutableStateOf(compact) }
         var labelsState by remember(showLabels) { mutableStateOf(showLabels) }
-        BookPanelSurface(310.dp, floating = host.settings().floatingPanel) {
+        BookPanelSurface(310.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
             Column(Modifier.padding(vertical = 10.dp)) {
                 Text(
                     "Taskbar",

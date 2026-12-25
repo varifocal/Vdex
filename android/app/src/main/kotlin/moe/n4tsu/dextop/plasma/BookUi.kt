@@ -2232,7 +2232,7 @@ internal class BookUi(
                         .height((launcherHeightDp.dp - PANEL_SHADOW).coerceAtLeast(0.dp))
                         .blockPointer()
                         .onScreen { launcherBounds = it },
-                    shape = if (floatingPanel) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    shape = if (dockFloating) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                     color = colors.surfaceContainer,
                     tonalElevation = 4.dp,
                     shadowElevation = 0.dp,

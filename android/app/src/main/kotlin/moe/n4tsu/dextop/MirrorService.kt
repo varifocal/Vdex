@@ -3152,7 +3152,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }
         Thread {
             val controls = moe.n4tsu.dextop.plasma.PlasmaSystemControls(this) { cmd ->
-                val res = privileged.execute(*cmd)
+                val res = privilegedAccess.execute(*cmd)
                 if (res.ok) res.stdout else null
             }
             controls.takeScreenshot(disp)
@@ -8886,7 +8886,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             cornerRadius = dp(24).toFloat()
         }
         val progress = ClipDrawable(GradientDrawable().apply {
-            setColor(p.primary)
+            setColor(p.primaryContainer)
             cornerRadius = dp(24).toFloat()
         }, Gravity.START, ClipDrawable.HORIZONTAL)
         return LayerDrawable(arrayOf(background, progress)).apply {

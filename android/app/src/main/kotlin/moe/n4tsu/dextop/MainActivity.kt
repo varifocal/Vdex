@@ -1113,6 +1113,7 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
     private fun VdexAospSettingsRoot(initialTab: String, revision: Int) {
         val colors = MaterialTheme.colorScheme
         var selected by remember { mutableStateOf(if (initialTab == "desktop") "vdex" else initialTab) }
