@@ -178,6 +178,7 @@ internal abstract class CompositedWindowShell(
     private var currentDesktop = 0
     private var running = false
     private var peeking = false
+    private val desktopMinimizedIds = ArrayList<Int>()
     private var trayState = TrayState(.5f, false, 1f, false, true)
     /** Tasks already pulled (or attempted) into a window; never retried. */
     private val adoptedTaskIds = HashSet<Int>()
@@ -438,25 +439,37 @@ internal abstract class CompositedWindowShell(
         listOf(150L, 450L).forEach { delay -> handler.postDelayed({ if (running) onWindowsChanged() }, delay) }
     }
 
-    /** Book: two windows split side by side drop their shadows; one tiled window alone keeps its own. */
-    override fun flatWindow(window: V2Window): Boolean {
-        if (!book || !isShown(window)) return false
-        val partner = when (window.tile) {
-            TileZone.LEFT -> TileZone.RIGHT
-            TileZone.RIGHT -> TileZone.LEFT
-            else -> return false
-        }
-        val output = outputOf(window.frame)
-        return windows.any { it !== window && isShown(it) && it.tile == partner && outputOf(it.frame) == output }
+    private fun isEdgeOrQuadTile(zone: TileZone): Boolean = when (zone) {
+        TileZone.LEFT, TileZone.RIGHT,
+        TileZone.LEFT_TWO_THIRDS, TileZone.RIGHT_ONE_THIRD,
+        TileZone.LEFT_ONE_THIRD, TileZone.RIGHT_TWO_THIRDS,
+        TileZone.TOP, TileZone.BOTTOM,
+        TileZone.TOP_LEFT, TileZone.TOP_RIGHT,
+        TileZone.BOTTOM_LEFT, TileZone.BOTTOM_RIGHT -> true
+        else -> false
     }
+
+    /** True when [window] is part of a side-by-side, stacked, or 2x2 tiled layout on its output. */
+    private fun isInTiledLayout(window: V2Window): Boolean {
+        if (!book || !isShown(window) || !isEdgeOrQuadTile(window.tile)) return false
+        val output = outputOf(window.frame)
+        return windows.any {
+            it !== window && isShown(it) && isEdgeOrQuadTile(it.tile) &&
+                it.tile != window.tile && outputOf(it.frame) == output
+        }
+    }
+
+    /** Book: tiled partners (side-by-side or 2x2) drop their shadows; one tiled window alone keeps its own. */
+    override fun flatWindow(window: V2Window): Boolean = isInTiledLayout(window)
+
     /**
-     * Book's corners: square where the window meets its screen's work-area edges on both sides of
-     * the corner (maximized: all four; split left: the outer two), round elsewhere.
+     * Book's corners: square all four corners when maximized, fullscreen, or tiled side-by-side / 2x2
+     * so adjacent windows meet with zero gaps; otherwise square outer screen-edge corners only.
      */
     override fun windowCorners(window: V2Window): FloatArray? {
         if (!book) return null
         val round = dp(BookStore.intVal(service, BookStore.WINDOW_CORNER_DP, 16)).toFloat()
-        if (window.maximized || window.fullscreen) return FloatArray(4)
+        if (window.maximized || window.fullscreen || isInTiledLayout(window)) return FloatArray(4)
         // From the tile, not the frame, so the corners do not flicker while the frame animates.
         val (top, left, bottom, right) = when (window.tile) {
             TileZone.LEFT, TileZone.LEFT_TWO_THIRDS, TileZone.LEFT_ONE_THIRD -> listOf(true, true, true, false)
@@ -699,7 +712,10 @@ internal abstract class CompositedWindowShell(
         if (::root.isInitialized) updateShellFocus()
         if (book && activeId != lastElevatedActiveId) {
             lastElevatedActiveId = activeId
-            windows.forEach { it.view.refreshElevation(it.id == activeId) }
+            windows.forEach {
+            it.view.refreshCorners()
+            it.view.refreshElevation(it.id == activeId)
+        }
         }
         bookUi?.refresh()
         // Auto's task bar shows the same titles and icons.
@@ -2256,8 +2272,11 @@ internal abstract class CompositedWindowShell(
         view.y = (frame.top - grip).toFloat()
         if (sizeChanged || resizeDisplay) view.refreshCorners()
         if (resizeDisplay) {
-            // A split partner's shadow depends on this window too.
-            windows.forEach { it.view.refreshElevation(it.id == activeId) }
+            // Tiled partners' corners and shadows depend on this window too.
+            windows.forEach {
+                it.view.refreshCorners()
+                it.view.refreshElevation(it.id == activeId)
+            }
         }
         if (resizeDisplay) resizeWindowDisplay(window)
     }
@@ -2423,6 +2442,16 @@ internal abstract class CompositedWindowShell(
         if (!sameDesktop) switchDesktop(window.desktop)
         if (autoMode) workspace.select(window.id,pendingAutoPane ?: workspace.focusedPane)
         peeking = false
+        desktopMinimizedIds.clear()
+        if (window.view.visibility != View.VISIBLE || window.view.alpha < 0.99f) {
+            window.view.animate().cancel()
+            window.view.visibility = View.VISIBLE
+            window.view.alpha = 1f
+            window.view.scaleX = 1f
+            window.view.scaleY = 1f
+            window.view.x = (window.frame.left - grip).toFloat()
+            window.view.y = (window.frame.top - grip).toFloat()
+        }
         val previous = activeId
         activeId = window.id
         window.lastActivated = SystemClock.uptimeMillis()
@@ -2669,6 +2698,7 @@ internal abstract class CompositedWindowShell(
         if (!window.maximized && window.tile == TileZone.NONE) window.restoreFrame = Rect(window.frame)
         window.maximized = false
         window.tile = zone
+        windows.forEach { it.view.refreshCorners() }
         animateFrame(window, tileRect(zone, area))
         activate(window)
     }
@@ -2680,8 +2710,9 @@ internal abstract class CompositedWindowShell(
         if (directFocusedWindowId == window.id || focusedInputDisplayId == window.displayId) releaseWindowInputFocus()
         bookFrameAnimators.remove(window.id)?.cancel()
         if (autoMode) { workspace.remove(window.id); layoutAutoWorkspace(); autoUi?.updateTasks() }
-        // Immediately restore wallpaper and any windows underneath before shrinking away.
+        // Immediately restore wallpaper, tiled partner corners, and windows underneath before shrinking away.
         updateOccludedDisplays()
+        windows.forEach { it.view.refreshCorners() }
         val view = window.view
         view.animate().cancel()
         val finishMinimize = {
@@ -3232,19 +3263,32 @@ internal abstract class CompositedWindowShell(
     }
 
     private fun togglePeek() {
-        peeking = !peeking
-        windows.filter { isShown(it) }.forEach { window ->
-            val view = window.view
-            if (peeking) {
-                view.animate().withLayer().alpha(0f).setDuration(settings.duration(PlasmaTheme.LONG_MS))
-                    .withEndAction { if (peeking) view.visibility = View.INVISIBLE }.start()
-            } else {
-                view.visibility = View.VISIBLE
-                view.animate().alpha(1f).setDuration(settings.duration(PlasmaTheme.LONG_MS)).start()
+        peeking = false
+        val shown = windows.filter { isShown(it) }.sortedBy { it.lastActivated }
+        if (shown.isNotEmpty()) {
+            val savedIds = shown.map { it.id }
+            shown.forEach { minimize(it) }
+            desktopMinimizedIds.clear()
+            desktopMinimizedIds.addAll(savedIds)
+            if (activeId != -1) {
+                activeId = -1
+                releaseWindowInputFocus()
             }
+        } else {
+            val toRestore = desktopMinimizedIds
+                .mapNotNull { id -> windows.firstOrNull { it.id == id && it.minimized && !it.closing } }
+                .ifEmpty {
+                    listOfNotNull(
+                        windows.filter { it.minimized && !it.closing && (it.onAllDesktops || it.desktop == currentDesktop) }
+                            .maxByOrNull { it.lastActivated }
+                    )
+                }
+            desktopMinimizedIds.clear()
+            toRestore.forEach { restoreFromMinimize(it) }
         }
         updateOccludedDisplays()
         updatePanelFloat()
+        invalidateDesktopPanel()
     }
     // endregion
 

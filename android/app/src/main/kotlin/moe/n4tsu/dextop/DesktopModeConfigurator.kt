@@ -21,9 +21,27 @@ internal class DesktopModeConfigurator(
     private var applied = false
     private var forcedFreeformGlobalsApplied = false
 
+    private fun disableActivityTransitions(attempts: MutableList<StrategyAttempt>) {
+        // Suppress Android/One UI slide-in-from-right Activity startup transitions inside virtual
+        // displays while keeping animator_duration_scale untouched for Compose & DWM animations.
+        listOf("transition_animation_scale", "window_animation_scale").forEach { key ->
+            runCatching {
+                val previous = Settings.Global.getString(resolver, key)
+                if (previous != "0" && previous != "0.0") {
+                    savedGlobals += SavedGlobal(key, previous)
+                    sessionJournal.rememberGlobal(key, previous)
+                    val res = privilegedAccess.execute("cmd", "settings", "put", "global", key, "0")
+                    attempts += StrategyAttempt("global:$key", res.succeeded, "$previous -> 0")
+                }
+            }
+        }
+    }
+
     fun applyForCurrentDevice(): List<StrategyAttempt> {
         if (applied) return emptyList()
         applied = true
+        val transitionAttempts = mutableListOf<StrategyAttempt>()
+        disableActivityTransitions(transitionAttempts)
         if (environment.platformManaged) {
             val attempts = mutableListOf(StrategyAttempt("platform_managed", true, environment.id))
             val opaquePanels = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -43,9 +61,9 @@ internal class DesktopModeConfigurator(
                 }
             }
             OperationLog.i(context, "DesktopMode", "platform-managed environment=${environment.id} opaquePanels=$opaquePanels")
-            return attempts
+            return transitionAttempts + attempts
         }
-        return environment.temporaryGlobalSettings.map { (key, value) ->
+        return transitionAttempts + environment.temporaryGlobalSettings.map { (key, value) ->
             runCatching {
                 val previous = Settings.Global.getString(resolver, key)
                 savedGlobals += SavedGlobal(key, previous)

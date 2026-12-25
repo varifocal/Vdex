@@ -813,14 +813,23 @@ internal class NativeFreeformBookShell(
 
     override fun onClockClicked(anchor: RectF) = openBookPanel("clock", anchor)
 
+    private val showDesktopMinimizedIds = ArrayList<Int>()
+
     override fun onShowDesktopClicked() {
         dismissPopup()
         val visible = managedWindows.filter { !it.minimized }
         if (visible.isNotEmpty()) {
+            showDesktopMinimizedIds.clear()
+            showDesktopMinimizedIds.addAll(visible.map { it.taskId })
             visible.forEach { it.minimized = true }
+            activeTaskId = -1
             wmExecutor.execute { visible.forEach { bridge.sendToBack(it.task) } }
         } else {
-            managedWindows.firstOrNull()?.let(::focusManagedWindow)
+            val toRestore = showDesktopMinimizedIds
+                .mapNotNull { id -> managedWindows.firstOrNull { it.taskId == id && it.minimized } }
+                .ifEmpty { listOfNotNull(managedWindows.firstOrNull()) }
+            showDesktopMinimizedIds.clear()
+            toRestore.forEach(::focusManagedWindow)
         }
         bookUi?.refresh()
     }
@@ -870,10 +879,10 @@ internal class NativeFreeformBookShell(
     override fun launch(packageName: String) {
         dismissPopup()
         val launchIntent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         val bounds = defaultFreeformBounds()
         runCatching {
-            val opts = ActivityOptions.makeBasic().apply {
+            val opts = ActivityOptions.makeCustomAnimation(service, 0, 0).apply {
                 launchDisplayId = displayId
                 setLaunchBounds(bounds)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -917,10 +926,10 @@ internal class NativeFreeformBookShell(
 
     override fun openSystemSettings(intent: Intent) {
         dismissPopup()
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         val bounds = defaultFreeformBounds()
         runCatching {
-            val opts = ActivityOptions.makeBasic().apply {
+            val opts = ActivityOptions.makeCustomAnimation(service, 0, 0).apply {
                 launchDisplayId = displayId
                 setLaunchBounds(bounds)
             }
