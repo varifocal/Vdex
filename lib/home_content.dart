@@ -272,7 +272,11 @@ extension _HomeContent on _HomeScreenState {
         ? colors.onPrimaryContainer
         : colors.onSurfaceVariant;
 
-    final shellLabel = windowManager == 'dextop_book' ? 'Vdex Book' : 'Desktop';
+    final shellLabel = switch (windowManager) {
+      'dextop_book' => 'Vdex Book',
+      'dextop_native' => 'Book Native',
+      _ => 'Desktop',
+    };
     final orientLabel = switch (orientationMode) {
       _HomeOrientationMode.automatic => AppLocalizations.of(context).automaticResolution,
       _HomeOrientationMode.landscape => AppLocalizations.of(context).landscape,

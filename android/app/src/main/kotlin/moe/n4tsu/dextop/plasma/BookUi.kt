@@ -283,6 +283,8 @@ internal class BookUi(
     val topInset: Int get() = 0
     /** The taskbar's height, kept free for windows unless it hides on its own. */
     val bottomInset: Int get() = if (alwaysShowTaskbar) (((if (taskbarCompact) DOCK_COMPACT else DOCK).value + if (dockFloating) 10f else 0f) * density).roundToInt() else 0
+    /** Height of the standalone dock overlay window in Book Native (Freeform) mode. */
+    val nativeDockHeightPx: Int get() = (((if (taskbarCompact) DOCK_COMPACT else DOCK).value + if (dockFloating) 16f else 4f) * density).roundToInt()
     private val dockHeight: Int get() = (DOCK.value * density).toInt()
 
     private var statusBar: View? = null
@@ -332,6 +334,35 @@ internal class BookUi(
                 false
             }
         }.also { root.addView(it, FrameLayout.LayoutParams(-1, (12 * density).toInt(), android.view.Gravity.BOTTOM or android.view.Gravity.START)) }
+        BookStore.listen(context, storeListener)
+        runCatching {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            lastClipboardTimestamp = cm?.primaryClipDescription?.timestamp ?: 0L
+            cm?.addPrimaryClipChangedListener(clipboardListener)
+        }
+        runCatching { context.getSystemService(CameraManager::class.java)?.registerAvailabilityCallback(cameraAvailabilityCallback, handler) }
+        runCatching {
+            val am = context.getSystemService(AudioManager::class.java)
+            am?.registerAudioRecordingCallback(audioRecordingCallback, handler)
+            micInUse = am?.activeRecordingConfigurations?.any { Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !it.isClientSilenced } == true
+        }
+        handler.post(poll)
+        refresh()
+    }
+
+    /** Installs only the bottom Book dock for Native Freeform mode (no full-screen canvas). */
+    fun installNativeDock(dockRoot: FrameLayout) {
+        this.root = dockRoot
+        BookContext.app = context.applicationContext
+        dockRoot.setViewTreeLifecycleOwner(owner)
+        dockRoot.setViewTreeSavedStateRegistryOwner(owner)
+        dockRoot.setViewTreeViewModelStoreOwner(owner)
+        chrome.grantNotificationAccess()
+        dockHolder = FrameLayout(context).also { holder ->
+            holder.clipChildren = false
+            holder.addView(compose { Dock() }, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
+            dockRoot.addView(holder, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM or android.view.Gravity.START))
+        }
         BookStore.listen(context, storeListener)
         runCatching {
             val cm = context.getSystemService(ClipboardManager::class.java)

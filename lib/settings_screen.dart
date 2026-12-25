@@ -420,6 +420,7 @@ extension _SettingsContent on _HomeScreenState {
 
   String _windowManagerLabel(AppLocalizations l, String value) =>
       switch (value) {
+        'dextop_native' => 'Book Native (Freeform)',
         'dextop_plasma' || 'dextop_plasma_v2' || 'dextop_book' => 'Book Desktop',
         _ => l.windowManagerSystem,
       };
@@ -449,6 +450,15 @@ extension _SettingsContent on _HomeScreenState {
                     context,
                     'uiAMaterial3ExpressiveDesktopDateAndStatusOnTopADockAtTheBottomCentre',
                   ),
+                  onChanged: (choice) => Navigator.pop(dialogContext, choice),
+                ),
+                DextopChoice<String>(
+                  value: 'dextop_native',
+                  groupValue: windowManager,
+                  allowReselect: true,
+                  title: 'Book Native (Freeform)',
+                  subtitle:
+                      'Native Android freeform windows with the Vdex Book dock, launcher, and quick settings overlay.',
                   onChanged: (choice) => Navigator.pop(dialogContext, choice),
                 ),
                 DextopChoice<String>(

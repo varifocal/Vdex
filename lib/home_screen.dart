@@ -477,12 +477,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await preferences.setString('mirror_backend', value);
   }
 
-  /// Supports both Samsung DeX ('system') and Dextop Book ('dextop_book').
+  /// Supports Samsung DeX ('system'), Book Desktop ('dextop_book'), and Book Native ('dextop_native').
   static String effectiveWindowManager(
     String value,
     bool experimentalEnabled,
   ) {
     switch (value) {
+      case 'dextop_native':
+        return 'dextop_native';
       case 'dextop_book':
       case 'dextop_plasma':
       case 'dextop_plasma_v2':

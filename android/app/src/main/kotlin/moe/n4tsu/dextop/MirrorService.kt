@@ -624,6 +624,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         fun activeWindowManager(): String =
             when (instance?.plasmaShell) {
                 is moe.n4tsu.dextop.plasma.BookShell -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_BOOK
+                is moe.n4tsu.dextop.plasma.NativeFreeformBookShell -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE
                 null -> moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
                 else -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_BOOK
             }
@@ -3520,7 +3521,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
         val wantPlasma = carShell || selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
         val perfMode = moe.n4tsu.dextop.plasma.PlasmaSettings.load(this).performanceMode
-        val wantBook = !carShell
+        val wantNative = !carShell && selection == moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE
+        val wantBook = !carShell && !wantNative
         val existing = plasmaShell
         if (!wantPlasma) {
             if (existing != null) {
@@ -3534,15 +3536,16 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         stopSystemFreeform()
         val existingIsAuto = existing is moe.n4tsu.dextop.plasma.DextopAutoShell
         val existingIsBook = existing is moe.n4tsu.dextop.plasma.BookShell
+        val existingIsNative = existing is moe.n4tsu.dextop.plasma.NativeFreeformBookShell
         if (existing != null && existing.displayId == targetDisplayId &&
-            existingIsAuto == carShell && existingIsBook == wantBook) {
+            existingIsAuto == carShell && existingIsBook == wantBook && existingIsNative == wantNative) {
             existing.reloadSettings()
             return true
         }
         if (existing != null) stopPlasmaShell(restoreWindows = existingIsBook != wantBook)
         return runCatching {
-            (if (carShell) {
-                moe.n4tsu.dextop.plasma.DextopAutoShell(
+            (when {
+                carShell -> moe.n4tsu.dextop.plasma.DextopAutoShell(
                     this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
                     fullscreenAppDisplays = true,
                     passiveShellFocus = desktopEnvironment.passivePlasmaShellFocus,
@@ -3550,8 +3553,11 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     applicationOverlay = desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null,
                     privateAppDisplays = desktopEnvironment.privateApplicationDisplays,
                 )
-            } else {
-                moe.n4tsu.dextop.plasma.BookShell(
+                wantNative -> moe.n4tsu.dextop.plasma.NativeFreeformBookShell(
+                    this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
+                    applicationOverlay = desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null,
+                )
+                else -> moe.n4tsu.dextop.plasma.BookShell(
                     this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
                     fullscreenAppDisplays = desktopEnvironment.fullscreenApplicationDisplays,
                     passiveShellFocus = desktopEnvironment.passivePlasmaShellFocus,
@@ -13323,7 +13329,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 AndroidAutoMirrorActivity.autoOverlaySpecs() +
                     coverDisplayController.ownedSpecs(),
                 ownContentOnly = !autoOnlySession &&
-                    moe.n4tsu.dextop.plasma.WindowManagerSelection.isPlasma(this),
+                    moe.n4tsu.dextop.plasma.WindowManagerSelection.isComposited(this),
             )
             waitForOverlay(existing, width, height, 0)
         }.onFailure { error ->

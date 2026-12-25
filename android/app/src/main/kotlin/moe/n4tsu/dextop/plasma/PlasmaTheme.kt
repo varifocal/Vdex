@@ -241,20 +241,26 @@ internal object WindowManagerSelection {
     const val DEXTOP_PLASMA_V2 = "dextop_plasma_v2"
     /** Dextop Book: the compositor with Material 3 Expressive chrome. */
     const val DEXTOP_BOOK = "dextop_book"
+    /** Book Native: native Android freeform windows with Book's dock and launcher overlays. */
+    const val DEXTOP_NATIVE = "dextop_native"
     private const val KEY = "flutter.window_manager"
 
     fun current(context: Context): String {
         val preferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        // Retired Plasma selections migrate to Book; an explicit system choice is preserved.
+        // Retired Plasma selections migrate to Book; explicit system and native choices are preserved.
         return normalize(preferences.getString(KEY, null))
     }
 
     internal fun normalize(value: String?): String = when (value) {
         SYSTEM -> SYSTEM
+        DEXTOP_NATIVE -> DEXTOP_NATIVE
         null, DEXTOP_BOOK, DEXTOP_PLASMA, DEXTOP_PLASMA_V2 -> DEXTOP_BOOK
         else -> DEXTOP_BOOK
     }
 
-    /** Whether Dextop Book owns the display rather than the Android desktop. */
+    /** Whether a Vdex Book shell (composited or native freeform) is active. */
     fun isPlasma(context: Context): Boolean = current(context) != SYSTEM
+
+    /** Whether Vdex runs per-app VirtualDisplays rather than native freeform tasks on the display. */
+    fun isComposited(context: Context): Boolean = current(context) == DEXTOP_BOOK
 }

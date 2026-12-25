@@ -218,6 +218,64 @@ internal class TaskBridge(
 
     val supportsOrganizer: Boolean get() = runCatching { organizerController() != null }.getOrDefault(false)
 
+    /** Applies multiple task bound updates in one atomic WindowContainerTransaction. */
+    fun applyBatchBounds(updates: List<Pair<TaskSnapshot, Rect>>): Boolean {
+        if (updates.isEmpty()) return true
+        val controller = organizerController()
+        if (controller != null) {
+            val ok = runCatching {
+                val wct = Class.forName("android.window.WindowContainerTransaction").getConstructor().newInstance()
+                val setBoundsMethod = wct.javaClass.getMethod("setBounds", tokenClass, Rect::class.java)
+                var count = 0
+                for ((task, rect) in updates) {
+                    val token = task.token ?: continue
+                    setBoundsMethod.invoke(wct, token, rect)
+                    count++
+                }
+                if (count > 0) {
+                    val apply = controller.javaClass.methods.first {
+                        it.name == "applyTransaction" && it.parameterTypes.size == 1
+                    }
+                    apply.invoke(controller, wct)
+                }
+                count > 0
+            }.onFailure { log("applyBatchBounds", it) }.getOrDefault(false)
+            if (ok) return true
+        }
+        return updates.all { (task, rect) -> setBounds(task, rect) }
+    }
+
+    /** Registers a lightweight oneway Binder listener for task stack changes. */
+    fun registerTaskStackListener(onChanged: () -> Unit): Any? = runCatching {
+        val stubClass = Class.forName("android.app.ITaskStackListener\$Stub")
+        val descriptor = "android.app.ITaskStackListener"
+        val binder = object : android.os.Binder() {
+            override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
+                if (code == INTERFACE_TRANSACTION) {
+                    reply?.writeString(descriptor)
+                    return true
+                }
+                if (code in FIRST_CALL_TRANSACTION..LAST_CALL_TRANSACTION) {
+                    onChanged()
+                    return true
+                }
+                return super.onTransact(code, data, reply, flags)
+            }
+        }
+        val proxy = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return null
+        val register = checkNotNull(method("registerTaskStackListener") { it.parameterTypes.size == 1 })
+        register.invoke(atm(), proxy)
+        proxy
+    }.onFailure { log("registerTaskStackListener", it) }.getOrNull()
+
+    fun unregisterTaskStackListener(listener: Any?) {
+        if (listener == null) return
+        runCatching {
+            val unregister = checkNotNull(method("unregisterTaskStackListener") { it.parameterTypes.size == 1 })
+            unregister.invoke(atm(), listener)
+        }.onFailure { log("unregisterTaskStackListener", it) }
+    }
+
     private fun reorder(task: TaskSnapshot, toTop: Boolean) {
         check(
             applyTransaction { wct, token ->

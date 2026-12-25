@@ -44,7 +44,10 @@ Future<void> main() async {
   // or service can read them, including users who never open Mouse settings.
   final preferences = await SharedPreferences.getInstance();
   final savedWm = preferences.getString('window_manager');
-  if (savedWm == null || (savedWm != 'system' && savedWm != 'dextop_book')) {
+  if (savedWm == null ||
+      (savedWm != 'system' &&
+          savedWm != 'dextop_book' &&
+          savedWm != 'dextop_native')) {
     await preferences.setString('window_manager', 'dextop_book');
   }
   await preferences.remove('virtual_mouse_dpi');
