@@ -646,9 +646,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                 val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
                                 val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
                                 val charging = plugged != 0 || status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL
-                                val pct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else power?.batteryPercent ?: 0
+                                val pct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else power?.level ?: 0
                                 power?.let { cur ->
-                                    power = cur.copy(batteryPercent = pct, charging = charging)
+                                    power = cur.copy(level = pct, charging = charging)
                                 }
                             } else {
                                 val pluggedNow = action == Intent.ACTION_POWER_CONNECTED
@@ -684,7 +684,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         val p = if (android.os.SystemClock.uptimeMillis() - lastBrightnessApplyAt >= 250L) {
                             runCatching { host.controls.powerStatus() }.getOrNull()
                         } else null
-                        val rot = runCatching { host.controls.autoRotateEnabled() }.getOrNull()
+                        val rot = runCatching { host.controls.autoRotate() }.getOrNull()
                         main.post {
                             if (p != null) power = p
                             if (rot != null) autoRotate = rot

@@ -3846,7 +3846,7 @@ internal abstract class CompositedWindowShell(
         scrim?.let(popupLayer::removeView)
         val dur = settings.duration(if (wasTop || wasBottom) 190L else 150L)
         if (dur > 0L && settings.performanceMode.expressiveMotion) {
-            val animTarget = (frame as? ViewGroup)?.getChildAt(0) ?: frame
+            val animTarget = (frame as? android.view.ViewGroup)?.getChildAt(0) ?: frame
             animTarget.animate().cancel()
             when {
                 wasBottom -> {
