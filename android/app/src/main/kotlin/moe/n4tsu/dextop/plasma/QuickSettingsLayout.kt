@@ -31,13 +31,16 @@ internal object QuickSettingsLayout {
         "torch",
         "auto_rotate",
         "night_light",
+        "extra_dim",
         "dark_mode",
         "display",
         "mic",
         "camera",
+        "color_inversion",
         "accessibility",
         "dnd",
         "battery_saver",
+        "stay_awake",
         "screenshot",
         "calculator",
         "lock",
@@ -61,9 +64,9 @@ internal object QuickSettingsLayout {
 
     fun categoryOf(id: String): QsCategory = when (id) {
         "wifi", "mobile_data", "bluetooth", "airplane", "hotspot", "cast" -> QsCategory.CONNECTIVITY
-        "night_light", "dark_mode", "auto_rotate", "display" -> QsCategory.DISPLAY
+        "night_light", "extra_dim", "dark_mode", "auto_rotate", "display" -> QsCategory.DISPLAY
         "mic", "camera", "location", "lock" -> QsCategory.PRIVACY
-        "accessibility" -> QsCategory.ACCESSIBILITY
+        "accessibility", "color_inversion" -> QsCategory.ACCESSIBILITY
         else -> QsCategory.UTILITIES
     }
 
@@ -158,6 +161,9 @@ internal object QuickSettingsLayout {
             "hotspot", "wifihotspot" -> QsTileSpec("hotspot", 1)
             "battery", "saver", "powermode", "battery_saver" -> QsTileSpec("battery_saver", 1)
             "dnd", "zen" -> QsTileSpec("dnd", 1)
+            "reduce_brightness", "extradim", "extra_dim" -> QsTileSpec("extra_dim", 1)
+            "inversion", "color_inversion" -> QsTileSpec("color_inversion", 1)
+            "caffeine", "stay_awake" -> QsTileSpec("stay_awake", 1)
             "night", "bluelightfilter", "eyecomfortshield", "night_light" -> QsTileSpec("night_light", 2)
             "dark", "darkmode", "dark_mode" -> QsTileSpec("dark_mode", 2)
             "flashlight", "torch" -> if (hasTorch) QsTileSpec("torch", 1) else null

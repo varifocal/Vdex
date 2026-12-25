@@ -1103,21 +1103,94 @@ internal class BookUi(
                         .clip(RoundedCornerShape(8.dp)).background(colors.inverseSurface).padding(horizontal = 10.dp, vertical = 6.dp))
             }
             AnimatedVisibility(volume != null, Modifier.align(Alignment.BottomCenter).padding(bottom = DOCK + 24.dp),
-                enter = fadeIn() + scaleIn(initialScale = .9f), exit = fadeOut() + scaleOut(targetScale = .9f)) {
+                enter = fadeIn() + scaleIn(initialScale = .92f), exit = fadeOut() + scaleOut(targetScale = .92f)) {
                 val (level, muted) = volume ?: (0f to false)
-                Surface(shape = CircleShape, color = colors.surfaceContainerHigh) {
-                    Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Sym(if (muted || level <= 0f) "volume_off" else "volume_up", colors.onSurface, 22.dp, filled = true)
-                        LinearProgressIndicator(progress = { if (muted) 0f else level }, modifier = Modifier.width(220.dp).height(8.dp),
-                            color = colors.primary, trackColor = colors.surfaceContainerHighest, drawStopIndicator = {})
+                val targetFrac = if (muted) 0f else level.coerceIn(0f, 1f)
+                val animFrac by animateFloatAsState(
+                    targetFrac,
+                    spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
+                    label = "aosp-vol-osd",
+                )
+                // AOSP Android 17 QPR2 VolumeDialogSliderTrack geometry: 40dp track, 12dp/2dp corners, 6dp gap, 4dp thumb
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.surfaceContainerHigh,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(Modifier.width(248.dp).height(44.dp), contentAlignment = Alignment.CenterStart) {
+                            androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                                val trackH = 40.dp.toPx()
+                                val trackTop = (size.height - trackH) / 2f
+                                val thumbW = 4.dp.toPx()
+                                val thumbH = 44.dp.toPx()
+                                val gap = 6.dp.toPx()
+                                val outerR = 12.dp.toPx()
+                                val innerR = 2.dp.toPx()
+                                val cx = (thumbW / 2f) + animFrac * (size.width - thumbW)
+                                val activeEnd = (cx - thumbW / 2f - gap).coerceAtLeast(0f)
+                                if (activeEnd > 1f) {
+                                    val rIn = innerR.coerceAtMost(activeEnd / 2f)
+                                    val rOut = outerR.coerceAtMost(activeEnd / 2f)
+                                    val path = androidx.compose.ui.graphics.Path().apply {
+                                        addRoundRect(
+                                            androidx.compose.ui.geometry.RoundRect(
+                                                left = 0f, top = trackTop, right = activeEnd, bottom = trackTop + trackH,
+                                                topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
+                                                bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
+                                                topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
+                                                bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
+                                            )
+                                        )
+                                    }
+                                    drawPath(path, colors.primary)
+                                }
+                                val inactiveStart = (cx + thumbW / 2f + gap).coerceAtMost(size.width)
+                                val inactiveW = size.width - inactiveStart
+                                if (inactiveW > 1f) {
+                                    val rIn = innerR.coerceAtMost(inactiveW / 2f)
+                                    val rOut = outerR.coerceAtMost(inactiveW / 2f)
+                                    val path = androidx.compose.ui.graphics.Path().apply {
+                                        addRoundRect(
+                                            androidx.compose.ui.geometry.RoundRect(
+                                                left = inactiveStart, top = trackTop, right = size.width, bottom = trackTop + trackH,
+                                                topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
+                                                bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
+                                                topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
+                                                bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
+                                            )
+                                        )
+                                    }
+                                    drawPath(path, colors.surfaceContainerHighest)
+                                }
+                                drawRoundRect(
+                                    color = colors.primary,
+                                    topLeft = androidx.compose.ui.geometry.Offset(cx - thumbW / 2f, (size.height - thumbH) / 2f),
+                                    size = androidx.compose.ui.geometry.Size(thumbW, thumbH),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(thumbW / 2f, thumbW / 2f),
+                                )
+                            }
+                            val volSym = when {
+                                muted || level <= 0f -> "volume_off"
+                                level < 0.45f -> "volume_down"
+                                else -> "volume_up"
+                            }
+                            Box(Modifier.padding(start = 10.dp)) {
+                                Sym(volSym, if (animFrac > 0.14f) colors.onPrimary else colors.onSurface, 20.dp, filled = true)
+                            }
+                        }
                         Text(
-                            if (muted) "0" else (level * 100).roundToInt().toString(),
+                            if (muted) "0%" else "${(level * 100).roundToInt()}%",
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.onSurface,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.widthIn(min = 40.dp),
+                            modifier = Modifier.widthIn(min = 38.dp),
                             textAlign = TextAlign.End,
                         )
                     }

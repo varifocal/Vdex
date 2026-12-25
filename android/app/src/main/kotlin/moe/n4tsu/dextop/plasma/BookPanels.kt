@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package moe.n4tsu.dextop.plasma
 
@@ -43,6 +43,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -266,6 +267,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private var micBlocked by mutableStateOf(false)
     private var cameraBlocked by mutableStateOf(false)
     private var locationOn by mutableStateOf(false)
+    private var extraDim by mutableStateOf(false)
+    private var colorInversion by mutableStateOf(false)
+    private var stayAwake by mutableStateOf(false)
+    private var textFeedback by mutableStateOf<Pair<String, String>?>(null)
+    private var showPowerMenu by mutableStateOf(false)
+    private val clearFeedbackRunnable = Runnable { textFeedback = null }
     private var oemTiles by mutableStateOf<List<PlasmaSystemControls.OemQsTile>>(emptyList())
     private var oemTileStates by mutableStateOf<Map<String, Boolean>>(emptyMap())
     private var dismissedNotifKeys by mutableStateOf(setOf<String>())
@@ -288,6 +295,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
 
     /** Reads the switches' state; opens instantly once pre-warmed without waiting on skeleton boxes. */
+    private fun showTileFeedback(symbol: String, text: String) {
+        main.removeCallbacks(clearFeedbackRunnable)
+        textFeedback = symbol to text
+        main.postDelayed(clearFeedbackRunnable, 2_200L)
+    }
+
     private fun cancelClearAllNotifications() {
         clearAllGen++
         clearAllRunnables.forEach(main::removeCallbacks)
@@ -298,6 +311,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val seq = ++qsLoadSeq
         cancelClearAllNotifications()
         page = startPage
+        showPowerMenu = false
         dismissedNotifKeys = emptySet()
         clearingNotifKeys = emptySet()
         if (startPage == "main") {
@@ -319,6 +333,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             val micOff = runCatching { host.controls.isSensorBlocked("microphone") }.getOrDefault(false)
             val camOff = runCatching { host.controls.isSensorBlocked("camera") }.getOrDefault(false)
             val locOn = runCatching { host.controls.locationEnabled() }.getOrDefault(false)
+            val dimOn = runCatching { host.controls.extraDim() }.getOrDefault(false)
+            val invOn = runCatching { host.controls.colorInversion() }.getOrDefault(false)
+            val awakeOn = runCatching { host.controls.stayAwake() }.getOrDefault(false)
             val btDevs = runCatching { host.controls.bluetoothDevices() }.getOrDefault(emptyList())
             val outName = runCatching { host.controls.mediaOutput()?.productName?.toString() }.getOrNull()
             val discoveredOem = if (oemTiles.isEmpty()) runCatching { host.controls.discoverOemQsTiles() }.getOrDefault(emptyList()) else oemTiles
@@ -332,7 +349,8 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 if (seq != qsLoadSeq) return@post
                 network = n; power = p; ssid = name?.trim('"'); dnd = d; nightLight = night
                 autoRotate = rotate; torchOn = torch; micBlocked = micOff; cameraBlocked = camOff
-                locationOn = locOn; bluetoothDevices = btDevs; output = outName; oemTiles = discoveredOem
+                locationOn = locOn; extraDim = dimOn; colorInversion = invOn; stayAwake = awakeOn
+                bluetoothDevices = btDevs; output = outName; oemTiles = discoveredOem
                 oemTileStates = liveOemStates
                 if (!dynamicStock.isNullOrEmpty()) qsTiles = dynamicStock
                 qsHasLoadedOnce = true
@@ -475,6 +493,21 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 nightLight = next
                 toggle { host.controls.setNightLight(next) }
             })
+            put("extra_dim", QsTileData("brightness_low", "Extra dim", if (extraDim) tr("uiOn") else tr("uiOffb5dc78ef"), extraDim) {
+                val next = !extraDim
+                extraDim = next
+                toggle { host.controls.setExtraDim(next) }
+            })
+            put("color_inversion", QsTileData("contrast", "Color inversion", if (colorInversion) tr("uiOn") else tr("uiOffb5dc78ef"), colorInversion) {
+                val next = !colorInversion
+                colorInversion = next
+                toggle { host.controls.setColorInversion(next) }
+            })
+            put("stay_awake", QsTileData("visibility", "Stay awake", if (stayAwake) tr("uiOn") else tr("uiOffb5dc78ef"), stayAwake) {
+                val next = !stayAwake
+                stayAwake = next
+                toggle { host.controls.setStayAwake(next) }
+            })
             put("dark_mode", QsTileData("dark_mode", "Dark theme", if (dark) tr("uiOn") else tr("uiOffb5dc78ef"), dark) {
                 val nextDark = !dark
                 host.applySettings(settings.copy(colorScheme = if (nextDark) "dark" else "light"))
@@ -562,6 +595,81 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     "edit" -> EditTilesPage()
                     "power" -> PowerMenuPage()
                     else -> MainPage(notifications)
+                }
+            }
+        }
+    }
+
+    /**
+     * Ported from AOSP Android 17 QPR2 large-screen qs/panels/ui/compose/toolbar/PowerMenu.kt:
+     * asymmetric 20dp/4dp outer corners, 44dp action rows, 14dp horizontal padding, 18dp icons.
+     */
+    @Composable
+    private fun AospInlinePowerMenu(onDismiss: () -> Unit) {
+        val colors = MaterialTheme.colorScheme
+        val menuShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 4.dp)
+        val actions = listOf(
+            Triple("lock", "Lock screen") {
+                onDismiss()
+                host.closePanel()
+                host.background { host.controls.lockScreen() }
+            },
+            Triple("bedtime", tr("uiSleep")) {
+                onDismiss()
+                host.leave(LeaveAction.SLEEP)
+            },
+            Triple("crop_square", "Screenshot") {
+                onDismiss()
+                host.closePanel()
+                host.background {
+                    Thread.sleep(160)
+                    host.controls.takeScreenshot()
+                }
+            },
+            Triple("restart_alt", "Restart Vdex Book") {
+                onDismiss()
+                host.leave(LeaveAction.RESTART)
+            },
+            Triple("desktop_windows", "Switch to Samsung DeX") {
+                onDismiss()
+                host.leave(LeaveAction.LOGOUT)
+            },
+            Triple("logout", tr("uiEndSession")) {
+                onDismiss()
+                host.leave(LeaveAction.SHUTDOWN)
+            },
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = menuShape,
+            color = colors.surfaceBright,
+            tonalElevation = 6.dp,
+            shadowElevation = 8.dp,
+        ) {
+            Column {
+                actions.forEachIndexed { idx, (symbol, label, onClick) ->
+                    val isEnd = idx == actions.lastIndex
+                    val fg = if (isEnd) colors.error else colors.onSurface
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clickable(onClick = onClick)
+                            .padding(horizontal = 14.dp),
+                    ) {
+                        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                            Sym(symbol, fg, 18.dp, filled = true)
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -709,10 +817,17 @@ internal class BookPanels(private val context: Context, private val host: BookHo
 
             // Expressive Brightness & Volume sliders
             val brightness = power?.brightness ?: .5f
+            val autoBright = power?.autoBrightness == true
+            val brightSymbol = when {
+                autoBright -> "brightness_auto"
+                brightness < 0.34f -> "brightness_low"
+                brightness < 0.67f -> "brightness_medium"
+                else -> "brightness_high"
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BookSlider(
                     value = brightness,
-                    symbol = if (power?.autoBrightness == true) "brightness_auto" else "brightness_high",
+                    symbol = brightSymbol,
                     onChange = { level ->
                         power = power?.copy(brightness = level)
                         val now = android.os.SystemClock.uptimeMillis()
@@ -725,15 +840,16 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     modifier = Modifier.weight(1f),
                 )
                 BookIconButton(
-                    "dark_mode",
+                    if (autoBright) "brightness_auto" else "brightness_medium",
                     onClick = {
-                        val nextDark = !dark
-                        host.applySettings(settings.copy(colorScheme = if (nextDark) "dark" else "light"))
-                        host.background { host.controls.setSystemDarkMode(nextDark) }
+                        val nextAuto = !autoBright
+                        power = power?.copy(autoBrightness = nextAuto)
+                        showTileFeedback("brightness_auto", if (nextAuto) "Adaptive brightness · On" else "Adaptive brightness · Off")
+                        toggle { host.controls.setAutoBrightness(nextAuto) }
                     },
                     size = 44.dp,
-                    selected = dark,
-                    container = if (dark) colors.primary else colors.surfaceContainerHighest,
+                    selected = autoBright,
+                    container = if (autoBright) colors.primary else colors.surfaceContainerHighest,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -832,8 +948,13 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                         onClick = data.onClick,
                                     )
                                 } else {
+                                    val tileClick = data.onIcon ?: data.onClick
                                     SmallTile(
-                                        Tile(data.symbol, data.title, data.on, data.onIcon ?: data.onClick),
+                                        Tile(data.symbol, data.title, data.on) {
+                                            val nextLabel = if (data.on) tr("uiOffb5dc78ef") else tr("uiOn")
+                                            showTileFeedback(data.symbol, "${data.title} · $nextLabel")
+                                            tileClick()
+                                        },
                                         Modifier.weight(1f),
                                         bounceable = bCur,
                                         previousBounceable = bPrev,
@@ -874,6 +995,34 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         }
                     }
                 }
+                // AOSP Android 17 QPR2 TextFeedback pill (36.dp CircleShape)
+                AnimatedVisibility(
+                    visible = textFeedback != null,
+                    enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(140)),
+                    exit = fadeOut(tween(180)),
+                ) {
+                    val fb = textFeedback
+                    if (fb != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceContainerHighest)
+                                .padding(horizontal = 10.dp),
+                        ) {
+                            Sym(fb.first, colors.onSurface, 16.dp, filled = true)
+                            Text(
+                                text = fb.second,
+                                color = colors.onSurface,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 BookIconButton("widgets", { host.closePanel(); host.openWidgetGallery() }, size = 34.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
                 BookIconButton("settings", { host.closePanel(); host.openBookSettings() }, size = 34.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
@@ -893,7 +1042,16 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 )
             }
 
-            // AOSP Footer Row: Device chip on left + Full-Panel Power Button on right
+            // AOSP Android 17 QPR2 inline PowerMenu card (expands above the footer when toggled)
+            AnimatedVisibility(
+                visible = showPowerMenu,
+                enter = fadeIn(tween(140)) + expandVertically(expandFrom = Alignment.Bottom),
+                exit = fadeOut(tween(110)) + shrinkVertically(shrinkTowards = Alignment.Bottom),
+            ) {
+                AospInlinePowerMenu(onDismiss = { showPowerMenu = false })
+            }
+
+            // AOSP Footer Row: Device chip on left + Power Button on right
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -916,11 +1074,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 }
                 BookIconButton(
                     "power_settings_new",
-                    onClick = { page = "power" },
+                    onClick = { showPowerMenu = !showPowerMenu },
                     size = 42.dp,
-                    selected = false,
-                    container = colors.primaryContainer,
-                    tint = colors.onPrimaryContainer,
+                    selected = showPowerMenu,
+                    container = if (showPowerMenu) colors.primary else colors.primaryContainer,
+                    tint = if (showPowerMenu) colors.onPrimary else colors.onPrimaryContainer,
                 )
             }
             }
@@ -1621,16 +1779,24 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private fun tileSettingsAction(tileId: String): (() -> Unit)? {
         val action = when (tileId) {
             "internet", "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "mobile_data" -> Settings.ACTION_DATA_ROAMING_SETTINGS
             "bt", "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "hotspot" -> "android.settings.TETHER_SETTINGS"
+            "cast" -> Settings.ACTION_CAST_SETTINGS
             "dnd" -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
             "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
-            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "battery", "battery_saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
             "airplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
-            "night", "dark", "rotation" -> Settings.ACTION_DISPLAY_SETTINGS
+            "night", "night_light", "dark", "dark_mode", "rotation", "auto_rotate", "stay_awake" -> Settings.ACTION_DISPLAY_SETTINGS
+            "extra_dim", "color_inversion" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "mic", "camera" -> Settings.ACTION_PRIVACY_SETTINGS
             "sound" -> Settings.ACTION_SOUND_SETTINGS
             else -> null
         } ?: return null
-        return { host.openSystemSettings(Intent(action)) }
+        return {
+            host.closePanel()
+            host.openSystemSettings(Intent(action))
+        }
     }
 
     @Composable

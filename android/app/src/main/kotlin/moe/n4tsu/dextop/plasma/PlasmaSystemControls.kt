@@ -523,6 +523,23 @@ internal class PlasmaSystemControls(
     fun setAutoRotate(enabled: Boolean) =
         run("settings", "put", "system", Settings.System.ACCELEROMETER_ROTATION, if (enabled) "1" else "0") != null
 
+    fun extraDim(): Boolean =
+        runCatching { Settings.Secure.getInt(resolver, "reduce_bright_colors_activated") }.getOrDefault(0) == 1
+
+    fun setExtraDim(enabled: Boolean) =
+        run("settings", "put", "secure", "reduce_bright_colors_activated", if (enabled) "1" else "0") != null
+
+    fun colorInversion(): Boolean =
+        runCatching { Settings.Secure.getInt(resolver, "accessibility_display_inversion_enabled") }.getOrDefault(0) == 1
+
+    fun setColorInversion(enabled: Boolean) =
+        run("settings", "put", "secure", "accessibility_display_inversion_enabled", if (enabled) "1" else "0") != null
+
+    fun stayAwake(): Boolean = globalInt(Settings.Global.STAY_ON_WHILE_PLUGGED_IN) != 0
+
+    fun setStayAwake(enabled: Boolean) =
+        run("settings", "put", "global", Settings.Global.STAY_ON_WHILE_PLUGGED_IN, if (enabled) "7" else "0") != null
+
     /** Reads whether microphone ("microphone") or camera ("camera") privacy block is active. */
     fun isSensorBlocked(sensor: String): Boolean {
         val dump = run("dumpsys", "sensor_privacy") ?: return false
