@@ -269,7 +269,7 @@ internal class V2WindowView(
                             surface.setFrameRate(
                                 rate,
                                 Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                                Surface.CHANGE_FRAME_RATE_ALWAYS,
                             )
                         } else {
                             surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)

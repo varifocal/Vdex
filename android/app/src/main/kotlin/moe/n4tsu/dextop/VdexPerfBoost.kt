@@ -1,14 +1,6 @@
 package moe.n4tsu.dextop
 
-import android.app.GameManager
-import android.app.GameState
 import android.content.Context
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.PerformanceHintManager
-import android.os.Process
-import android.view.Choreographer
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,16 +32,10 @@ internal object VdexPerfBoost {
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "VdexPerfBoost").apply { isDaemon = true }
     }
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val engaged = AtomicBoolean(false)
 
     @Volatile
-    private var hintSession: PerformanceHintManager.Session? = null
-    @Volatile
     private var engagedDisplayId: Int = -1
-    @Volatile
-    private var lastFrameNanos: Long = 0L
-    private var frameCallback: Choreographer.FrameCallback? = null
 
     fun isAotCompiled(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -76,66 +62,8 @@ internal object VdexPerfBoost {
         return ok to msg
     }
 
-    private fun startGameHintAndState(appCtx: Context) {
-        mainHandler.post {
-            // 1. Signal Android GameManagerService + Samsung Game Booster that we are in active gameplay.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                runCatching {
-                    val gm = appCtx.getSystemService(GameManager::class.java)
-                    gm?.setGameState(GameState(false, GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE))
-                }
-            }
-            // 2. Open ADPF PerformanceHintManager session on the UI thread targeting 90 Hz (11.11ms)
-            //    and report real frame work durations via Choreographer so the scheduler boosts clocks.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hintSession == null) {
-                runCatching {
-                    val phm = appCtx.getSystemService(PerformanceHintManager::class.java)
-                    val targetNs = 11_111_111L // 90 Hz frame budget
-                    val session = phm?.createHintSession(intArrayOf(Process.myTid()), targetNs)
-                    hintSession = session
-                    if (session != null && frameCallback == null) {
-                        lastFrameNanos = 0L
-                        val cb = object : Choreographer.FrameCallback {
-                            override fun doFrame(frameTimeNanos: Long) {
-                                val active = hintSession ?: return
-                                val prev = lastFrameNanos
-                                lastFrameNanos = frameTimeNanos
-                                if (prev > 0L) {
-                                    val dt = (frameTimeNanos - prev).coerceIn(1_000_000L, 50_000_000L)
-                                    runCatching { active.reportActualWorkDuration(dt) }
-                                }
-                                Choreographer.getInstance().postFrameCallback(this)
-                            }
-                        }
-                        frameCallback = cb
-                        Choreographer.getInstance().postFrameCallback(cb)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun stopGameHintAndState(appCtx: Context) {
-        mainHandler.post {
-            runCatching {
-                frameCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
-                frameCallback = null
-                lastFrameNanos = 0L
-                hintSession?.close()
-                hintSession = null
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                runCatching {
-                    val gm = appCtx.getSystemService(GameManager::class.java)
-                    gm?.setGameState(GameState(false, GameState.MODE_NONE))
-                }
-            }
-        }
-    }
-
     fun engage(context: Context, privileged: PrivilegedAccess, mainDisplayId: Int) {
         val appCtx = context.applicationContext
-        startGameHintAndState(appCtx)
         executor.execute {
             runCatching {
                 val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -153,15 +81,13 @@ internal object VdexPerfBoost {
                             .putBoolean(KEY_ENGAGED, true)
                             .apply()
                     }
-                    // 1. Force Android GameManager performance mode + 90 Hz frame rate priority for Vdex.
-                    privileged.execute("cmd", "game", "mode", "performance", appCtx.packageName)
-                    privileged.execute("cmd", "game", "set", "--mode", "performance", "--fps", "90", appCtx.packageName)
-                    // 2. Purge cached background apps & force hidden OEM launcher/Edge Panel to drop GPU caches.
+                    // 1. Clear any leftover fixed-performance benchmark clock cap or GameManager/GOS override.
+                    privileged.execute("cmd", "power", "set-fixed-performance-mode-enabled", "false")
+                    privileged.execute("cmd", "game", "reset", appCtx.packageName)
+                    // 2. Trim hidden OEM launcher/Edge Panel GPU caches.
                     privileged.execute("am", "send-trim-memory", "com.sec.android.app.launcher", "COMPLETE")
                     privileged.execute("am", "send-trim-memory", "com.samsung.android.app.cocktailbarservice", "COMPLETE")
                     privileged.execute("am", "send-trim-memory", "com.android.launcher3", "COMPLETE")
-                    // 3. Lock fixed performance clocks so 90 Hz UI animations don't drop frames.
-                    privileged.execute("cmd", "power", "set-fixed-performance-mode-enabled", "true")
                     // 4. Stop hidden One UI behind the virtual display from burning GPU blur fill-rate.
                     privileged.execute("settings", "put", "global", "disable_window_blurs", "1")
                     // 5. Enforce adaptive tablet/multi-window layouts & keep unfocused freeform apps active.
@@ -187,7 +113,6 @@ internal object VdexPerfBoost {
 
     fun release(context: Context, privileged: PrivilegedAccess) {
         val appCtx = context.applicationContext
-        stopGameHintAndState(appCtx)
         executor.execute {
             runCatching {
                 val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

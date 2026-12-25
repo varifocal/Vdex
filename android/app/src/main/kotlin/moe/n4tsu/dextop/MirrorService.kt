@@ -3760,6 +3760,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     ?: android.view.PointerIcon.getSystemIcon(context, android.view.PointerIcon.TYPE_ARROW)
             }
         }.apply {
+            holder.setFormat(PixelFormat.OPAQUE)
             holder.addCallback(this@MirrorService)
             isFocusable = true
             isFocusableInTouchMode = true
@@ -13125,7 +13126,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         desktopEnvironment.directPlasmaDisplay && !autoOnlySession && !laptopModeActive &&
             moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this) in setOf(
                 moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_PLASMA_V2,
-                moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_BOOK)
+                moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_BOOK,
+                moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE)
 
     /**
      * Creates the phone desktop as a public VirtualDisplay that renders
@@ -13152,6 +13154,15 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     ?.filter { cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight) }
                     ?.maxOfOrNull { it.refreshRate }
             }.getOrNull()
+            if (maxPanelRate != null && maxPanelRate > 0f && Build.VERSION.SDK_INT >= 30) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        surface.setFrameRate(maxPanelRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ALWAYS)
+                    } else {
+                        surface.setFrameRate(maxPanelRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                    }
+                }
+            }
             val owned = platform.openOwned(
                 this,
                 service,
