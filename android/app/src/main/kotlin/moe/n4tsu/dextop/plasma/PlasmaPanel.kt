@@ -25,6 +25,9 @@ internal interface PanelHost {
     fun onClockClicked(anchor: RectF)
     fun onShowDesktopClicked()
     fun onPanelContextMenu(rawX: Float, rawY: Float)
+    fun taskWindowPreviews(packageName: String): List<Pair<ManagedWindow, android.graphics.Bitmap?>> = emptyList()
+    fun onPreviewWindowClicked(window: ManagedWindow) {}
+    fun onPreviewWindowClosed(window: ManagedWindow) {}
 }
 
 /** A task-manager slot: a pinned launcher, a running app, or both. */

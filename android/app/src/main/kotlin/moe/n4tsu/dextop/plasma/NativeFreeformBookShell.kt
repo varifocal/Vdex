@@ -111,6 +111,7 @@ internal class NativeFreeformBookShell(
     private var dockContainer: FrameLayout? = null
     private var popupContainer: FrameLayout? = null
     private var popupKind: String? = null
+    private var activeSwitcher: TaskSwitcher? = null
     private var dismissedKind: String? = null
     private var dismissedAtMs = 0L
 
@@ -185,6 +186,7 @@ internal class NativeFreeformBookShell(
             clipToPadding = false
         }
         dockContainer = container
+        ui.attachLifecycle(container)
         ui.installNativeDock(container)
         ui.place(Rect(0, 0, width, height))
         updateDockOverlayBounds()
@@ -319,12 +321,27 @@ internal class NativeFreeformBookShell(
 
     override fun handleKey(event: KeyEvent): Boolean {
         if (!running) return false
+        val isUp = event.action == KeyEvent.ACTION_UP
+        if (isUp) {
+            if ((event.keyCode == KeyEvent.KEYCODE_ALT_LEFT || event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT) &&
+                activeSwitcher != null
+            ) {
+                commitNativeSwitcher()
+                return true
+            }
+            return false
+        }
         if (event.action != KeyEvent.ACTION_DOWN) return false
         val meta = event.isMetaPressed
         val alt = event.isAltPressed
 
-        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && popupContainer != null) {
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && (popupContainer != null || activeSwitcher != null)) {
+            activeSwitcher = null
             dismissPopup()
+            return true
+        }
+        if (activeSwitcher != null && (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            commitNativeSwitcher()
             return true
         }
         if ((event.keyCode == KeyEvent.KEYCODE_META_LEFT || event.keyCode == KeyEvent.KEYCODE_META_RIGHT) &&
@@ -352,19 +369,47 @@ internal class NativeFreeformBookShell(
                 return true
             }
         }
-        if (alt && event.keyCode == KeyEvent.KEYCODE_TAB) {
-            cycleActiveWindow(reverse = event.isShiftPressed)
+        if ((alt || meta) && event.keyCode == KeyEvent.KEYCODE_TAB) {
+            stepNativeSwitcher(reverse = event.isShiftPressed)
             return true
         }
         return false
     }
 
-    private fun cycleActiveWindow(reverse: Boolean) {
-        val visible = managedWindows.filter { !it.minimized }
-        if (visible.size < 2) return
-        val idx = visible.indexOfFirst { it.taskId == activeTaskId }.coerceAtLeast(0)
-        val next = visible[(idx + if (reverse) visible.size - 1 else 1) % visible.size]
-        focusManagedWindow(next)
+    private fun stepNativeSwitcher(reverse: Boolean) {
+        val ui = bookUi ?: return
+        val candidates = managedWindows.toList()
+        if (candidates.isEmpty()) return
+        val existing = activeSwitcher
+        if (existing != null && popupKind == "switcher") {
+            val count = candidates.size.coerceAtLeast(1)
+            existing.index = (existing.index + if (reverse) count - 1 else 1) % count
+            return
+        }
+        if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { bridge.focusDisplay(displayId) } } }
+        val sw = ui.switcher(
+            candidates,
+            List(candidates.size) { null },
+            onCommit = { chosen ->
+                activeSwitcher = null
+                dismissPopup()
+                focusManagedWindow(chosen)
+            },
+        )
+        if (reverse) sw.index = candidates.lastIndex
+        activeSwitcher = sw
+        val (w, h) = sw.desiredSize((width * 0.9f).roundToInt())
+        val left = ((width - w) / 2).coerceAtLeast(dp(12))
+        val top = ((height - h) / 2).coerceAtLeast(dp(12))
+        showPopupOverlay("switcher", sw.view, Rect(left, top, left + w, top + h), focusable = true)
+    }
+
+    private fun commitNativeSwitcher() {
+        val sw = activeSwitcher ?: return
+        activeSwitcher = null
+        val target = sw.selectedWindow()
+        dismissPopup()
+        if (target != null) focusManagedWindow(target)
     }
 
     private fun scheduleTaskSync() {
@@ -555,6 +600,7 @@ internal class NativeFreeformBookShell(
     }
 
     override fun dismissPopup() {
+        activeSwitcher = null
         val oldKind = popupKind
         popupKind = null
         if (oldKind != null) {
@@ -683,6 +729,17 @@ internal class NativeFreeformBookShell(
     }
 
     override fun onTaskHover(entry: PanelTask?, anchor: RectF?) {}
+
+    override fun taskWindowPreviews(packageName: String): List<Pair<ManagedWindow, android.graphics.Bitmap?>> =
+        managedWindows.filter { it.packageName == packageName }.map { it to null }
+
+    override fun onPreviewWindowClicked(window: ManagedWindow) {
+        focusManagedWindow(window)
+    }
+
+    override fun onPreviewWindowClosed(window: ManagedWindow) {
+        closeWindow(window)
+    }
     override fun onDesktopClicked(index: Int) {}
     override fun onDesktopScroll(delta: Int) {}
 
@@ -754,12 +811,17 @@ internal class NativeFreeformBookShell(
     override fun launch(packageName: String) {
         dismissPopup()
         val launchIntent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val bounds = defaultFreeformBounds()
         runCatching {
             val opts = ActivityOptions.makeBasic().apply {
                 launchDisplayId = displayId
                 setLaunchBounds(bounds)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                    )
+                }
                 runCatching {
                     ActivityOptions::class.java
                         .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)

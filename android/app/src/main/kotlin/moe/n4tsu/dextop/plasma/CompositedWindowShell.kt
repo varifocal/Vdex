@@ -3426,6 +3426,23 @@ internal abstract class CompositedWindowShell(
 
     override fun onTaskHover(entry: PanelTask?, anchor: RectF?) = Unit
 
+    override fun taskWindowPreviews(packageName: String): List<Pair<ManagedWindow, android.graphics.Bitmap?>> {
+        return windows.filter { !it.closing && it.packageName == packageName }
+            .sortedByDescending { it.lastActivated }
+            .map { w ->
+                w.syncModel(w.id == activeId)
+                w.model to captureWindowThumbnail(w)
+            }
+    }
+
+    override fun onPreviewWindowClicked(window: ManagedWindow) {
+        windowFor(window)?.let(::activate)
+    }
+
+    override fun onPreviewWindowClosed(window: ManagedWindow) {
+        windowFor(window)?.let(::close)
+    }
+
     override fun onDesktopClicked(index: Int) = switchDesktop(index)
 
     override fun onDesktopScroll(delta: Int) {
@@ -4196,10 +4213,17 @@ internal abstract class CompositedWindowShell(
     // endregion
 
     // region switcher & keyboard
-    private fun switcherCandidates() = windows.filter { !it.closing && (it.onAllDesktops || it.desktop == currentDesktop) }
+    private fun switcherCandidates() = windows.filter { !it.closing }
         .sortedByDescending { it.lastActivated }
 
     private fun showSwitcher(reverse: Boolean) {
+        // Always pull focus onto the Plasma desktop display when opening Alt+Tab from any app display.
+        dismissPopupImmediately()
+        pauseGameCaptureForMenu()
+        focusedInputDisplayId = -1
+        updateShellFocus()
+        if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { bridge.focusDisplay(displayId) } } }
+
         val candidates = switcherCandidates()
         if (candidates.isEmpty()) return
         switcherRequested = true
@@ -4207,12 +4231,21 @@ internal abstract class CompositedWindowShell(
         val thumbnails = candidates.associate { window ->
             window.id to captureWindowThumbnail(window)
         }
-        val view: TaskSwitcher = bookUi?.switcher(candidates.map { it.model }, candidates.map { thumbnails[it.id] })
-            ?: return
+        val view: TaskSwitcher = bookUi?.switcher(
+            candidates.map { it.model },
+            candidates.map { thumbnails[it.id] },
+            onCommit = { chosen ->
+                switcherRequested = false
+                switcher?.let { root.removeView(it.view) }
+                switcher = null
+                windowFor(chosen)?.let(::activate)
+            },
+        ) ?: return
         if (reverse) view.index = candidates.lastIndex
         switcher = view
         val (w, h) = view.desiredSize((width * .9f).roundToInt())
         root.addView(view.view, FrameLayout.LayoutParams(w, h, Gravity.CENTER))
+        view.view.bringToFront()
         view.view.alpha = 0f
         view.view.scaleX = .96f
         view.view.scaleY = .96f
@@ -4396,7 +4429,7 @@ internal abstract class CompositedWindowShell(
             // Every key combination goes to the active window, Linux or Android,
             // exactly as typed. Plasma only reacts to the Meta (Dextop) key.
             val handled = when {
-                meta && code == KeyEvent.KEYCODE_TAB -> {
+                (alt || meta) && code == KeyEvent.KEYCODE_TAB -> {
                     val view = switcher
                     if (view == null) {
                         if (!switcherRequested) showSwitcher(shift)
@@ -4404,6 +4437,10 @@ internal abstract class CompositedWindowShell(
                         val count = switcherCandidates().size.coerceAtLeast(1)
                         view.index = (view.index + if (shift) count - 1 else 1) % count
                     }
+                    true
+                }
+                switcher != null && (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) -> {
+                    commitSwitcher()
                     true
                 }
                 code == KeyEvent.KEYCODE_F11 && !alt && !ctrl && !meta -> { active?.let(::toggleFullscreen); true }

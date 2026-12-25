@@ -271,6 +271,9 @@ internal class BookUi(
     private var launcherHeightDp by mutableIntStateOf(640)
     private val bookWindows = mutableStateListOf<BookWindow>()
     private var tooltip by mutableStateOf<Pair<String, RectF>?>(null)
+    private var hoverPreview by mutableStateOf<Triple<PanelTask, RectF, List<Pair<ManagedWindow, Bitmap?>>>?>(null)
+    private var hoverPreviewOverCard = false
+    private var hoverPreviewTargetPkg: String? = null
     private var volume by mutableStateOf<Pair<Float, Boolean>?>(null)
     val panels = BookPanels(context, host)
     val appWidgets = BookAppWidgets(context, displayId, chrome::log)
@@ -721,7 +724,7 @@ internal class BookUi(
     }
 
     private val hideOverlayRunnable = Runnable {
-        if (drag == null && tooltip == null && volume == null) {
+        if (drag == null && tooltip == null && hoverPreview == null && volume == null) {
             overlay?.let { (it.parent as? FrameLayout)?.removeView(it) }
             overlay = null
         }
@@ -921,6 +924,56 @@ internal class BookUi(
         hideOverlaySoon()
     }
 
+    private val hideHoverPreviewRunnable = Runnable {
+        if (!hoverPreviewOverCard) {
+            hoverPreview = null
+            hoverPreviewTargetPkg = null
+            hideOverlaySoon()
+        }
+    }
+
+    private var showHoverPreviewRunnable: Runnable? = null
+
+    fun scheduleHoverPreview(entry: PanelTask, anchor: RectF) {
+        handler.removeCallbacks(hideHoverPreviewRunnable)
+        showHoverPreviewRunnable?.let(handler::removeCallbacks)
+        if (entry.windows.isEmpty()) {
+            hoverPreview = null
+            hoverPreviewTargetPkg = null
+            showTooltip(entry.label, anchor)
+            return
+        }
+        hideTooltip()
+        hoverPreviewTargetPkg = entry.packageName
+        val task = Runnable {
+            if (hoverPreviewTargetPkg != entry.packageName) return@Runnable
+            val previews = runCatching { panel.taskWindowPreviews(entry.packageName) }.getOrDefault(emptyList())
+                .ifEmpty { entry.windows.map { it to null } }
+            if (previews.isNotEmpty()) {
+                hoverPreview = Triple(entry, RectF(anchor), previews)
+                showOverlay()
+            }
+        }
+        showHoverPreviewRunnable = task
+        handler.postDelayed(task, 160L)
+    }
+
+    fun cancelHoverPreview(immediate: Boolean = false) {
+        showHoverPreviewRunnable?.let(handler::removeCallbacks)
+        showHoverPreviewRunnable = null
+        handler.removeCallbacks(hideHoverPreviewRunnable)
+        if (immediate) {
+            hoverPreviewOverCard = false
+            hoverPreviewTargetPkg = null
+            if (hoverPreview != null) {
+                hoverPreview = null
+                hideOverlaySoon()
+            }
+        } else {
+            handler.postDelayed(hideHoverPreviewRunnable, 240L)
+        }
+    }
+
     private val hideVolume = Runnable { volume = null; hideOverlaySoon() }
 
     fun showVolume(level: Float, muted: Boolean) {
@@ -931,7 +984,11 @@ internal class BookUi(
         handler.postDelayed(hideVolume, 1_600L)
     }
 
-    fun switcher(windows: List<ManagedWindow>, thumbnails: List<Bitmap?>): TaskSwitcher = BookSwitcher(windows, thumbnails)
+    fun switcher(
+        windows: List<ManagedWindow>,
+        thumbnails: List<Bitmap?>,
+        onCommit: (ManagedWindow) -> Unit = {},
+    ): TaskSwitcher = BookSwitcher(windows, thumbnails, onCommit)
 
     @Composable
     internal fun BookMenu(items: List<MenuItem>, dismiss: () -> Unit) {
@@ -1142,6 +1199,111 @@ internal class BookUi(
                         .clip(RoundedCornerShape(8.dp)).background(colors.inverseSurface).padding(horizontal = 10.dp, vertical = 6.dp))
             }
             val activeDockH = (if (taskbarCompact) DOCK_COMPACT else DOCK) + (if (dockFloating) 10.dp else 0.dp)
+            hoverPreview?.let { (entry, anchor, previews) ->
+                var cardWidthPx by remember(entry.packageName, previews.size) { mutableIntStateOf(0) }
+                val screenW = with(px) { context.resources.displayMetrics.widthPixels }
+                val leftPx = (anchor.centerX() - cardWidthPx / 2f).roundToInt()
+                    .coerceIn(with(px) { 12.dp.roundToPx() }, (screenW - cardWidthPx - with(px) { 12.dp.roundToPx() }).coerceAtLeast(12))
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(bottom = activeDockH)
+                        .offset { IntOffset(leftPx, 0) }
+                        .onGloballyPositioned { cardWidthPx = it.size.width }
+                        .dockAttachedBorder(22.dp, colors.outlineVariant.copy(alpha = 0.45f))
+                        .pointerButtons(onHover = { inside ->
+                            hoverPreviewOverCard = inside
+                            if (inside) {
+                                handler.removeCallbacks(hideHoverPreviewRunnable)
+                            } else {
+                                cancelHoverPreview(immediate = false)
+                            }
+                        })
+                        .blockPointer(),
+                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    color = colors.surfaceContainer,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        previews.take(4).forEach { (win, bmp) ->
+                            var cardHovered by remember(win.id) { mutableStateOf(false) }
+                            Column(
+                                Modifier
+                                    .width(204.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (cardHovered) colors.surfaceContainerHighest else colors.surfaceContainerHigh)
+                                    .border(
+                                        1.dp,
+                                        if (win.active || cardHovered) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant.copy(alpha = 0.35f),
+                                        RoundedCornerShape(16.dp),
+                                    )
+                                    .pointerButtons(onHover = { cardHovered = it })
+                                    .clickable {
+                                        cancelHoverPreview(immediate = true)
+                                        panel.onPreviewWindowClicked(win)
+                                    }
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    DrawableIcon(win.icon ?: entry.icon, 16.dp)
+                                    Text(
+                                        win.title.ifBlank { entry.label },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    BookIconButton(
+                                        "close",
+                                        onClick = {
+                                            panel.onPreviewWindowClosed(win)
+                                            val remaining = previews.filterNot { it.first.id == win.id }
+                                            if (remaining.isEmpty()) {
+                                                cancelHoverPreview(immediate = true)
+                                            } else {
+                                                hoverPreview = Triple(entry, anchor, remaining)
+                                            }
+                                        },
+                                        size = 24.dp,
+                                        tint = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(114.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.surfaceContainerLowest),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val img = remember(bmp) { bmp?.takeIf { !it.isRecycled }?.asImageBitmap() }
+                                    if (img != null) {
+                                        Image(
+                                            bitmap = img,
+                                            contentDescription = null,
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        DrawableIcon(win.icon ?: entry.icon, 44.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             AnimatedVisibility(
                 visible = volume != null,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH),
@@ -1839,16 +2001,21 @@ internal class BookUi(
                     .background(if (hovered || entry.active) colors.onSurface.copy(alpha = if (entry.active) .12f else .08f) else Color.Transparent)
                     .onScreen { anchor = it; iconRects[entry.packageName] = it }
                     .pointerButtons(
-                        onSecondary = { hideTooltip(); panel.onTaskContextMenu(entry, anchor) },
-                        onTertiary = { panel.onTaskMiddleClicked(entry) },
+                        onSecondary = { hideTooltip(); cancelHoverPreview(immediate = true); panel.onTaskContextMenu(entry, anchor) },
+                        onTertiary = { cancelHoverPreview(immediate = true); panel.onTaskMiddleClicked(entry) },
                         onHover = { inside ->
                             hovered = inside
-                            if (inside) showTooltip(entry.label, anchor) else hideTooltip()
+                            if (inside) {
+                                if (running) scheduleHoverPreview(entry, anchor) else showTooltip(entry.label, anchor)
+                            } else {
+                                hideTooltip()
+                                if (running) cancelHoverPreview(immediate = false)
+                            }
                         },
                     )
                     .combinedClickable(
-                        onLongClick = { hideTooltip(); panel.onTaskContextMenu(entry, anchor) },
-                        onClick = { hideTooltip(); panel.onTaskClicked(entry, anchor) },
+                        onLongClick = { hideTooltip(); cancelHoverPreview(immediate = true); panel.onTaskContextMenu(entry, anchor) },
+                        onClick = { hideTooltip(); cancelHoverPreview(immediate = true); panel.onTaskClicked(entry, anchor) },
                     )
                     .padding(horizontal = if (showLabel) 10.dp else 0.dp),
                 contentAlignment = Alignment.Center,
@@ -2821,8 +2988,12 @@ internal class BookUi(
     }
     // endregion
 
-    /** Book's Alt+Tab: the windows as cards, the chosen one outlined. */
-    private inner class BookSwitcher(private val windows: List<ManagedWindow>, private val thumbnails: List<Bitmap?>) : TaskSwitcher {
+    /** Book's Alt+Tab: the windows as cards, the chosen one outlined; click or release Alt to switch. */
+    private inner class BookSwitcher(
+        private val windows: List<ManagedWindow>,
+        private val thumbnails: List<Bitmap?>,
+        private val onCommit: (ManagedWindow) -> Unit = {},
+    ) : TaskSwitcher {
         private var selected by mutableIntStateOf(if (windows.size > 1) 1 else 0)
         override var index: Int
             get() = selected
@@ -2830,21 +3001,29 @@ internal class BookUi(
         override fun selectedWindow(): ManagedWindow? = windows.getOrNull(selected)
         override fun desiredSize(maxWidth: Int): Pair<Int, Int> {
             val card = (236 * density).roundToInt()
-            return minOf(maxWidth, card * windows.size + (40 * density).roundToInt()) to (230 * density).roundToInt()
+            return minOf(maxWidth, card * windows.size + (40 * density).roundToInt()) to (238 * density).roundToInt()
         }
         override val view: View = compose { Content() }
 
         @Composable
         private fun Content() {
             val colors = MaterialTheme.colorScheme
-            Surface(Modifier.fillMaxSize(), shape = RoundedCornerShape(28.dp), color = colors.surfaceContainer.copy(alpha = .96f)) {
+            Surface(
+                Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surfaceContainer.copy(alpha = .96f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+            ) {
                 Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     windows.forEachIndexed { i, window ->
                         val on = i == selected
                         Column(Modifier.width(220.dp).clip(RoundedCornerShape(20.dp))
                             .background(if (on) colors.secondaryContainer else Color.Transparent)
                             .border(if (on) 3.dp else 0.dp, if (on) colors.primary else Color.Transparent, RoundedCornerShape(20.dp))
-                            .clickable { selected = i }
+                            .clickable {
+                                selected = i
+                                onCommit(window)
+                            }
                             .padding(10.dp)) {
                             Box(Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerHighest),
                                 contentAlignment = Alignment.Center) {
