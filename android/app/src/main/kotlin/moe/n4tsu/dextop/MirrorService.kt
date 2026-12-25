@@ -2257,6 +2257,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
     @Volatile private var lastDisplayZeroRedirectAt = 0L
     @Volatile private var lastDisplayZeroRedirectPkg = ""
+    private val displayZeroRedirectExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "VdexDisplayZeroRedirect").apply { isDaemon = true }
+    }
 
     private fun shouldRedirectDisplayZeroWindow(pkg: String, cls: String): Boolean {
         if (pkg.isBlank() || pkg == packageName) return false
@@ -2287,8 +2290,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (pkg == lastDisplayZeroRedirectPkg && now - lastDisplayZeroRedirectAt < 250L) return
         lastDisplayZeroRedirectPkg = pkg
         lastDisplayZeroRedirectAt = now
-        plasmaCommandExecutor.execute {
-            val bridge = moe.n4tsu.dextop.plasma.TaskBridge(::privilegedService, logTag)
+        displayZeroRedirectExecutor.execute {
+            val bridge = moe.n4tsu.dextop.plasma.TaskBridge({ name, type -> privilegedAccess.service(name, type) }, logTag)
             fun tryMove(): Boolean = runCatching {
                 val d0Tasks = bridge.tasks(Display.DEFAULT_DISPLAY)
                 val candidate = d0Tasks.firstOrNull {
