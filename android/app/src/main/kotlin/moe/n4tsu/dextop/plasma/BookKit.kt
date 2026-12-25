@@ -235,6 +235,96 @@ internal fun Modifier.dockAttachedBorder(
     drawPath(path = path, color = borderColor, style = Stroke(width = sw))
 }
 
+/**
+ * Draws a continuous hairline border along the left, bottom-left arc, bottom, bottom-right arc,
+ * and right edges ONLY, leaving the top edge open so titlebar menus merge into the titlebar.
+ */
+internal fun Modifier.titlebarAttachedBorder(
+    bottomCornerRadius: Dp,
+    borderColor: Color,
+    strokeWidth: Dp = 1.dp,
+): Modifier = this.drawWithContent {
+    drawContent()
+    val sw = strokeWidth.toPx()
+    val half = sw / 2f
+    val r = bottomCornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
+    val path = Path().apply {
+        moveTo(half, 0f)
+        lineTo(half, size.height - r - half)
+        arcTo(
+            rect = Rect(half, size.height - r * 2f + half, r * 2f - half, size.height - half),
+            startAngleDegrees = 180f,
+            sweepAngleDegrees = -90f,
+            forceMoveTo = false,
+        )
+        lineTo(size.width - r - half, size.height - half)
+        arcTo(
+            rect = Rect(size.width - r * 2f + half, size.height - r * 2f + half, size.width - half, size.height - half),
+            startAngleDegrees = 90f,
+            sweepAngleDegrees = -90f,
+            forceMoveTo = false,
+        )
+        lineTo(size.width - half, 0f)
+    }
+    drawPath(path = path, color = borderColor, style = Stroke(width = sw))
+}
+
+/**
+ * Draws a continuous hairline border around the outer 3 edges of a side-attached submenu, leaving
+ * the edge touching the parent menu open so the submenu grows out of the parent menu's side.
+ */
+internal fun Modifier.sideAttachedBorder(
+    cornerRadius: Dp,
+    borderColor: Color,
+    attachRight: Boolean = false,
+    strokeWidth: Dp = 1.dp,
+): Modifier = this.drawWithContent {
+    drawContent()
+    val sw = strokeWidth.toPx()
+    val half = sw / 2f
+    val r = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height / 2f))
+    val path = Path().apply {
+        if (!attachRight) {
+            // Attached on the left edge -> open left, draw top, top-right, right, bottom-right, bottom
+            moveTo(0f, half)
+            lineTo(size.width - r - half, half)
+            arcTo(
+                rect = Rect(size.width - r * 2f + half, half, size.width - half, r * 2f - half),
+                startAngleDegrees = 270f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false,
+            )
+            lineTo(size.width - half, size.height - r - half)
+            arcTo(
+                rect = Rect(size.width - r * 2f + half, size.height - r * 2f + half, size.width - half, size.height - half),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false,
+            )
+            lineTo(0f, size.height - half)
+        } else {
+            // Attached on the right edge -> open right, draw top, top-left, left, bottom-left, bottom
+            moveTo(size.width, half)
+            lineTo(r + half, half)
+            arcTo(
+                rect = Rect(half, half, r * 2f - half, r * 2f - half),
+                startAngleDegrees = 270f,
+                sweepAngleDegrees = -90f,
+                forceMoveTo = false,
+            )
+            lineTo(half, size.height - r - half)
+            arcTo(
+                rect = Rect(half, size.height - r * 2f + half, r * 2f - half, size.height - half),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = -90f,
+                forceMoveTo = false,
+            )
+            lineTo(size.width, size.height - half)
+        }
+    }
+    drawPath(path = path, color = borderColor, style = Stroke(width = sw))
+}
+
 /** A Material Symbol on a tinted circle, as a Drawable (desktop files and folders). */
 internal class SymbolDrawable(private val name: String, private val tint: Int, private val container: Int) : android.graphics.drawable.Drawable() {
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)

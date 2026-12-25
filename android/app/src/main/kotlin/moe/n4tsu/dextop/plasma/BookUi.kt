@@ -895,8 +895,23 @@ internal class BookUi(
         else -> null
     }.also { if (it != null) openPanel = kind }
 
-    /** A context menu in Book's style. */
-    fun menuView(items: List<MenuItem>, dismiss: () -> Unit): View = compose { Shadowed { BookMenu(items, dismiss) } }
+    /** A context or titlebar menu in Book's style, optionally flush to the titlebar top edge. */
+    fun menuView(
+        items: List<MenuItem>,
+        attachedTop: Boolean = false,
+        openSubmenuLeft: Boolean = false,
+        dismiss: () -> Unit,
+    ): View = compose {
+        if (attachedTop) {
+            TitlebarAttached { BookMenu(items, attachedTop = true, openSubmenuLeft = openSubmenuLeft, dismiss = dismiss) }
+        } else {
+            Shadowed { BookMenu(items, attachedTop = false, openSubmenuLeft = openSubmenuLeft, dismiss = dismiss) }
+        }
+    }
+
+    @Composable
+    private fun TitlebarAttached(content: @Composable () -> Unit) =
+        Box(Modifier.padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = 0.dp, bottom = PANEL_SHADOW)) { content() }
 
     /** The snap layouts offered from a window's maximize button. */
     fun snapView(maximized: Boolean, tiled: Boolean, onMaximize: () -> Unit, onRestore: () -> Unit,
@@ -991,18 +1006,24 @@ internal class BookUi(
     ): TaskSwitcher = BookSwitcher(windows, thumbnails, onCommit)
 
     @Composable
-    internal fun BookMenu(items: List<MenuItem>, dismiss: () -> Unit) {
+    internal fun BookMenu(
+        items: List<MenuItem>,
+        attachedTop: Boolean = false,
+        openSubmenuLeft: Boolean = false,
+        dismiss: () -> Unit,
+    ) {
         val colors = MaterialTheme.colorScheme
-        Surface(
-            Modifier.widthIn(min = 236.dp, max = 340.dp).blockPointer(),
-            shape = RoundedCornerShape(22.dp),
-            color = colors.surfaceContainer,
-            tonalElevation = 4.dp,
-            shadowElevation = 0.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
-        ) {
+        var activeSubmenuItem by remember(items) { mutableStateOf<MenuItem?>(null) }
+        val borderColor = colors.outlineVariant.copy(alpha = 0.45f)
+        val entrance = remember { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(Unit) {
+            entrance.animateTo(1f, tween(210, easing = AospEasings.EmphasizedDecelerate))
+        }
+
+        @Composable
+        fun MenuColumn(list: List<MenuItem>, isSub: Boolean) {
             Column(Modifier.padding(vertical = 8.dp)) {
-                items.forEach { item ->
+                list.forEach { item ->
                     if (item.separatorBefore) {
                         HorizontalDivider(
                             Modifier.padding(vertical = 6.dp, horizontal = 14.dp),
@@ -1020,16 +1041,18 @@ internal class BookUi(
                         )
                         return@forEach
                     }
-                    var hovered by remember { mutableStateOf(false) }
+                    var hovered by remember(item.text) { mutableStateOf(false) }
+                    val hasInlineSub = item.submenu.isNotEmpty()
+                    val isSubOpen = !isSub && activeSubmenuItem === item
                     val isDestructive = item.glyph == Glyph.CLOSE
-                    val isSubmenu = item.text.endsWith("▸")
-                    val labelText = if (isSubmenu) item.text.removeSuffix("▸").trimEnd() else item.text
+                    val isSubmenu = hasInlineSub || item.text.endsWith("▸")
+                    val labelText = if (item.text.endsWith("▸")) item.text.removeSuffix("▸").trimEnd() else item.text
+                    val activeHighlight = hovered || isSubOpen
                     val rowBg by androidx.compose.animation.animateColorAsState(
                         when {
                             !item.enabled -> Color.Transparent
-                            hovered && isDestructive -> colors.errorContainer.copy(alpha = 0.72f)
-                            hovered -> colors.secondaryContainer.copy(alpha = 0.75f)
-                            item.checked == true -> colors.primaryContainer.copy(alpha = 0.32f)
+                            activeHighlight && isDestructive -> colors.errorContainer
+                            activeHighlight -> colors.secondaryContainer
                             else -> Color.Transparent
                         },
                         spring(dampingRatio = 1.0f, stiffness = 1800f),
@@ -1037,25 +1060,37 @@ internal class BookUi(
                     )
                     val contentColor = when {
                         !item.enabled -> colors.outline
-                        hovered && isDestructive -> colors.onErrorContainer
+                        activeHighlight && isDestructive -> colors.onErrorContainer
                         isDestructive -> colors.error
-                        hovered -> colors.onSecondaryContainer
+                        activeHighlight -> colors.onSecondaryContainer
                         else -> colors.onSurface
                     }
                     val iconColor = when {
                         !item.enabled -> colors.outline
-                        hovered && isDestructive -> colors.onErrorContainer
+                        activeHighlight && isDestructive -> colors.onErrorContainer
                         isDestructive -> colors.error
                         item.checked == true -> colors.primary
-                        hovered -> colors.onSecondaryContainer
+                        activeHighlight -> colors.onSecondaryContainer
                         else -> colors.onSurfaceVariant
                     }
                     Row(
                         Modifier.fillMaxWidth().height(42.dp).padding(horizontal = 8.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(rowBg)
-                            .pointerButtons(onHover = { hovered = it })
-                            .clickable(enabled = item.enabled) { dismiss(); item.action() }
+                            .pointerButtons(onHover = { inside ->
+                                hovered = inside
+                                if (inside && !isSub) {
+                                    activeSubmenuItem = if (hasInlineSub) item else null
+                                }
+                            })
+                            .clickable(enabled = item.enabled) {
+                                if (hasInlineSub) {
+                                    activeSubmenuItem = if (activeSubmenuItem === item) null else item
+                                } else {
+                                    dismiss()
+                                    item.action()
+                                }
+                            }
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1082,6 +1117,82 @@ internal class BookUi(
                     }
                 }
             }
+        }
+
+        val subShape = RoundedCornerShape(
+            topStart = if (openSubmenuLeft) 20.dp else 0.dp,
+            bottomStart = if (openSubmenuLeft) 20.dp else 0.dp,
+            topEnd = if (openSubmenuLeft) 0.dp else 20.dp,
+            bottomEnd = if (openSubmenuLeft) 0.dp else 20.dp,
+        )
+
+        @Composable
+        fun SideSubmenu() {
+            AnimatedVisibility(
+                visible = activeSubmenuItem != null,
+                enter = fadeIn(tween(140)) + androidx.compose.animation.expandHorizontally(
+                    expandFrom = if (openSubmenuLeft) Alignment.End else Alignment.Start,
+                    animationSpec = tween(210, easing = AospEasings.EmphasizedDecelerate),
+                ),
+                exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkHorizontally(
+                    shrinkTowards = if (openSubmenuLeft) Alignment.End else Alignment.Start,
+                    animationSpec = tween(160, easing = AospEasings.EmphasizedAccelerate),
+                ),
+            ) {
+                activeSubmenuItem?.let { parent ->
+                    Surface(
+                        Modifier.widthIn(min = 220.dp, max = 300.dp)
+                            .sideAttachedBorder(20.dp, borderColor, attachRight = openSubmenuLeft)
+                            .blockPointer(),
+                        shape = subShape,
+                        color = colors.surfaceContainer,
+                        tonalElevation = 4.dp,
+                        shadowElevation = 0.dp,
+                    ) {
+                        MenuColumn(parent.submenu, isSub = true)
+                    }
+                }
+            }
+        }
+
+        val mainShape = if (attachedTop) {
+            RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+        } else {
+            RoundedCornerShape(22.dp)
+        }
+
+        Row(
+            modifier = Modifier.graphicsLayer {
+                val t = entrance.value
+                alpha = t
+                if (attachedTop) {
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+                    scaleX = 0.96f + 0.04f * t
+                    scaleY = 0.78f + 0.22f * t
+                } else {
+                    val s = 0.94f + 0.06f * t
+                    scaleX = s
+                    scaleY = s
+                }
+            },
+            verticalAlignment = Alignment.Top,
+        ) {
+            if (openSubmenuLeft) SideSubmenu()
+            Surface(
+                Modifier.widthIn(min = 236.dp, max = 320.dp)
+                    .then(
+                        if (attachedTop) Modifier.titlebarAttachedBorder(22.dp, borderColor)
+                        else Modifier.border(1.dp, borderColor, mainShape),
+                    )
+                    .blockPointer(),
+                shape = mainShape,
+                color = colors.surfaceContainer,
+                tonalElevation = 4.dp,
+                shadowElevation = 0.dp,
+            ) {
+                MenuColumn(items, isSub = false)
+            }
+            if (!openSubmenuLeft) SideSubmenu()
         }
     }
 
@@ -1231,7 +1342,7 @@ internal class BookUi(
                         verticalAlignment = Alignment.Top,
                     ) {
                         previews.take(4).forEach { (win, bmp) ->
-                            var cardHovered by remember(win.id) { mutableStateOf(false) }
+                            var cardHovered by remember(win.taskId) { mutableStateOf(false) }
                             Column(
                                 Modifier
                                     .width(204.dp)
@@ -1239,7 +1350,7 @@ internal class BookUi(
                                     .background(if (cardHovered) colors.surfaceContainerHighest else colors.surfaceContainerHigh)
                                     .border(
                                         1.dp,
-                                        if (win.active || cardHovered) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant.copy(alpha = 0.35f),
+                                        if ((entry.active && !win.minimized) || cardHovered) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant.copy(alpha = 0.35f),
                                         RoundedCornerShape(16.dp),
                                     )
                                     .pointerButtons(onHover = { cardHovered = it })
@@ -1268,7 +1379,7 @@ internal class BookUi(
                                         "close",
                                         onClick = {
                                             panel.onPreviewWindowClosed(win)
-                                            val remaining = previews.filterNot { it.first.id == win.id }
+                                            val remaining = previews.filterNot { it.first.taskId == win.taskId }
                                             if (remaining.isEmpty()) {
                                                 cancelHoverPreview(immediate = true)
                                             } else {

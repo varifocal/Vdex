@@ -28,6 +28,7 @@ internal data class MenuItem(
     val enabled: Boolean = true,
     val separatorBefore: Boolean = false,
     val header: Boolean = false,
+    val submenu: List<MenuItem> = emptyList(),
     val action: () -> Unit = {},
 )
 

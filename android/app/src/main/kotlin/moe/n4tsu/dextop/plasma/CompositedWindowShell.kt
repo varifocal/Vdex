@@ -2977,29 +2977,84 @@ internal abstract class CompositedWindowShell(
             Glyph.MAXIMIZE,
             checked = window.fullscreen,
         ) { toggleFullscreen(window) }
-        val anyGamingActive = gamingMode.activeWindowId == window.id ||
-            gameControlWindowId == window.id ||
-            isMouseAsTouchEnabled(window)
+        val inGamingMode = gamingMode.activeWindowId == window.id
+        val isCaptureActive = gameControlWindowId == window.id
+        val isMouseTouch = isMouseAsTouchEnabled(window)
+        val anyGamingActive = inGamingMode || isCaptureActive || isMouseTouch
+        val gamesSub = listOf(
+            MenuItem("Games", header = true),
+            MenuItem(
+                if (inGamingMode) "Exit Gaming Mode" else "Gaming Mode",
+                Glyph.GAMEPAD,
+                checked = inGamingMode,
+            ) { toggleGamingMode(window) },
+            MenuItem(
+                if (isCaptureActive) "Stop Capture" else "Capture",
+                Glyph.DESKTOP,
+                checked = isCaptureActive,
+                separatorBefore = true,
+            ) { setGameCapture(window, !isCaptureActive) },
+            MenuItem("Edit Overlay", Glyph.TILE) { setGameCapture(window, enabled = true, openEditor = true) },
+            MenuItem(
+                if (isMouseTouch) "Mouse as Touch (ON)" else "Mouse as Touch",
+                Glyph.DESKTOP,
+                checked = isMouseTouch,
+                separatorBefore = true,
+            ) { toggleMouseAsTouch(window) },
+        )
         items += MenuItem(
             "Games  ▸",
-            Glyph.TILE,
+            Glyph.GAMEPAD,
             checked = anyGamingActive,
             separatorBefore = true,
-        ) {
-            handler.post { showGamesSubmenu(window, rawX, rawY) }
-        }
+            submenu = gamesSub,
+        )
         items += MenuItem(t("nativePlasmaMinimize"), Glyph.MINIMIZE, separatorBefore = true) { minimize(window) }
         items += MenuItem(if (window.maximized) t("nativePlasmaRestore") else t("nativePlasmaMaximize"), Glyph.MAXIMIZE) { toggleMaximize(window) }
-        items += MenuItem("Snap layout  ▸", Glyph.TILE) {
-            handler.post { showSnapSubmenu(window, rawX, rawY) }
-        }
+        val snapSub = listOf(
+            MenuItem("Snap layout", header = true),
+            MenuItem(t("nativePlasmaTileLeft"), Glyph.TILE, checked = window.tile == TileZone.LEFT) { tile(window, TileZone.LEFT) },
+            MenuItem(t("nativePlasmaTileRight"), Glyph.TILE, checked = window.tile == TileZone.RIGHT) { tile(window, TileZone.RIGHT) },
+            MenuItem("Top half", Glyph.TILE, checked = window.tile == TileZone.TOP) { tile(window, TileZone.TOP) },
+            MenuItem("Bottom half", Glyph.TILE, checked = window.tile == TileZone.BOTTOM) { tile(window, TileZone.BOTTOM) },
+            MenuItem("Top-left quadrant", Glyph.TILE, checked = window.tile == TileZone.TOP_LEFT, separatorBefore = true) { tile(window, TileZone.TOP_LEFT) },
+            MenuItem("Top-right quadrant", Glyph.TILE, checked = window.tile == TileZone.TOP_RIGHT) { tile(window, TileZone.TOP_RIGHT) },
+            MenuItem("Bottom-left quadrant", Glyph.TILE, checked = window.tile == TileZone.BOTTOM_LEFT) { tile(window, TileZone.BOTTOM_LEFT) },
+            MenuItem("Bottom-right quadrant", Glyph.TILE, checked = window.tile == TileZone.BOTTOM_RIGHT) { tile(window, TileZone.BOTTOM_RIGHT) },
+            MenuItem("Left 2/3", Glyph.TILE, checked = window.tile == TileZone.LEFT_TWO_THIRDS, separatorBefore = true) { tile(window, TileZone.LEFT_TWO_THIRDS) },
+            MenuItem("Right 1/3", Glyph.TILE, checked = window.tile == TileZone.RIGHT_ONE_THIRD) { tile(window, TileZone.RIGHT_ONE_THIRD) },
+            MenuItem("Center large", Glyph.TILE, checked = window.tile == TileZone.CENTER_LARGE) { tile(window, TileZone.CENTER_LARGE) },
+        )
+        items += MenuItem("Snap layout  ▸", Glyph.TILE, submenu = snapSub)
         if (desktopCount() > 1) {
-            items += MenuItem("Move to desktop  ▸", Glyph.DESKTOP, separatorBefore = true) {
-                handler.post { showMoveToDesktopMenu(window, rawX, rawY) }
+            val desktopSub = ArrayList<MenuItem>().apply {
+                add(MenuItem("Move to desktop", header = true))
+                for (index in 0 until desktopCount()) {
+                    add(
+                        MenuItem(
+                            "Desktop ${index + 1}",
+                            Glyph.DESKTOP,
+                            checked = !window.onAllDesktops && window.desktop == index,
+                        ) { moveWindowToDesktop(window, index) },
+                    )
+                }
+                add(
+                    MenuItem(
+                        t("nativePlasmaAllDesktops"),
+                        Glyph.PIN,
+                        checked = window.onAllDesktops,
+                        separatorBefore = true,
+                    ) {
+                        window.onAllDesktops = !window.onAllDesktops
+                        if (!window.onAllDesktops) window.desktop = currentDesktop
+                    },
+                )
             }
+            items += MenuItem("Move to desktop  ▸", Glyph.DESKTOP, separatorBefore = true, submenu = desktopSub)
         }
         items += MenuItem(t("nativePlasmaClose"), Glyph.CLOSE, separatorBefore = true) { close(window) }
-        showMenu(items, rawX, rawY)
+        val titleBottom = (window.frame.top + dp(38)).toFloat().coerceAtLeast(rawY)
+        showMenu(items, rawX, titleBottom, kind = "window_menu", above = false, attachedTop = true)
     }
 
     private fun showGamesSubmenu(window: V2Window, rawX: Float, rawY: Float) {
@@ -3723,19 +3778,35 @@ internal abstract class CompositedWindowShell(
         }
     }
 
-    fun showMenu(items: List<MenuItem>, rawX: Float, rawY: Float, kind: String = "menu", above: Boolean = false) {
+    fun showMenu(
+        items: List<MenuItem>,
+        rawX: Float,
+        rawY: Float,
+        kind: String = "menu",
+        above: Boolean = false,
+        attachedTop: Boolean = false,
+    ) {
         bookUi?.let { ui ->
             val keepParent = popup != null && popupKind == "kickoff" && kind == "menu"
-            val view = ui.menuView(items) { if (keepParent) dismissSubPopup() else dismissPopup() }
             val shadow = ui.panelShadowPx
             val x = rawX.roundToInt()
             val y = rawY.roundToInt()
-            // Opens away from the nearer screen edges.
+            // Opens away from the nearer screen edges; cascade submenus left when near the right edge.
             val toLeft = x > width - dp(360)
-            val upward = above || y > height - dp(420)
-            val left = if (toLeft) null else x - shadow
-            val right = if (toLeft) width - x - shadow else null
-            val top = if (upward) null else y - shadow
+            val openSubmenuLeft = toLeft || x > width - dp(580)
+            val view = ui.menuView(
+                items = items,
+                attachedTop = attachedTop,
+                openSubmenuLeft = openSubmenuLeft,
+            ) { if (keepParent) dismissSubPopup() else dismissPopup() }
+            val upward = !attachedTop && (above || y > height - dp(420))
+            val left = if (toLeft) null else (x - shadow).coerceAtLeast(0)
+            val right = if (toLeft) (width - x - shadow).coerceAtLeast(0) else null
+            val top = when {
+                upward -> null
+                attachedTop -> y.coerceAtLeast(0)
+                else -> (y - shadow).coerceAtLeast(0)
+            }
             val bottom = if (upward) (if (above) height - chromeBottom() + dp(6) else height - y) - shadow else null
             if (keepParent) {
                 showBookSubMenu(view, left, right, top, bottom)
@@ -3888,6 +3959,23 @@ internal abstract class CompositedWindowShell(
                 content.post {
                     content.pivotX = content.width * 0.5f
                     content.pivotY = content.height.toFloat()
+                    content.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(dur)
+                        .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
+                        .start()
+                }
+            } else if (kind == "window_menu") {
+                // Titlebar-attached menus grow directly downward out of the window titlebar edge.
+                content.alpha = 0f
+                content.scaleX = 0.96f
+                content.scaleY = 0.84f
+                content.translationY = 0f
+                content.post {
+                    content.pivotX = content.width * 0.5f
+                    content.pivotY = 0f
                     content.animate()
                         .alpha(1f)
                         .scaleX(1f)
