@@ -114,7 +114,7 @@ internal class NativeFreeformBookShell(
     private var dismissedKind: String? = null
     private var dismissedAtMs = 0L
 
-    private val notificationListener = { handler.post { if (running) bookUi?.refresh() } }
+    private val notificationListener: () -> Unit = { handler.post { if (running) bookUi?.refresh() } }
 
     private val trayReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
