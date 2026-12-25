@@ -12,7 +12,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 
 /**
  * Motion curves and spring specs ported from AOSP Android 17 QPR2
@@ -54,15 +53,17 @@ internal object AospMotion {
         stiffness = 1600f,
     )
 
-    fun subPageTransition(): ContentTransform =
-        (fadeIn(tween(180, easing = AospEasings.EmphasizedDecelerate)) +
+    fun subPageTransition(): ContentTransform = ContentTransform(
+        targetContentEnter = fadeIn(tween(180, easing = AospEasings.EmphasizedDecelerate)) +
             scaleIn(
                 initialScale = 0.96f,
                 animationSpec = tween(220, easing = AospEasings.EmphasizedDecelerate),
-            )) togetherWith
-            (fadeOut(tween(110, easing = AospEasings.EmphasizedAccelerate)) +
-                scaleOut(
-                    targetScale = 0.98f,
-                    animationSpec = tween(120, easing = AospEasings.EmphasizedAccelerate),
-                )) using SizeTransform(clip = false)
+            ),
+        initialContentExit = fadeOut(tween(110, easing = AospEasings.EmphasizedAccelerate)) +
+            scaleOut(
+                targetScale = 0.98f,
+                animationSpec = tween(120, easing = AospEasings.EmphasizedAccelerate),
+            ),
+        sizeTransform = SizeTransform(clip = false),
+    )
 }
