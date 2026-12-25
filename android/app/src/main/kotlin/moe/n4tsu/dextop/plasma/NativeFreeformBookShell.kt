@@ -369,8 +369,12 @@ internal class NativeFreeformBookShell(
                 return true
             }
         }
-        if ((alt || meta) && event.keyCode == KeyEvent.KEYCODE_TAB) {
+        if (alt && !meta && event.keyCode == KeyEvent.KEYCODE_TAB) {
             stepNativeSwitcher(reverse = event.isShiftPressed)
+            return true
+        }
+        if (meta && !alt && event.keyCode == KeyEvent.KEYCODE_TAB) {
+            if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { bridge.focusDisplay(displayId) } } }
             return true
         }
         return false

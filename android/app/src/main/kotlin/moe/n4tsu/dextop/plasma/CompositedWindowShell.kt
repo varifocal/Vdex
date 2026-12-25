@@ -637,6 +637,9 @@ internal abstract class CompositedWindowShell(
 
     private var popup: View? = null
     private var popupKind: String? = null
+    private var popupScrim: View? = null
+    private var popupIsTopAttached: Boolean = false
+    private var popupIsBottomAttached: Boolean = false
     private var popupDismissedAt = 0L
     private var popupDismissedKind: String? = null
     /** Whether the shell overlay may take input focus; see [updateShellFocus]. */
@@ -881,6 +884,7 @@ internal abstract class CompositedWindowShell(
             // Only application composition is shared with the desktop shell.
             root.setBackgroundColor(AutoColors(palette).background)
         } else {
+            wallpaper.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             root.addView(wallpaper, FrameLayout.LayoutParams(-1, -1))
         }
         dim = View(displayContext).apply {
@@ -3053,7 +3057,7 @@ internal abstract class CompositedWindowShell(
             items += MenuItem("Move to desktop  ▸", Glyph.DESKTOP, separatorBefore = true, submenu = desktopSub)
         }
         items += MenuItem(t("nativePlasmaClose"), Glyph.CLOSE, separatorBefore = true) { close(window) }
-        val titleBottom = (window.frame.top + dp(38)).toFloat().coerceAtLeast(rawY)
+        val titleBottom = (window.frame.top + dp(38) - 10).toFloat().coerceAtLeast(0f)
         showMenu(items, rawX, titleBottom, kind = "window_menu", above = false, attachedTop = true)
     }
 
@@ -3105,7 +3109,7 @@ internal abstract class CompositedWindowShell(
         val distance = width.toFloat() * direction
         leaving.forEach { window ->
             val view = window.view
-            view.animate().translationX(-distance).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic)
+            view.animate().withLayer().translationX(-distance).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic)
                 .withEndAction {
                     if (!isShown(window)) {
                         view.visibility = View.INVISIBLE
@@ -3120,7 +3124,7 @@ internal abstract class CompositedWindowShell(
             view.visibility = View.VISIBLE
             view.alpha = 1f
             view.translationX = distance
-            view.animate().translationX(0f).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic).start()
+            view.animate().withLayer().translationX(0f).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic).start()
         }
         activeId = arriving.maxByOrNull { it.lastActivated }?.id ?: windows.firstOrNull { it.onAllDesktops && !it.minimized }?.id ?: -1
         arriving.maxByOrNull { it.lastActivated }?.view?.bringToFront()
@@ -3134,7 +3138,7 @@ internal abstract class CompositedWindowShell(
         if (window.desktop == desktop) return
         window.desktop = desktop
         if (desktop != currentDesktop) {
-            window.view.animate().alpha(0f).setDuration(settings.duration(PlasmaTheme.LONG_MS))
+            window.view.animate().withLayer().alpha(0f).setDuration(settings.duration(PlasmaTheme.LONG_MS))
                 .withEndAction {
                     if (!isShown(window)) {
                         window.view.visibility = View.INVISIBLE
@@ -3152,7 +3156,7 @@ internal abstract class CompositedWindowShell(
         windows.filter { isShown(it) }.forEach { window ->
             val view = window.view
             if (peeking) {
-                view.animate().alpha(0f).setDuration(settings.duration(PlasmaTheme.LONG_MS))
+                view.animate().withLayer().alpha(0f).setDuration(settings.duration(PlasmaTheme.LONG_MS))
                     .withEndAction { if (peeking) view.visibility = View.INVISIBLE }.start()
             } else {
                 view.visibility = View.VISIBLE
@@ -3791,9 +3795,11 @@ internal abstract class CompositedWindowShell(
             val shadow = ui.panelShadowPx
             val x = rawX.roundToInt()
             val y = rawY.roundToInt()
-            // Opens away from the nearer screen edges; cascade submenus left when near the right edge.
-            val toLeft = x > width - dp(360)
-            val openSubmenuLeft = toLeft || x > width - dp(580)
+            // Opens away from the nearer screen edges; flip submenu left whenever right space is tight and left has room.
+            val toLeft = x > width - dp(340)
+            val parentRight = if (toLeft) x else x + dp(260)
+            val parentLeft = if (toLeft) (x - dp(260)).coerceAtLeast(0) else x
+            val openSubmenuLeft = toLeft || ((width - parentRight) < dp(260) && parentLeft >= dp(220))
             val view = ui.menuView(
                 items = items,
                 attachedTop = attachedTop,
@@ -3822,28 +3828,57 @@ internal abstract class CompositedWindowShell(
     override fun dismissPopup() {
         dismissSubPopup()
         val frame = popup ?: return
+        val scrim = popupScrim
+        val wasTop = popupIsTopAttached
+        val wasBottom = popupIsBottomAttached
         popupDismissedKind = popupKind
         popupDismissedAt = SystemClock.uptimeMillis()
         popup = null
+        popupScrim = null
         popupKind = null
+        popupIsTopAttached = false
+        popupIsBottomAttached = false
         bookUi?.launcherOpen = false
         bookUi?.openPanel = null
         updateShellFocus()
         resumeGameCaptureAfterMenuIfNeeded()
-        val dur = settings.duration(150L)
+        // Remove only the old scrim immediately so clicks and newly opening menus are never blocked.
+        scrim?.let(popupLayer::removeView)
+        val dur = settings.duration(if (wasTop || wasBottom) 190L else 150L)
         if (dur > 0L && settings.performanceMode.expressiveMotion) {
-            frame.animate().cancel()
-            frame.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).translationY(dp(8).toFloat())
-                .setDuration(dur)
-                .setInterpolator(M3ExpressiveMotion.emphasizedAccelerate)
-                // Only this popup: a menu item that opens another popup (settings) shows it before
-                // the menu has faded out, and clearing the layer here closed it at once.
-                .withEndAction { popupLayer.removeView(frame) }.start()
+            val animTarget = (frame as? ViewGroup)?.getChildAt(0) ?: frame
+            animTarget.animate().cancel()
+            when {
+                wasBottom -> {
+                    val h = animTarget.height.takeIf { it > 0 }?.toFloat() ?: dp(480).toFloat()
+                    animTarget.animate()
+                        .translationY(h)
+                        .setDuration(dur)
+                        .setInterpolator(M3ExpressiveMotion.emphasizedAccelerate)
+                        .withEndAction { popupLayer.removeView(frame) }
+                        .start()
+                }
+                wasTop -> {
+                    val h = animTarget.height.takeIf { it > 0 }?.toFloat() ?: dp(320).toFloat()
+                    animTarget.animate()
+                        .translationY(-h)
+                        .setDuration(dur)
+                        .setInterpolator(M3ExpressiveMotion.emphasizedAccelerate)
+                        .withEndAction { popupLayer.removeView(frame) }
+                        .start()
+                }
+                else -> {
+                    animTarget.animate()
+                        .alpha(0f).scaleX(0.94f).scaleY(0.94f)
+                        .setDuration(dur)
+                        .setInterpolator(M3ExpressiveMotion.emphasizedAccelerate)
+                        .withEndAction { popupLayer.removeView(frame) }
+                        .start()
+                }
+            }
         } else {
             popupLayer.removeView(frame)
         }
-        // Remove the scrim immediately so the next click reaches the desktop.
-        (0 until popupLayer.childCount).map { popupLayer.getChildAt(it) }.filter { it !== frame }.forEach(popupLayer::removeView)
     }
 
     private fun dismissPopupImmediately() {
@@ -3851,7 +3886,10 @@ internal abstract class CompositedWindowShell(
         subScrim = null
         popupLayer.removeAllViews()
         popup = null
+        popupScrim = null
         popupKind = null
+        popupIsTopAttached = false
+        popupIsBottomAttached = false
         bookUi?.launcherOpen = false
         bookUi?.openPanel = null
     }
@@ -3915,12 +3953,21 @@ internal abstract class CompositedWindowShell(
         centerX: Int? = null,
         width: Int? = null,
     ) {
-        dismissPopupImmediately()
+        // Animate any open popup out in reverse rather than snapping it out of existence.
+        dismissPopup()
         hideTooltip()
         // Any Book popup (App Menu, QS Panel, Snap, etc.) immediately takes focus and pauses Game Capture.
         pauseGameCaptureForMenu()
         focusedInputDisplayId = -1
         if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { bridge.focusDisplay(displayId) } } }
+
+        val isTopAttached = kind == "window_menu"
+        val isBottomAttached = top == null && !isTopAttached
+        val wrapper = FrameLayout(displayContext).apply {
+            clipChildren = true
+            clipToPadding = true
+            addView(content, FrameLayout.LayoutParams(width ?: -2, -2))
+        }
 
         val scrim = View(displayContext)
         scrim.setOnTouchListener { _, event ->
@@ -3931,7 +3978,7 @@ internal abstract class CompositedWindowShell(
         scrim.setOnHoverListener { _, _ -> true }
         scrim.setOnGenericMotionListener { _, _ -> true }
         popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
-        popupLayer.addView(content, FrameLayout.LayoutParams(width ?: -2, -2).apply {
+        popupLayer.addView(wrapper, FrameLayout.LayoutParams(width ?: -2, -2).apply {
             gravity = (if (top != null) Gravity.TOP else Gravity.BOTTOM) or when {
                 left != null -> Gravity.START
                 right != null -> Gravity.END
@@ -3945,8 +3992,11 @@ internal abstract class CompositedWindowShell(
             bottomMargin = bottom ?: 0
         })
         popupLayer.bringToFront()
-        popup = content
+        popup = wrapper
+        popupScrim = scrim
         popupKind = kind
+        popupIsTopAttached = isTopAttached
+        popupIsBottomAttached = isBottomAttached
         updateShellFocus()
         val dur = settings.duration(180L)
         if (dur > 0L && settings.performanceMode.expressiveMotion) {
@@ -4274,7 +4324,7 @@ internal abstract class CompositedWindowShell(
     // endregion
 
     // region switcher & keyboard
-    private fun switcherCandidates() = windows.filter { !it.closing }
+    private fun switcherCandidates() = windows.filter { !it.closing && (it.onAllDesktops || it.desktop == currentDesktop) }
         .sortedByDescending { it.lastActivated }
 
     private fun showSwitcher(reverse: Boolean) {
@@ -4490,7 +4540,17 @@ internal abstract class CompositedWindowShell(
             // Every key combination goes to the active window, Linux or Android,
             // exactly as typed. Plasma only reacts to the Meta (Dextop) key.
             val handled = when {
-                (alt || meta) && code == KeyEvent.KEYCODE_TAB -> {
+                meta && !alt && code == KeyEvent.KEYCODE_TAB -> {
+                    val count = desktopCount().coerceAtLeast(1)
+                    if (count > 1) {
+                        val next = (currentDesktop + if (shift) count - 1 else 1) % count
+                        switchDesktop(next)
+                    } else {
+                        toggleOverview()
+                    }
+                    true
+                }
+                alt && !meta && code == KeyEvent.KEYCODE_TAB -> {
                     val view = switcher
                     if (view == null) {
                         if (!switcherRequested) showSwitcher(shift)

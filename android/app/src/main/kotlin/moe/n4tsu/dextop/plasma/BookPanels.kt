@@ -154,10 +154,19 @@ internal class WifiState(private val host: BookHost) {
     fun scan() {
         host.background {
             val status = runCatching { host.controls.networkStatus() }.getOrNull()
-            val list = if (status?.wifiEnabled == false) emptyList() else runCatching { host.controls.scanWifi() }.getOrDefault(emptyList())
+            val wifiOn = status?.wifiEnabled ?: enabled
+            val immediate = if (!wifiOn) emptyList() else runCatching { host.controls.scanWifi(waitForResults = false) }.getOrDefault(emptyList())
             main.post {
-                enabled = status?.wifiEnabled ?: enabled
-                networks = list
+                enabled = wifiOn
+                networks = immediate
+            }
+            if (wifiOn) {
+                val fresh = runCatching { host.controls.scanWifi(waitForResults = true) }.getOrNull()
+                if (fresh != null) {
+                    main.post {
+                        if (enabled) networks = fresh
+                    }
+                }
             }
         }
     }
@@ -611,52 +620,117 @@ internal class BookPanels(private val context: Context, private val host: BookHo
 
     @Composable
     fun QuickSettings(notifications: List<DextopNotification> = emptyList()) {
-        // Keep volume and brightness sliders dynamically synced with hardware keys & system changes while QS is open.
+        // Live OEM-grade system sync while QS is open: battery/charger, Wi-Fi, Bluetooth, DND, airplane, battery saver, auto-rotate, volume, brightness.
         DisposableEffect(Unit) {
-            val volReceiver = object : BroadcastReceiver() {
+            var lastSysRefreshAt = 0L
+            val sysReceiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
-                    if (android.os.SystemClock.uptimeMillis() - lastVolumeApplyAt < 250L) return
-                    val live = host.controls.streamVolume(AudioManager.STREAM_MUSIC).level
-                    volume = live
-                    if (page == "sound") {
-                        host.background {
-                            val list = runCatching { host.controls.streams.map { host.controls.streamVolume(it) } }.getOrNull()
-                            if (list != null) main.post { streams = list }
+                    val action = intent?.action ?: return
+                    when (action) {
+                        "android.media.VOLUME_CHANGED_ACTION" -> {
+                            if (android.os.SystemClock.uptimeMillis() - lastVolumeApplyAt < 250L) return
+                            volume = host.controls.streamVolume(AudioManager.STREAM_MUSIC).level
+                            if (page == "sound") {
+                                host.background {
+                                    val list = runCatching { host.controls.streams.map { host.controls.streamVolume(it) } }.getOrNull()
+                                    if (list != null) main.post { streams = list }
+                                }
+                            }
+                        }
+                        Intent.ACTION_BATTERY_CHANGED,
+                        Intent.ACTION_POWER_CONNECTED,
+                        Intent.ACTION_POWER_DISCONNECTED -> {
+                            if (action == Intent.ACTION_BATTERY_CHANGED) {
+                                val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                                val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                                val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+                                val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
+                                val charging = plugged != 0 || status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL
+                                val pct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else power?.batteryPercent ?: 0
+                                power?.let { cur ->
+                                    power = cur.copy(batteryPercent = pct, charging = charging)
+                                }
+                            } else {
+                                val pluggedNow = action == Intent.ACTION_POWER_CONNECTED
+                                power?.let { cur -> power = cur.copy(charging = pluggedNow) }
+                            }
+                            host.background {
+                                val p = runCatching { host.controls.powerStatus() }.getOrNull() ?: return@background
+                                main.post {
+                                    power = p
+                                    host.refreshTray()
+                                }
+                            }
+                        }
+                        android.net.wifi.WifiManager.SCAN_RESULTS_AVAILABLE_ACTION -> {
+                            if (page == "internet") wifi.scan()
+                        }
+                        else -> {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (now - lastSysRefreshAt < 180L) return
+                            lastSysRefreshAt = now
+                            loadQuickSettings(page)
+                            if (page == "internet" && (action == android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION || action == android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION)) {
+                                wifi.scan()
+                            }
+                            host.refreshTray()
                         }
                     }
                 }
             }
-            val brightObserver = object : ContentObserver(main) {
+            val sysObserver = object : ContentObserver(main) {
                 override fun onChange(selfChange: Boolean) {
-                    if (android.os.SystemClock.uptimeMillis() - lastBrightnessApplyAt < 250L) return
                     host.background {
-                        val p = runCatching { host.controls.powerStatus() }.getOrNull() ?: return@background
-                        main.post { power = p }
+                        val p = if (android.os.SystemClock.uptimeMillis() - lastBrightnessApplyAt >= 250L) {
+                            runCatching { host.controls.powerStatus() }.getOrNull()
+                        } else null
+                        val rot = runCatching { host.controls.autoRotateEnabled() }.getOrNull()
+                        main.post {
+                            if (p != null) power = p
+                            if (rot != null) autoRotate = rot
+                        }
                     }
                 }
             }
+            val filter = IntentFilter().apply {
+                addAction("android.media.VOLUME_CHANGED_ACTION")
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                addAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)
+                addAction(android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION)
+                addAction(android.net.wifi.WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
+                addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+                addAction(android.bluetooth.BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
+                addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                addAction(android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+                addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+            }
             runCatching {
-                context.registerReceiver(
-                    volReceiver,
-                    IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
-                    Context.RECEIVER_EXPORTED,
-                )
+                context.registerReceiver(sysReceiver, filter, Context.RECEIVER_EXPORTED)
             }
             runCatching {
                 context.contentResolver.registerContentObserver(
                     Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
                     false,
-                    brightObserver,
+                    sysObserver,
                 )
                 context.contentResolver.registerContentObserver(
                     Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE),
                     false,
-                    brightObserver,
+                    sysObserver,
+                )
+                context.contentResolver.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION),
+                    false,
+                    sysObserver,
                 )
             }
             onDispose {
-                runCatching { context.unregisterReceiver(volReceiver) }
-                runCatching { context.contentResolver.unregisterContentObserver(brightObserver) }
+                runCatching { context.unregisterReceiver(sysReceiver) }
+                runCatching { context.contentResolver.unregisterContentObserver(sysObserver) }
             }
         }
         val panelWidth by animateDpAsState(
@@ -2124,14 +2198,33 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         var hovered by remember { mutableStateOf(false) }
         val interaction = remember { MutableInteractionSource() }
         val iconBounce = remember { Animatable(1f) }
+        val iconSpin = remember { Animatable(0f) }
+        val iconShake = remember { Animatable(0f) }
         var didInitBounce by remember { mutableStateOf(false) }
         LaunchedEffect(on) {
             if (!didInitBounce) {
                 didInitBounce = true
                 return@LaunchedEffect
             }
-            iconBounce.snapTo(0.76f)
-            iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
+            when (symbol) {
+                "screen_rotation" -> {
+                    iconSpin.snapTo(if (on) -180f else 180f)
+                    iconSpin.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 420f))
+                }
+                "dark_mode", "nightlight", "bedtime", "contrast" -> {
+                    iconSpin.snapTo(if (on) -360f else 360f)
+                    iconSpin.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 360f))
+                }
+                "do_not_disturb_on", "notifications_off", "mic_off", "videocam_off" -> {
+                    for (dx in floatArrayOf(-5f, 5f, -3.5f, 3.5f, 0f)) {
+                        iconShake.animateTo(dx, tween(42))
+                    }
+                }
+                else -> {
+                    iconBounce.snapTo(0.74f)
+                    iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
+                }
+            }
         }
         // AOSP Android 17 QPR2 TileDefaults: inactive pill (28dp) -> active squircle (16dp).
         val tileCorner by animateDpAsState(
@@ -2201,7 +2294,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     .combinedClickable(onClick = onIcon, onLongClick = onLongClick),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.graphicsLayer { scaleX = iconBounce.value; scaleY = iconBounce.value }) {
+                Box(Modifier.graphicsLayer {
+                    scaleX = iconBounce.value
+                    scaleY = iconBounce.value
+                    rotationZ = iconSpin.value
+                    translationX = iconShake.value
+                }) {
                     Sym(symbol, badgeFg, 22.dp, filled = on)
                 }
             }
@@ -2231,14 +2329,33 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         var hovered by remember { mutableStateOf(false) }
         val interaction = remember { MutableInteractionSource() }
         val iconBounce = remember { Animatable(1f) }
+        val iconSpin = remember { Animatable(0f) }
+        val iconShake = remember { Animatable(0f) }
         var didInitBounce by remember { mutableStateOf(false) }
         LaunchedEffect(tile.on) {
             if (!didInitBounce) {
                 didInitBounce = true
                 return@LaunchedEffect
             }
-            iconBounce.snapTo(0.74f)
-            iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
+            when (tile.symbol) {
+                "screen_rotation" -> {
+                    iconSpin.snapTo(if (tile.on) -180f else 180f)
+                    iconSpin.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 420f))
+                }
+                "dark_mode", "nightlight", "bedtime", "contrast" -> {
+                    iconSpin.snapTo(if (tile.on) -360f else 360f)
+                    iconSpin.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 360f))
+                }
+                "do_not_disturb_on", "notifications_off", "mic_off", "videocam_off" -> {
+                    for (dx in floatArrayOf(-5f, 5f, -3.5f, 3.5f, 0f)) {
+                        iconShake.animateTo(dx, tween(42))
+                    }
+                }
+                else -> {
+                    iconBounce.snapTo(0.74f)
+                    iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
+                }
+            }
         }
         // AOSP Android 17 QPR2 TileDefaults: circle/pill (28dp) -> active squircle (16dp).
         val corner by animateDpAsState(
@@ -2282,7 +2399,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.graphicsLayer { scaleX = iconBounce.value; scaleY = iconBounce.value }) {
+            Box(Modifier.graphicsLayer {
+                scaleX = iconBounce.value
+                scaleY = iconBounce.value
+                rotationZ = iconSpin.value
+                translationX = iconShake.value
+            }) {
                 Sym(tile.symbol, fg, 24.dp, filled = tile.on)
             }
         }
@@ -2349,6 +2471,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     @Composable
     private fun BluetoothPage() {
         val colors = MaterialTheme.colorScheme
+        var busyAddress by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(Unit) { loadQuickSettings("bluetooth") }
         val on = network?.bluetoothEnabled ?: false
         val connected = bluetoothDevices.filter { it.connected }
@@ -2378,13 +2501,35 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     connected.forEachIndexed { idx, dev ->
                         val shape = RoundedCornerShape(if (idx == 0) 20.dp else 4.dp, if (idx == 0) 20.dp else 4.dp, if (idx == connected.lastIndex) 20.dp else 4.dp, if (idx == connected.lastIndex) 20.dp else 4.dp)
-                        val sub = buildList {
+                        val isBusy = busyAddress != null && busyAddress == dev.address
+                        val sub = if (isBusy) "Disconnecting..." else buildList {
                             add(if (dev.activeAudio) "Active audio" else "Connected")
                             dev.batteryPercent?.let { add("$it% battery") }
                         }.joinToString(" · ")
                         Row(
                             Modifier.fillMaxWidth().clip(shape).background(colors.primaryContainer)
-                                .clickable { host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                                .clickable {
+                                    if (dev.address.isNotBlank()) {
+                                        busyAddress = dev.address
+                                        host.background {
+                                            val ok = host.controls.connectBluetoothDevice(dev.address, connect = false)
+                                            android.os.SystemClock.sleep(600L)
+                                            main.post {
+                                                busyAddress = null
+                                                if (!ok) {
+                                                    host.closePanel()
+                                                    host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                                } else {
+                                                    loadQuickSettings("bluetooth")
+                                                    host.refreshTray()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        host.closePanel()
+                                        host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                    }
+                                }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2408,12 +2553,34 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 Text("Paired devices", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     paired.forEachIndexed { idx, dev ->
+                        val isBusy = busyAddress != null && busyAddress == dev.address
                         BookListItem(
                             dev.name,
-                            dev.address.ifBlank { "Saved device" },
+                            if (isBusy) "Connecting..." else dev.address.ifBlank { "Saved device" },
                             dev.symbol,
                             RoundedCornerShape(if (idx == 0) 20.dp else 4.dp, if (idx == 0) 20.dp else 4.dp, if (idx == paired.lastIndex) 20.dp else 4.dp, if (idx == paired.lastIndex) 20.dp else 4.dp),
-                            onClick = { host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
+                            onClick = {
+                                if (dev.address.isNotBlank()) {
+                                    busyAddress = dev.address
+                                    host.background {
+                                        val ok = host.controls.connectBluetoothDevice(dev.address, connect = true)
+                                        android.os.SystemClock.sleep(800L)
+                                        main.post {
+                                            busyAddress = null
+                                            if (!ok) {
+                                                host.closePanel()
+                                                host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                            } else {
+                                                loadQuickSettings("bluetooth")
+                                                host.refreshTray()
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    host.closePanel()
+                                    host.openSystemSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                }
+                            },
                         )
                     }
                 }

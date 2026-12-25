@@ -1018,7 +1018,9 @@ internal class BookUi(
     ) {
         val colors = MaterialTheme.colorScheme
         var activeSubmenuItem by remember(items) { mutableStateOf<MenuItem?>(null) }
-        val borderColor = colors.outlineVariant.copy(alpha = 0.45f)
+        val itemTopsPx = remember(items) { androidx.compose.runtime.mutableStateMapOf<MenuItem, Int>() }
+        var parentHeightPx by remember { mutableStateOf(0) }
+        var subHeightPx by remember { mutableStateOf(0) }
         val entrance = remember { androidx.compose.animation.core.Animatable(0f) }
         LaunchedEffect(Unit) {
             entrance.animateTo(1f, tween(210, easing = AospEasings.EmphasizedDecelerate))
@@ -1078,7 +1080,17 @@ internal class BookUi(
                         else -> colors.onSurfaceVariant
                     }
                     Row(
-                        Modifier.fillMaxWidth().height(42.dp).padding(horizontal = 8.dp)
+                        Modifier.fillMaxWidth().height(42.dp)
+                            .then(
+                                if (!isSub) {
+                                    Modifier.onGloballyPositioned { coords ->
+                                        itemTopsPx[item] = coords.positionInParent().y.roundToInt()
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 8.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(rowBg)
                             .pointerButtons(onHover = { inside ->
@@ -1116,27 +1128,35 @@ internal class BookUi(
                                 Sym("check", colors.onPrimaryContainer, 15.dp)
                             }
                         } else if (isSubmenu) {
-                            Sym("chevron_right", iconColor, 18.dp)
+                            Sym(if (openSubmenuLeft) "chevron_left" else "chevron_right", iconColor, 18.dp)
                         }
                     }
                 }
             }
         }
 
+        // Align adjacent submenu top directly at the hovered button's top, and round any corner
+        // that does not physically touch the parent menu (zero floating 90-degree corners).
+        val subTopPx = activeSubmenuItem?.let { itemTopsPx[it] }?.coerceAtLeast(0) ?: 0
+        val innerTopTouches = parentHeightPx > 0 && subTopPx in 0 until parentHeightPx
+        val innerBottomTouches = parentHeightPx > 0 && subHeightPx > 0 && (subTopPx + subHeightPx) <= parentHeightPx
+        val innerTopRadius = if (innerTopTouches) 0.dp else 18.dp
+        val innerBottomRadius = if (innerBottomTouches) 0.dp else 18.dp
         val subShape = RoundedCornerShape(
-            topStart = if (openSubmenuLeft) 20.dp else 0.dp,
-            bottomStart = if (openSubmenuLeft) 20.dp else 0.dp,
-            topEnd = if (openSubmenuLeft) 0.dp else 20.dp,
-            bottomEnd = if (openSubmenuLeft) 0.dp else 20.dp,
+            topStart = if (openSubmenuLeft) 18.dp else innerTopRadius,
+            bottomStart = if (openSubmenuLeft) 18.dp else innerBottomRadius,
+            topEnd = if (openSubmenuLeft) innerTopRadius else 18.dp,
+            bottomEnd = if (openSubmenuLeft) innerBottomRadius else 18.dp,
         )
 
         @Composable
         fun SideSubmenu() {
             AnimatedVisibility(
                 visible = activeSubmenuItem != null,
+                modifier = Modifier.offset { IntOffset(0, subTopPx) },
                 enter = fadeIn(tween(140)) + androidx.compose.animation.expandHorizontally(
                     expandFrom = if (openSubmenuLeft) Alignment.End else Alignment.Start,
-                    animationSpec = tween(210, easing = AospEasings.EmphasizedDecelerate),
+                    animationSpec = tween(200, easing = AospEasings.EmphasizedDecelerate),
                 ),
                 exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkHorizontally(
                     shrinkTowards = if (openSubmenuLeft) Alignment.End else Alignment.Start,
@@ -1146,7 +1166,7 @@ internal class BookUi(
                 activeSubmenuItem?.let { parent ->
                     Surface(
                         Modifier.widthIn(min = 220.dp, max = 300.dp)
-                            .sideAttachedBorder(20.dp, borderColor, attachRight = openSubmenuLeft)
+                            .onGloballyPositioned { subHeightPx = it.size.height }
                             .blockPointer(),
                         shape = subShape,
                         color = colors.surfaceContainer,
@@ -1159,11 +1179,8 @@ internal class BookUi(
             }
         }
 
-        val mainShape = if (attachedTop) {
-            RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
-        } else {
-            RoundedCornerShape(22.dp)
-        }
+        // All 4 corners rounded, zero border lines.
+        val mainShape = RoundedCornerShape(18.dp)
 
         Row(
             modifier = if (attachedTop) {
@@ -1182,10 +1199,7 @@ internal class BookUi(
             if (openSubmenuLeft) SideSubmenu()
             Surface(
                 Modifier.widthIn(min = 236.dp, max = 320.dp)
-                    .then(
-                        if (attachedTop) Modifier
-                        else Modifier.border(1.dp, borderColor, mainShape),
-                    )
+                    .onGloballyPositioned { parentHeightPx = it.size.height }
                     .blockPointer(),
                 shape = mainShape,
                 color = colors.surfaceContainer,
@@ -2260,7 +2274,7 @@ internal class BookUi(
                                     ),
                                 )
                                 BookIconButton(
-                                    if (expanded) "close_fullscreen" else "open_in_full",
+                                    if (expanded) "expand_more" else "expand_less",
                                     onClick = {
                                         expanded = !expanded
                                         BookStore.setFlag(context, BookStore.LAUNCHER_EXPANDED, expanded)
@@ -2280,8 +2294,8 @@ internal class BookUi(
                                 ) {
                                     listOf(
                                         Triple("all", "apps", "All apps (${allSorted.size})"),
-                                        Triple("pinned", "push_pin", "Pinned (${launcherPinned.size})"),
-                                        Triple("running", "layers", "Running (${runningPkgs.size})"),
+                                        Triple("pinned", "keep", "Pinned (${launcherPinned.size})"),
+                                        Triple("running", "filter_none", "Running (${runningPkgs.size})"),
                                     ).forEach { (id, sym, label) ->
                                         val selectedTab = filterTab == id
                                         val chipBg by androidx.compose.animation.animateColorAsState(
@@ -2355,8 +2369,8 @@ internal class BookUi(
                                         Sym(
                                             when {
                                                 query.isNotBlank() -> "search_off"
-                                                filterTab == "pinned" -> "push_pin"
-                                                filterTab == "running" -> "layers"
+                                                filterTab == "pinned" -> "keep"
+                                                filterTab == "running" -> "filter_none"
                                                 else -> "apps"
                                             },
                                             colors.onSurfaceVariant,
@@ -2390,7 +2404,7 @@ internal class BookUi(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                Sym("push_pin", colors.primary, 14.dp, filled = true)
+                                                Sym("keep", colors.primary, 14.dp, filled = true)
                                                 Text("Pinned", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                             }
                                         }
@@ -2457,60 +2471,6 @@ internal class BookUi(
                             }
                         }
 
-                        // AOSP SystemUI Footer Bar (matches QS Panel footer language)
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .background(colors.surfaceContainerLow)
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                Modifier.weight(1f).clip(CircleShape).background(colors.surfaceContainerHigh)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Sym("smartphone", colors.onSurfaceVariant, 16.dp)
-                                Text(
-                                    android.os.Build.MODEL,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            BookIconButton(
-                                "settings",
-                                onClick = {
-                                    launcher.dismissPopup()
-                                    host.openBookSettings()
-                                },
-                                size = 38.dp,
-                                container = colors.surfaceContainerHighest,
-                                tint = colors.onSurface,
-                            )
-                            BookIconButton(
-                                "lock",
-                                onClick = {
-                                    launcher.dismissPopup()
-                                    host.leave(LeaveAction.LOCK)
-                                },
-                                size = 38.dp,
-                                container = colors.surfaceContainerHighest,
-                                tint = colors.onSurface,
-                            )
-                            BookIconButton(
-                                "power_settings_new",
-                                onClick = {
-                                    launcher.dismissPopup()
-                                    host.leave(LeaveAction.SHOW_DIALOG)
-                                },
-                                size = 38.dp,
-                                container = colors.primaryContainer,
-                                tint = colors.onPrimaryContainer,
-                            )
-                        }
                     }
                 }
             }
@@ -2580,7 +2540,7 @@ internal class BookUi(
                             .border(1.5.dp, colors.surfaceContainer, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Sym("push_pin", colors.onPrimaryContainer, 11.dp, filled = true)
+                        Sym("keep", colors.onPrimaryContainer, 11.dp, filled = true)
                     }
                 }
             }

@@ -209,4 +209,13 @@ class BookUiAuditScreenshotTest {
             )
         }
     }
+
+    @Test
+    fun renderQsBluetoothDark() {
+        val panels = BookPanels(context, fakeHost())
+        panels.loadQuickSettings("bluetooth")
+        renderPng("book_09_qs_bluetooth_dark.png", dark = true) {
+            panels.QuickSettings(sampleNotifications())
+        }
+    }
 }

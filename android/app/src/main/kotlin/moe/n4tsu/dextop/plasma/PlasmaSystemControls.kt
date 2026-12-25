@@ -129,32 +129,74 @@ internal class PlasmaSystemControls(
                 )
             }
         }
-        if (byKey.values.none { !it.activeAudio }) {
-            runCatching {
-                val dump = run("dumpsys", "bluetooth_manager") ?: return@runCatching
-                val bondedRegex = Regex("([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\\s+\\[[^\\]]*\\]\\s+(.+)")
-                var inBonded = false
-                for (rawLine in dump.lineSequence()) {
-                    val line = rawLine.trim()
-                    if (line.startsWith("Bonded devices", ignoreCase = true)) { inBonded = true; continue }
-                    if (inBonded && line.isEmpty()) { inBonded = false; continue }
-                    if (inBonded) {
-                        val m = bondedRegex.find(line) ?: continue
-                        val addr = m.groupValues[1].uppercase()
-                        val name = m.groupValues[2].trim()
-                        val key = addr
-                        val existing = byKey[key] ?: byKey[name.lowercase()]
-                        if (existing != null) {
-                            byKey.remove(name.lowercase())
-                            byKey[key] = existing.copy(name = name, address = addr)
-                        } else {
-                            byKey[key] = BluetoothDeviceInfo(name = name, address = addr, connected = false)
-                        }
+        // Always query dumpsys bluetooth_manager via Shizuku so ALL bonded/connected stock ROM devices
+        // show up immediately even when BLUETOOTH_CONNECT is restricted or activeAudio is already populated.
+        runCatching {
+            val dump = run("dumpsys", "bluetooth_manager") ?: return@runCatching
+            val bondedRegex = Regex("([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\\s+(?:\\[[^\\]]*\\]\\s+)?(.+)")
+            val connectedAddrs = mutableSetOf<String>()
+            var inBonded = false
+            for (rawLine in dump.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.contains("Connected", ignoreCase = true) || line.contains("mActiveDevice", ignoreCase = true)) {
+                    Regex("([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})").findAll(line).forEach {
+                        connectedAddrs += it.groupValues[1].uppercase()
+                    }
+                }
+                if (line.startsWith("Bonded devices", ignoreCase = true) || line.startsWith("mBondedDevices", ignoreCase = true)) {
+                    inBonded = true
+                    continue
+                }
+                if (inBonded && (line.isEmpty() || line.startsWith("Adapter") || line.startsWith("Profile") || line.endsWith(":"))) {
+                    inBonded = false
+                    continue
+                }
+                if (inBonded) {
+                    val m = bondedRegex.find(line) ?: continue
+                    val addr = m.groupValues[1].uppercase()
+                    val name = m.groupValues[2].trim().removePrefix("[").removeSuffix("]").trim()
+                    if (name.isBlank()) continue
+                    val existing = byKey[addr] ?: byKey[name.lowercase()]
+                    val isConn = (existing?.connected == true) || (addr in connectedAddrs)
+                    if (existing != null) {
+                        byKey.remove(name.lowercase())
+                        byKey[addr] = existing.copy(name = name, address = addr, connected = isConn)
+                    } else {
+                        byKey[addr] = BluetoothDeviceInfo(name = name, address = addr, connected = isConn)
                     }
                 }
             }
+            for (addr in connectedAddrs) {
+                byKey[addr]?.let { if (!it.connected) byKey[addr] = it.copy(connected = true) }
+            }
         }
-        return byKey.values.sortedWith(compareByDescending<BluetoothDeviceInfo> { it.connected }.thenBy { it.name.lowercase() })
+        return byKey.values.sortedWith(
+            compareByDescending<BluetoothDeviceInfo> { it.connected }
+                .thenByDescending { it.activeAudio }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    /** Attempts to connect or disconnect a paired Bluetooth device via BluetoothAdapter reflection or shell. */
+    @android.annotation.SuppressLint("MissingPermission")
+    fun connectBluetoothDevice(address: String, connect: Boolean): Boolean {
+        if (address.isBlank()) return false
+        val invoked = runCatching {
+            val bm = context.getSystemService(android.bluetooth.BluetoothManager::class.java)
+            val adapter = bm?.adapter ?: return@runCatching false
+            val device = adapter.getRemoteDevice(address)
+            val methodName = if (connect) "connect" else "disconnect"
+            val m = device.javaClass.methods.firstOrNull { it.name == methodName && it.parameterCount == 0 }
+            if (m != null) {
+                val res = m.invoke(device)
+                (res as? Boolean) ?: true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (invoked) return true
+        val verb = if (connect) "connect" else "disconnect"
+        return run("cmd", "bluetooth_manager", verb, address)?.contains("error", ignoreCase = true) == false
     }
 
     data class WifiNetwork(
@@ -275,24 +317,39 @@ internal class PlasmaSystemControls(
         )
     }
 
-    /** Requests a scan, then returns visible networks strongest first, one row per SSID. */
-    fun scanWifi(waitForResults: Boolean = true): List<WifiNetwork> {
-        run("cmd", "wifi", "start-scan")
-        if (waitForResults) SystemClock.sleep(2_500L)
+    /** Returns visible and saved Wi-Fi networks immediately when [waitForResults] is false, or after a fresh scan when true. */
+    fun scanWifi(waitForResults: Boolean = false): List<WifiNetwork> {
+        if (waitForResults) {
+            run("cmd", "wifi", "start-scan")
+            SystemClock.sleep(1_800L)
+        }
         val connected = wifiConnection()?.ssid
         val saved = run("cmd", "wifi", "list-networks").orEmpty().lineSequence().drop(1).mapNotNull { line ->
-            Regex("^\\s*\\d+\\s+(.+?)\\s{2,}\\S+\\s*$").find(line)?.groupValues?.get(1)
-        }.toSet()
+            Regex("^\\s*\\d+\\s+(.+?)\\s{2,}\\S+\\s*$").find(line)?.groupValues?.get(1)?.trim()
+        }.filter { it.isNotEmpty() }.toSet()
         val results = run("cmd", "wifi", "list-scan-results").orEmpty().lineSequence().drop(1).mapNotNull { line ->
-            // BSSID  Frequency  RSSI(...)  Age  SSID  [Flags]
             val match = Regex("^\\s*\\S+\\s+\\d+\\s+(-?\\d+)\\S*\\s+[\\d.]+\\s+(.*?)\\s+(\\[.*)$").find(line)
                 ?: return@mapNotNull null
             val ssid = match.groupValues[2].trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val rssi = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
             WifiNetwork(ssid, rssiLevel(rssi), security(match.groupValues[3]), ssid in saved, ssid == connected)
+        }.groupBy { it.ssid }.values.map { group -> group.maxBy { it.level } }.toMutableList()
+        val seen = results.map { it.ssid }.toMutableSet()
+        if (!connected.isNullOrBlank() && connected !in seen) {
+            results += WifiNetwork(connected, 1f, "wpa2", saved = true, connected = true)
+            seen += connected
         }
-        return results.groupBy { it.ssid }.values.map { group -> group.maxBy { it.level } }
-            .sortedWith(compareByDescending<WifiNetwork> { it.connected }.thenByDescending { it.saved }.thenByDescending { it.level })
+        for (s in saved) {
+            if (s !in seen) {
+                results += WifiNetwork(s, 0.25f, "wpa2", saved = true, connected = false)
+                seen += s
+            }
+        }
+        return results.sortedWith(
+            compareByDescending<WifiNetwork> { it.connected }
+                .thenByDescending { it.saved }
+                .thenByDescending { it.level },
+        )
     }
 
     private fun security(flags: String): String = when {

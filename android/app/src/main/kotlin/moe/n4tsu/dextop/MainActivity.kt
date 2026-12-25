@@ -255,7 +255,7 @@ open class MainActivity : ComponentActivity() {
                     if (showExperimentalNativeDialog) {
                         AlertDialog(
                             onDismissRequest = { showExperimentalNativeDialog = false },
-                            icon = { Sym("science", MaterialTheme.colorScheme.primary, 28.dp, filled = true) },
+                            icon = { Sym("auto_awesome", MaterialTheme.colorScheme.primary, 28.dp, filled = true) },
                             title = { Text("Book Native is experimental") },
                             text = {
                                 Text(
@@ -756,7 +756,7 @@ open class MainActivity : ComponentActivity() {
                                                     BookListItem(
                                                         title = "90 Hz virtual desktop",
                                                         summary = "Runs apps in resizable desktop windows with hardware keyboard and mouse support.",
-                                                        symbol = "speed",
+                                                        symbol = "trending_up",
                                                         shape = shape,
                                                         onClick = {},
                                                     ) {}
@@ -796,7 +796,7 @@ open class MainActivity : ComponentActivity() {
                                                     SetupStepRow(
                                                         title = "Install Shizuku",
                                                         summary = if (shizukuInstalled) "Installed" else "Install Shizuku to enable non-root shell access",
-                                                        symbol = "download",
+                                                        symbol = "open_in_new",
                                                         done = shizukuInstalled,
                                                         actionLabel = "Get",
                                                         shape = shape,
@@ -826,7 +826,7 @@ open class MainActivity : ComponentActivity() {
                                                     SetupStepRow(
                                                         title = "Authorize Vdex",
                                                         summary = if (shizukuOk) "Authorized" else "Allow Vdex to talk to Shizuku",
-                                                        symbol = "key",
+                                                        symbol = "vpn_key",
                                                         done = shizukuOk,
                                                         actionLabel = "Grant",
                                                         shape = shape,
@@ -903,7 +903,7 @@ open class MainActivity : ComponentActivity() {
 
                                     else -> {
                                         SetupHeroHeader(
-                                            symbol = "swipe",
+                                            symbol = "swap_horiz",
                                             title = "Desktop controls",
                                             subtitle = "Quick reference for touch, trackpad, and keyboard shortcuts.",
                                         )
@@ -914,7 +914,7 @@ open class MainActivity : ComponentActivity() {
                                                     BookListItem(
                                                         title = "Three-finger edge swipe",
                                                         summary = "Swipe inward from the left edge (landscape) or top edge (portrait) to open the Vdex control panel.",
-                                                        symbol = "swipe",
+                                                        symbol = "swap_horiz",
                                                         shape = shape,
                                                         onClick = {},
                                                     ) {}
@@ -923,7 +923,7 @@ open class MainActivity : ComponentActivity() {
                                                     BookListItem(
                                                         title = "Two-finger tap & scroll",
                                                         summary = "Tap with two fingers to right-click; drag with two fingers to scroll.",
-                                                        symbol = "mouse",
+                                                        symbol = "open_with",
                                                         shape = shape,
                                                         onClick = {},
                                                     ) {}
@@ -941,7 +941,7 @@ open class MainActivity : ComponentActivity() {
                                                     BookListItem(
                                                         title = "Alt + Tab",
                                                         summary = "Pulls focus to the desktop from any display and opens the unified window switcher.",
-                                                        symbol = "layers",
+                                                        symbol = "filter_none",
                                                         shape = shape,
                                                         onClick = {},
                                                     ) {}
@@ -1381,9 +1381,17 @@ open class MainActivity : ComponentActivity() {
                         enabled = !startingSession && !liveStopping,
                         shape = RoundedCornerShape(20.dp),
                     ) {
-                        Sym("play_arrow", colors.onPrimary, 18.dp, filled = true)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (startingSession) "Starting..." else "Start desktop")
+                        if (startingSession) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.onPrimary,
+                            )
+                        } else {
+                            Sym("play_arrow", colors.onPrimary, 18.dp, filled = true)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (startingSession) "Starting session..." else "Start desktop")
                     }
                 }
             }
@@ -1412,6 +1420,12 @@ open class MainActivity : ComponentActivity() {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(stateTitle, style = MaterialTheme.typography.titleLarge, color = heroFg)
                         Text(stateSummary, style = MaterialTheme.typography.bodySmall, color = heroSub)
+                        if (startingSession || liveStopping) {
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                            )
+                        }
                     }
                     SessionActions()
                 }
@@ -1475,110 +1489,6 @@ open class MainActivity : ComponentActivity() {
             ),
         )
 
-        // Saved Workspaces (Resume / Launch / Create / Delete)
-        BookGroup(
-            title = "Workspaces",
-            rows = buildList {
-                if (workspaces.isEmpty()) {
-                    add { shape ->
-                        BookListItem(
-                            title = "Create your first workspace",
-                            summary = "Save a multi-app layout and launch all apps into Vdex in one tap",
-                            symbol = "add",
-                            shape = shape,
-                            onClick = { showCreateWorkspace = true },
-                        ) {
-                            FilledTonalButton(onClick = { showCreateWorkspace = true }, shape = RoundedCornerShape(16.dp)) {
-                                Text("New")
-                            }
-                        }
-                    }
-                } else {
-                    workspaces.forEach { ws ->
-                        val isLast = ws.id == lastWorkspaceId
-                        add { shape ->
-                            BookListItem(
-                                title = ws.name,
-                                summary = "${ws.apps.size} app(s) · ${ws.layout.replace('_', ' ')}${if (isLast) " · Last used" else ""}",
-                                symbol = "dashboard",
-                                shape = shape,
-                                onClick = { launchWorkspace(ws) },
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    FilledTonalButton(onClick = { launchWorkspace(ws) }, shape = RoundedCornerShape(16.dp)) {
-                                        Text("Launch")
-                                    }
-                                    TextButton(onClick = { saveWorkspaces(workspaces.filterNot { it.id == ws.id }) }) {
-                                        Sym("delete", colors.onSurfaceVariant, 18.dp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    add { shape ->
-                        BookListItem(
-                            title = "Add workspace",
-                            summary = "Create another saved multi-window layout",
-                            symbol = "add",
-                            shape = shape,
-                            onClick = { showCreateWorkspace = true },
-                        ) {}
-                    }
-                }
-            },
-        )
-
-        // Quick Launch Apps directly into Vdex Desktop
-        BookGroup(
-            title = "Launch app in desktop",
-            rows = listOf(
-                { shape ->
-                    Column(
-                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        SearchPill(appQuery, { appQuery = it }, "Filter installed apps")
-                        val shownApps = remember(installedApps, appQuery) {
-                            val base = if (appQuery.isBlank()) installedApps
-                            else installedApps.filter {
-                                it.label.contains(appQuery, ignoreCase = true) ||
-                                    it.packageName.contains(appQuery, ignoreCase = true)
-                            }
-                            base.take(16)
-                        }
-                        if (shownApps.isEmpty()) {
-                            Text("Loading apps...", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        } else {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(shownApps, key = { it.packageName }) { app ->
-                                    FilledTonalButton(
-                                        onClick = {
-                                            if (MirrorService.isActive()) {
-                                                MirrorService.launchPackage(app.packageName)
-                                                statusMessage = "Launched ${app.label} on Vdex Desktop."
-                                            } else {
-                                                startDesktopSession(w, h, dpi) {
-                                                    window.decorView.postDelayed({
-                                                        MirrorService.launchPackage(app.packageName)
-                                                    }, 300L)
-                                                }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(16.dp),
-                                    ) {
-                                        Sym("open_in_new", colors.onSecondaryContainer, 15.dp)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-            ),
-        )
-
         // External display & shortcuts
         BookGroup(
             title = "External display & shortcuts",
@@ -1617,7 +1527,7 @@ open class MainActivity : ComponentActivity() {
                     BookListItem(
                         title = "Pin desktop shortcut",
                         summary = "Add a one-tap Vdex toggle icon to your home screen",
-                        symbol = "push_pin",
+                        symbol = "keep",
                         shape = shape,
                         onClick = {
                             DextopShortcuts.requestPin(this) { pinned, err ->
@@ -1647,17 +1557,6 @@ open class MainActivity : ComponentActivity() {
             ),
         )
 
-        if (showCreateWorkspace) {
-            CreateWorkspaceDialog(
-                installedApps = installedApps,
-                onDismiss = { showCreateWorkspace = false },
-                onCreate = { ws ->
-                    saveWorkspaces(workspaces + ws)
-                    showCreateWorkspace = false
-                    statusMessage = "Saved workspace \"${ws.name}\"."
-                },
-            )
-        }
     }
 
     @Composable
@@ -1866,7 +1765,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Magnify windows with display",
                         summary = "Scale app windows together with workspace magnification",
-                        symbol = "zoom_in",
+                        symbol = "search",
                         checked = magnifyWindows,
                         onChange = {
                             magnifyWindows = it
@@ -2045,7 +1944,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Window shadows",
                         summary = "Render elevation shadows around desktop windows",
-                        symbol = "layers",
+                        symbol = "filter_none",
                         checked = plasma.windowShadows,
                         onChange = { savePlasma(plasma.copy(windowShadows = it)) },
                         shape = shape,
@@ -2185,7 +2084,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Show pinned apps",
                         summary = "Keep favorite apps pinned on the taskbar",
-                        symbol = "push_pin",
+                        symbol = "keep",
                         checked = showPinned,
                         onChange = { showPinned = it; setFlag(BookStore.TASKBAR_SHOW_PINNED, it) },
                         shape = shape,
@@ -2241,7 +2140,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Show date in clock",
                         summary = "Display weekday and date alongside time",
-                        symbol = "calendar_today",
+                        symbol = "calendar_month",
                         checked = clockDate,
                         onChange = { clockDate = it; setFlag(BookStore.CLOCK_SHOW_DATE, it) },
                         shape = shape,
@@ -2271,7 +2170,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Floating menu button",
                         summary = "Keep a quick floating desktop control button on screen",
-                        symbol = "radio_button_checked",
+                        symbol = "check_circle",
                         checked = floatingMenuBtn,
                         onChange = {
                             floatingMenuBtn = it
@@ -2308,7 +2207,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Natural scrolling",
                         summary = "Content follows finger direction on trackpad and touch",
-                        symbol = "swipe",
+                        symbol = "swap_horiz",
                         checked = naturalScroll,
                         onChange = {
                             naturalScroll = it
@@ -2321,7 +2220,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Pointer haptics",
                         summary = "Subtle haptic feedback on trackpad clicks and snaps",
-                        symbol = "vibration",
+                        symbol = "ring_volume",
                         checked = pointerHaptics,
                         onChange = {
                             pointerHaptics = it
@@ -2368,7 +2267,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Focus follows mouse",
                         summary = "Raise window focus automatically on pointer hover",
-                        symbol = "mouse",
+                        symbol = "open_with",
                         checked = focusFollowsMouse,
                         onChange = {
                             focusFollowsMouse = it
@@ -2382,7 +2281,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Double-click titlebar to maximize",
                         summary = "Toggle maximize/restore on window titlebar double-click",
-                        symbol = "open_in_full",
+                        symbol = "expand_less",
                         checked = doubleClickTitlebar,
                         onChange = {
                             doubleClickTitlebar = it
@@ -2600,7 +2499,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Foldable auto-profile",
                         summary = "Automatically adapt desktop layout when folding/unfolding",
-                        symbol = "devices_fold",
+                        symbol = "devices",
                         checked = foldableAuto,
                         onChange = {
                             foldableAuto = it
@@ -2613,7 +2512,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Foldable laptop mode",
                         summary = "Show virtual keyboard & trackpad on the lower half",
-                        symbol = "laptop",
+                        symbol = "computer",
                         checked = foldableLaptop,
                         onChange = {
                             foldableLaptop = it
@@ -2627,7 +2526,7 @@ open class MainActivity : ComponentActivity() {
                     BookSwitchItem(
                         title = "Force laptop mode",
                         summary = "Allow laptop overlay mode even on non-foldable devices",
-                        symbol = "science",
+                        symbol = "auto_awesome",
                         checked = forceLaptop,
                         onChange = {
                             forceLaptop = it
@@ -2659,7 +2558,7 @@ open class MainActivity : ComponentActivity() {
                     BookListItem(
                         title = "Wireless display settings",
                         summary = "Open Android Cast / Smart View settings",
-                        symbol = "cast",
+                        symbol = "devices",
                         shape = shape,
                         onClick = {
                             runCatching { startActivity(Intent(Settings.ACTION_CAST_SETTINGS)) }

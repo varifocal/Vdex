@@ -8545,9 +8545,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             Log.w(logTag, "task query failed: ${result.error}")
             return emptyMap()
         }
-        val displayHeader = Regex("""Display: mDisplayId=$targetDisplayId(?:\\s|\\()""")
-        val packagePattern = Regex("""(?:A=\\d+:|I=)([A-Za-z0-9._]+)""")
-        val boundsPattern = Regex("""bounds=\\[(-?\\d+),(-?\\d+)]\\[(-?\\d+),(-?\\d+)]""")
+        val displayHeader = Regex("""Display: mDisplayId=$targetDisplayId(?:\s|\()""")
+        val packagePattern = Regex("""(?:A=\d+:|I=)([A-Za-z0-9._]+)""")
+        val boundsPattern = Regex("""bounds=\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]""")
         val found = linkedMapOf<String, Rect>()
         var inDisplay = false
         var pendingPackage: String? = null
