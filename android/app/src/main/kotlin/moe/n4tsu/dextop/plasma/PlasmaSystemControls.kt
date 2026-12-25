@@ -611,6 +611,48 @@ internal class PlasmaSystemControls(
     fun setSensorBlocked(sensor: String, blocked: Boolean) =
         run("cmd", "sensor_privacy", if (blocked) "enable" else "disable", "0", sensor) != null
 
+    fun captureDisplayBitmap(displayId: Int): android.graphics.Bitmap? {
+        if (displayId <= 0) return null
+        val tmp = "/data/local/tmp/vdex_snip_${System.currentTimeMillis()}.png"
+        val ok = run("sh", "-c", "screencap -d $displayId -p '$tmp' && chmod 644 '$tmp'") != null
+        if (!ok) return null
+        val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(tmp) }.getOrNull()
+        run("sh", "-c", "rm -f '$tmp'")
+        return bmp
+    }
+
+    fun saveBitmapScreenshot(bitmap: android.graphics.Bitmap, crop: android.graphics.Rect? = null): Boolean {
+        val target = if (crop != null && crop.width() >= 4 && crop.height() >= 4) {
+            val left = crop.left.coerceIn(0, bitmap.width - 1)
+            val top = crop.top.coerceIn(0, bitmap.height - 1)
+            val w = crop.width().coerceIn(1, bitmap.width - left)
+            val h = crop.height().coerceIn(1, bitmap.height - top)
+            runCatching { android.graphics.Bitmap.createBitmap(bitmap, left, top, w, h) }.getOrNull() ?: bitmap
+        } else {
+            bitmap
+        }
+        val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val dir = "/sdcard/Pictures/Screenshots"
+        val destPath = "$dir/Vdex_$ts.png"
+        val cacheFile = java.io.File(context.cacheDir, "vdex_ss_$ts.png")
+        val wrote = runCatching {
+            java.io.FileOutputStream(cacheFile).use { out ->
+                target.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            true
+        }.getOrDefault(false)
+        if (!wrote) return false
+        val copied = run("sh", "-c", "mkdir -p '$dir' && cp '${cacheFile.absolutePath}' '$destPath' && rm -f '${cacheFile.absolutePath}'") != null
+        if (copied) {
+            runCatching {
+                android.media.MediaScannerConnection.scanFile(context, arrayOf(destPath), arrayOf("image/png"), null)
+            }
+            return true
+        }
+        cacheFile.delete()
+        return false
+    }
+
     fun takeScreenshot(displayId: Int = -1): Boolean {
         if (displayId > 0) {
             val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())

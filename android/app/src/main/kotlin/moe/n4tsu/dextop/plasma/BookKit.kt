@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -301,10 +302,43 @@ internal class SymbolDrawable(private val name: String, private val tint: Int, p
 /** An app icon (or any drawable). */
 @Composable
 internal fun DrawableIcon(drawable: Drawable?, size: Dp, alpha: Int = 255, modifier: Modifier = Modifier) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val sizePx = with(density) { size.roundToPx().coerceIn(16, 256) }
+    var compiledTick by remember(drawable, sizePx) { mutableIntStateOf(0) }
+    val cached = remember(drawable, sizePx, compiledTick) {
+        if (drawable == null) null else VdexAssetCache.getCachedIcon(drawable, sizePx)
+    }
+    if (drawable != null && cached == null) {
+        androidx.compose.runtime.LaunchedEffect(drawable, sizePx) {
+            VdexAssetCache.requestCompileIcon(drawable, sizePx) { compiledTick++ }
+        }
+    }
     Canvas(modifier.size(size)) {
         val d = drawable ?: return@Canvas
+        if (cached != null) {
+            val iw = cached.width
+            val ih = cached.height
+            val w = this.size.width.toInt().coerceAtLeast(1)
+            val h = this.size.height.toInt().coerceAtLeast(1)
+            val dstW: Int
+            val dstH: Int
+            if (iw > 0 && ih > 0 && iw != ih) {
+                val scale = minOf(w.toFloat() / iw, h.toFloat() / ih)
+                dstW = (iw * scale).toInt().coerceAtLeast(1)
+                dstH = (ih * scale).toInt().coerceAtLeast(1)
+            } else {
+                dstW = w
+                dstH = h
+            }
+            drawImage(
+                image = cached,
+                dstOffset = androidx.compose.ui.unit.IntOffset((w - dstW) / 2, (h - dstH) / 2),
+                dstSize = androidx.compose.ui.unit.IntSize(dstW, dstH),
+                alpha = (alpha / 255f).coerceIn(0f, 1f),
+            )
+            return@Canvas
+        }
         drawIntoCanvas { canvas ->
-            // Previews keep their proportions, centred; icons are square anyway.
             val iw = d.intrinsicWidth
             val ih = d.intrinsicHeight
             val w = this.size.width

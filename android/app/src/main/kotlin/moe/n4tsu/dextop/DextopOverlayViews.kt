@@ -293,12 +293,15 @@ internal class TouchRoutingFrame(context: Context) : FrameLayout(context) {
 internal class LevelIconView(context: Context, private val volume: Boolean) : View(context) {
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(62, 62, 66)
-        style = Paint.Style.STROKE
-        strokeWidth = 1.9f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+        style = Paint.Style.FILL
     }
+    var iconTint: Int = Color.WHITE
+        set(value) {
+            field = value
+            paint.color = value
+            invalidate()
+        }
     var level = 0f
         set(value) {
             field = value.coerceIn(0f, 1f)
@@ -307,75 +310,31 @@ internal class LevelIconView(context: Context, private val volume: Boolean) : Vi
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (volume) drawVolume(canvas) else drawSun(canvas)
-    }
-
-    private fun drawSun(canvas: Canvas) {
-        val cx = width / 2f
-        val cy = height / 2f
-        val base = minOf(width, height).toFloat()
-        val coreRadius = base * (.12f + level * .045f)
-        paint.style = Paint.Style.FILL
-        canvas.drawCircle(cx, cy, coreRadius, paint)
-        paint.style = Paint.Style.STROKE
-        val rayStart = base * .25f
-        val rayLength = base * (.055f + .16f * level)
-        paint.alpha = (125 + 130 * level).toInt()
-        for (index in 0 until 8) {
-            val angle = Math.PI * index / 4.0
-            val cos = kotlin.math.cos(angle).toFloat()
-            val sin = kotlin.math.sin(angle).toFloat()
-            canvas.drawLine(
-                cx + cos * rayStart,
-                cy + sin * rayStart,
-                cx + cos * (rayStart + rayLength),
-                cy + sin * (rayStart + rayLength),
-                paint
-            )
-        }
-        paint.alpha = 255
-    }
-
-    private fun drawVolume(canvas: Canvas) {
-        val base = minOf(width, height).toFloat()
-        // Keep the combined speaker + waves visually centered: the speaker
-        // starts centered while muted, then shifts left as waves expand.
-        val cx = width * (.50f - .22f * level)
-        val cy = height / 2f
-        val speaker = Path().apply {
-            moveTo(cx - base * .24f, cy - base * .11f)
-            lineTo(cx - base * .10f, cy - base * .11f)
-            lineTo(cx + base * .08f, cy - base * .27f)
-            lineTo(cx + base * .08f, cy + base * .27f)
-            lineTo(cx - base * .10f, cy + base * .11f)
-            lineTo(cx - base * .24f, cy + base * .11f)
-            close()
-        }
-        paint.style = Paint.Style.FILL
-        paint.alpha = 255
-        canvas.drawPath(speaker, paint)
-        paint.style = Paint.Style.STROKE
-        val thresholds = floatArrayOf(.02f, .34f, .67f)
-        val waveCount = thresholds.count { level >= it }
-        for (index in 0 until waveCount) {
-            val threshold = thresholds[index]
-            val local = ((level - threshold) / (1f - threshold)).coerceIn(0f, 1f)
-            val baseRadius = when (index) {
-                0 -> .17f
-                1 -> .29f
-                else -> .41f
+        val symName = if (volume) {
+            when {
+                level <= 0.01f -> "volume_off"
+                level < 0.35f -> "volume_mute"
+                level < 0.70f -> "volume_down"
+                else -> "volume_up"
             }
-            val radius = base * baseRadius * (.78f + .22f * local)
-            paint.alpha = (105 + 150 * local).toInt()
-            val rect = android.graphics.RectF(
-                cx - radius * .15f,
-                cy - radius,
-                cx + radius * 1.85f,
-                cy + radius
-            )
-            canvas.drawArc(rect, -47f, 94f, false, paint)
+        } else {
+            when {
+                level < 0.34f -> "brightness_low"
+                level < 0.68f -> "brightness_medium"
+                else -> "brightness_high"
+            }
         }
-        paint.alpha = 255
+        val path = moe.n4tsu.dextop.plasma.GlyphPainter.symbolPath(symName, filled = true) ?: return
+        val iconPx = 22f * density
+        val scale = iconPx / 24f
+        val left = (width - iconPx) / 2f
+        val top = (height - iconPx) / 2f
+        paint.color = iconTint
+        canvas.save()
+        canvas.translate(left, top)
+        canvas.scale(scale, scale)
+        canvas.drawPath(path, paint)
+        canvas.restore()
     }
 }
 

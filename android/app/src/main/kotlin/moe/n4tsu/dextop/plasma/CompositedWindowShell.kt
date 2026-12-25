@@ -525,6 +525,13 @@ internal abstract class CompositedWindowShell(
                 return (densityDpi * scale).roundToInt().coerceIn(120, 480)
             }
         }
+        // Enforce tablet-class smallestWidth (>= 600dp) so apps adapt to the full window
+        // instead of letterboxing in portrait phone layout or clipping right/bottom edges.
+        val minDim = minOf(window.displayWidth, window.displayHeight)
+        if (minDim >= 480) {
+            val tabletDpi = (minDim * 160f / 600f).roundToInt().coerceIn(120, densityDpi)
+            return tabletDpi
+        }
         return densityDpi
     }
     override fun autoScale(): Float? = activeAutoWindow()?.let { autoUiPrefs.getFloat("scale:${it.packageName}", 1f) }
@@ -1006,7 +1013,7 @@ internal abstract class CompositedWindowShell(
                     requestedRefreshRate = applicationDisplayRefreshRate(),
                     publicDisplay = !privateAppDisplays,
                     // Dextop Auto's apps keep working in the car while the phone is locked.
-                    alwaysUnlocked = autoMode,
+                    alwaysUnlocked = true,
                     virtualDevice = vdm,
                 )
             }.onFailure { host.log("Plasma v2 window display failed: ${it.message}") }.getOrNull()
@@ -1841,6 +1848,11 @@ internal abstract class CompositedWindowShell(
         }.recoverCatching {
             type.getMethod("freezeDisplayRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                 .invoke(windowService, appDisplay, android.view.Surface.ROTATION_0)
+        }
+        // Shell fallback for Android 16 / One UI 8 where binder reflection can be ignored for virtual displays.
+        runCatching {
+            host.privilegedExecute("wm", "set-ignore-orientation-request", "-d", appDisplay.toString(), "true")
+            host.privilegedExecute("wm", "fixed-to-user-rotation", "-d", appDisplay.toString(), "enabled")
         }
     }
 
@@ -3109,28 +3121,47 @@ internal abstract class CompositedWindowShell(
         val distance = width.toFloat() * direction
         leaving.forEach { window ->
             val view = window.view
+            view.animate().cancel()
+            view.translationY = 0f
             view.animate().withLayer().translationX(-distance).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic)
                 .withEndAction {
                     if (!isShown(window)) {
                         view.visibility = View.INVISIBLE
                         view.translationX = 0f
-                        suspendHiddenDisplay(window)
+                        view.translationY = 0f
                     }
                 }.start()
         }
         arriving.forEach { window ->
             resumeVisibleDisplay(window)
             val view = window.view
+            view.animate().cancel()
+            // Restore exact saved window coordinates so switching back never drifts.
+            (view.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.width = window.frame.width()
+                lp.height = window.frame.height()
+                lp.leftMargin = window.frame.left
+                lp.topMargin = window.frame.top
+                view.layoutParams = lp
+            }
             view.visibility = View.VISIBLE
             view.alpha = 1f
+            view.scaleX = 1f
+            view.scaleY = 1f
+            view.translationY = 0f
             view.translationX = distance
-            view.animate().withLayer().translationX(0f).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic).start()
+            view.animate().withLayer().translationX(0f).setDuration(duration).setInterpolator(PlasmaTheme.inOutCubic)
+                .withEndAction {
+                    view.translationX = 0f
+                    view.translationY = 0f
+                }.start()
         }
         activeId = arriving.maxByOrNull { it.lastActivated }?.id ?: windows.firstOrNull { it.onAllDesktops && !it.minimized }?.id ?: -1
         arriving.maxByOrNull { it.lastActivated }?.view?.bringToFront()
         windows.forEach { it.view.refreshElevation(it.id == activeId) }
         updatePanelFloat()
         invalidateDesktopPanel()
+        bookUi?.showDesktopSwitchPill(currentDesktop + 1, desktopCount())
     }
 
     private fun moveWindowToDesktop(window: V2Window, desktop: Int) {
@@ -4570,8 +4601,27 @@ internal abstract class CompositedWindowShell(
                     if (bookUi?.closeActiveBookWindow() != true) active?.let(::close)
                     true
                 }
+                code == KeyEvent.KEYCODE_ESCAPE && bookUi?.isScreenshotSnipActive() == true -> {
+                    bookUi?.dismissScreenshotSnip()
+                    true
+                }
                 code == KeyEvent.KEYCODE_SYSRQ || (meta && shift && code == KeyEvent.KEYCODE_S) -> {
-                    systemExecutor.execute { runCatching { systemControls.takeScreenshot(displayId) } }
+                    systemExecutor.execute {
+                        val bmp = runCatching { systemControls.captureDisplayBitmap(displayId) }.getOrNull()
+                        if (bmp != null) {
+                            handler.post {
+                                bookUi?.startScreenshotSnip(bmp) { crop ->
+                                    systemExecutor.execute {
+                                        val ok = runCatching { systemControls.saveBitmapScreenshot(bmp, crop) }.getOrDefault(false)
+                                        if (ok) handler.post { bookUi?.showScreenshotSavedPill() }
+                                    }
+                                }
+                            }
+                        } else {
+                            val ok = runCatching { systemControls.takeScreenshot(displayId) }.getOrDefault(false)
+                            if (ok) handler.post { bookUi?.showScreenshotSavedPill() }
+                        }
+                    }
                     true
                 }
                 meta && code == KeyEvent.KEYCODE_SPACE -> { showKRunner(); true }

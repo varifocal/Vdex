@@ -373,8 +373,29 @@ internal class NativeFreeformBookShell(
             stepNativeSwitcher(reverse = event.isShiftPressed)
             return true
         }
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && bookUi?.isScreenshotSnipActive() == true) {
+            bookUi?.dismissScreenshotSnip()
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_SYSRQ || (meta && event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_S)) {
-            if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { systemControls.takeScreenshot(displayId) } } }
+            if (!wmExecutor.isShutdown) runCatching {
+                wmExecutor.execute {
+                    val bmp = runCatching { systemControls.captureDisplayBitmap(displayId) }.getOrNull()
+                    if (bmp != null) {
+                        handler.post {
+                            bookUi?.startScreenshotSnip(bmp) { crop ->
+                                if (!wmExecutor.isShutdown) wmExecutor.execute {
+                                    val ok = runCatching { systemControls.saveBitmapScreenshot(bmp, crop) }.getOrDefault(false)
+                                    if (ok) handler.post { bookUi?.showScreenshotSavedPill() }
+                                }
+                            }
+                        }
+                    } else {
+                        val ok = runCatching { systemControls.takeScreenshot(displayId) }.getOrDefault(false)
+                        if (ok) handler.post { bookUi?.showScreenshotSavedPill() }
+                    }
+                }
+            }
             return true
         }
         if (meta && !alt && event.keyCode == KeyEvent.KEYCODE_TAB) {

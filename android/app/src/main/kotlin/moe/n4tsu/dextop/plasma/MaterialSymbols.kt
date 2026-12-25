@@ -5,6 +5,8 @@ package moe.n4tsu.dextop.plasma
 
 /** SVG path data in the Material Symbols 960-unit viewport (y from -960 to 0). */
 internal object MaterialSymbols {
+    fun allNames(): Set<String> = OUTLINE.keys
+
     fun path(name: String, filled: Boolean = false): String? =
         (if (filled) FILLED[name] else null) ?: OUTLINE[name]
 

@@ -3618,6 +3618,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             }
         }.onSuccess {
             setSamsungTaskbarHidden(true)
+            moe.n4tsu.dextop.plasma.VdexAssetCache.prewarmSymbols()
+            VdexPerfBoost.engage(this, privilegedAccess, targetDisplayId)
             OperationLog.i(this, "PlasmaShell", "Dextop window manager active display=$targetDisplayId mode=${perfMode.key} reason=$reason")
         }.onFailure {
             plasmaShell = null
@@ -8851,6 +8853,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     ): View =
         FrameLayout(this).apply {
             val levelIcon = LevelIconView(this@MirrorService, label == NativeStrings.text("nativeVolume")).apply {
+                iconTint = plasmaMenuPalette().onPrimaryContainer
                 level = value.toFloat() / maximum.coerceAtLeast(1)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
@@ -14882,6 +14885,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             .onFailure { Log.e(logTag, "physical input restoration failed", it) }
         restoreDextopSwipeIme()
 
+        VdexPerfBoost.release(this, privilegedAccess)
         stopSystemFreeform()
         stopPlasmaShell(restoreWindows = false)
         // After the shell: its application displays belong to the virtual device too.

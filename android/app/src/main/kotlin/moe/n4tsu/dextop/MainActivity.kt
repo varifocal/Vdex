@@ -226,6 +226,7 @@ open class MainActivity : ComponentActivity() {
             phoneTaskId = taskId
         }
         runCatching { Shizuku.addRequestPermissionResultListener(permissionListener) }
+        moe.n4tsu.dextop.plasma.VdexAssetCache.prewarmSymbols()
         DextopShortcuts.publish(this)
         loadInstalledAppsAsync()
 
@@ -248,15 +249,20 @@ open class MainActivity : ComponentActivity() {
                     typography = BookTheme.typography(),
                     motionScheme = MotionScheme.expressive(),
                 ) {
+                    val rootMode = when {
+                        showSetupWizard -> "setup"
+                        systemPromptActive && MirrorService.isActive() -> "return"
+                        else -> "settings"
+                    }
                     AnimatedContent(
-                        targetState = showSetupWizard,
+                        targetState = rootMode,
                         transitionSpec = { AospMotion.subPageTransition() },
                         label = "vdex-root-mode",
-                    ) { inSetup ->
-                        if (inSetup) {
-                            SetupWizardScreen(revision = tick)
-                        } else {
-                            VdexAospSettingsRoot(initialTab = initialTab, revision = tick)
+                    ) { mode ->
+                        when (mode) {
+                            "setup" -> SetupWizardScreen(revision = tick)
+                            "return" -> ReturnToVdexScreen(detail = systemPromptDetail)
+                            else -> VdexAospSettingsRoot(initialTab = initialTab, revision = tick)
                         }
                     }
 
@@ -1115,6 +1121,89 @@ open class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun ReturnToVdexScreen(detail: String) {
+        val colors = MaterialTheme.colorScheme
+        Box(
+            Modifier.fillMaxSize().background(colors.surface).padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(colors.surfaceContainer)
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                VdexAppLogo(72.dp)
+                Row(
+                    Modifier.clip(CircleShape).background(colors.primaryContainer)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Sym("bolt", colors.onPrimaryContainer, 16.dp, filled = true)
+                    Text("Vdex session active", style = MaterialTheme.typography.labelMedium, color = colors.onPrimaryContainer)
+                }
+                Text(
+                    "Return to Vdex",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.onSurface,
+                )
+                Text(
+                    detail.ifBlank { "Android is showing a system prompt. Your Vbook desktop is still running in the background." },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        systemPromptActive = false
+                        systemPromptDetail = ""
+                        if (MirrorService.isPausedForAndroid()) MirrorService.resumeFromTemporaryAndroid() else MirrorService.restoreFromSystemDialog()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = CircleShape,
+                ) {
+                    Sym("desktop_windows", colors.onPrimary, 20.dp, filled = true)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Return to Vdex", style = MaterialTheme.typography.titleSmall)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { systemPromptActive = false },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = CircleShape,
+                    ) {
+                        Sym("settings", colors.onSecondaryContainer, 18.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Settings", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            systemPromptActive = false
+                            systemPromptDetail = ""
+                            MirrorService.stopActive()
+                        },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = CircleShape,
+                    ) {
+                        Sym("power_settings_new", colors.error, 18.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("End session", color = colors.error, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun VdexAospSettingsRoot(initialTab: String, revision: Int) {
         val colors = MaterialTheme.colorScheme
         var selected by remember { mutableStateOf(if (initialTab == "desktop") "vdex" else initialTab) }
@@ -1848,6 +1937,20 @@ open class MainActivity : ComponentActivity() {
                             MirrorService.setPerformanceHud(it)
                         },
                         shape = shape,
+                    )
+                },
+                { shape ->
+                    BookListItem(
+                        title = "Compile Vdex to native ARM64 (AOT)",
+                        summary = "Pre-compile Compose UI bytecode via ART speed mode to eliminate JIT stutter",
+                        symbol = "bolt",
+                        shape = shape,
+                        onClick = {
+                            statusMessage = "Compiling Vdex to native ARM64..."
+                            VdexPerfBoost.compileFullAot(this@MainActivity, privilegedAccess) { _, msg ->
+                                runOnUiThread { statusMessage = msg }
+                            }
+                        },
                     )
                 },
             ),

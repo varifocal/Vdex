@@ -115,6 +115,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -729,7 +731,7 @@ internal class BookUi(
     }
 
     private val hideOverlayRunnable = Runnable {
-        if (drag == null && tooltip == null && hoverPreview == null && volume == null) {
+        if (drag == null && tooltip == null && hoverPreview == null && volume == null && screenshotSnip == null && !screenshotPillVisible && desktopSwitchPill == null) {
             overlay?.let { (it.parent as? FrameLayout)?.removeView(it) }
             overlay = null
         }
@@ -771,6 +773,7 @@ internal class BookUi(
             PlasmaSearch.apps(launcher, query)
         } else {
             val all = launcher.apps().sortedBy { it.label.lowercase() }
+            VdexAssetCache.prewarmDrawables(all.map { it.icon }, 96)
             val pinnedSet = launcherPinned.toSet()
             val pinned = launcherPinned.mapNotNull { pkg -> all.firstOrNull { it.packageName == pkg } }
             val rest = all.filterNot { it.packageName in pinnedSet }
@@ -1002,6 +1005,42 @@ internal class BookUi(
         showOverlay()
         handler.removeCallbacks(hideVolume)
         handler.postDelayed(hideVolume, 1_600L)
+    }
+
+    private var screenshotSnip by mutableStateOf<Bitmap?>(null)
+    private var screenshotOnSave: ((android.graphics.Rect?) -> Unit)? = null
+    private var screenshotPillVisible by mutableStateOf(false)
+    private val hideScreenshotPill = Runnable { screenshotPillVisible = false; hideOverlaySoon() }
+
+    fun isScreenshotSnipActive(): Boolean = screenshotSnip != null
+
+    fun dismissScreenshotSnip() {
+        screenshotSnip = null
+        screenshotOnSave = null
+        hideOverlaySoon()
+    }
+
+    fun startScreenshotSnip(bitmap: Bitmap, onSave: (android.graphics.Rect?) -> Unit) {
+        screenshotSnip = bitmap
+        screenshotOnSave = onSave
+        showOverlay()
+    }
+
+    fun showScreenshotSavedPill() {
+        screenshotPillVisible = true
+        showOverlay()
+        handler.removeCallbacks(hideScreenshotPill)
+        handler.postDelayed(hideScreenshotPill, 2_200L)
+    }
+
+    private var desktopSwitchPill by mutableStateOf<Pair<Int, Int>?>(null)
+    private val hideDesktopSwitchPill = Runnable { desktopSwitchPill = null; hideOverlaySoon() }
+
+    fun showDesktopSwitchPill(current: Int, total: Int) {
+        desktopSwitchPill = current to total
+        showOverlay()
+        handler.removeCallbacks(hideDesktopSwitchPill)
+        handler.postDelayed(hideDesktopSwitchPill, 1_600L)
     }
 
     fun switcher(
@@ -1348,7 +1387,7 @@ internal class BookUi(
                             }
                         })
                         .blockPointer(),
-                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    shape = if (dockFloating) RoundedCornerShape(22.dp) else RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                     color = colors.surfaceContainer,
                     tonalElevation = 4.dp,
                     shadowElevation = 0.dp,
@@ -1435,7 +1474,7 @@ internal class BookUi(
             }
             AnimatedVisibility(
                 visible = volume != null,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH).clipToBounds(),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH + (if (dockFloating) 8.dp else 0.dp)).clipToBounds(),
                 enter = slideInVertically(tween(200, easing = AospEasings.EmphasizedDecelerate)) { it },
                 exit = slideOutVertically(tween(160, easing = AospEasings.EmphasizedAccelerate)) { it },
             ) {
@@ -1446,9 +1485,11 @@ internal class BookUi(
                     spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
                     label = "aosp-vol-osd",
                 )
+                val volActivePath = remember { androidx.compose.ui.graphics.Path() }
+                val volInactivePath = remember { androidx.compose.ui.graphics.Path() }
                 Surface(
                     modifier = Modifier,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    shape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                     color = colors.surfaceContainer,
                     tonalElevation = 4.dp,
                     shadowElevation = 0.dp,
@@ -1472,36 +1513,34 @@ internal class BookUi(
                                 if (activeEnd > 1f) {
                                     val rIn = innerR.coerceAtMost(activeEnd / 2f)
                                     val rOut = outerR.coerceAtMost(activeEnd / 2f)
-                                    val path = androidx.compose.ui.graphics.Path().apply {
-                                        addRoundRect(
-                                            androidx.compose.ui.geometry.RoundRect(
-                                                left = 0f, top = trackTop, right = activeEnd, bottom = trackTop + trackH,
-                                                topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
-                                                bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
-                                                topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
-                                                bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
-                                            )
+                                    volActivePath.rewind()
+                                    volActivePath.addRoundRect(
+                                        androidx.compose.ui.geometry.RoundRect(
+                                            left = 0f, top = trackTop, right = activeEnd, bottom = trackTop + trackH,
+                                            topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
+                                            bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
+                                            topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
+                                            bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
                                         )
-                                    }
-                                    drawPath(path, colors.primary)
+                                    )
+                                    drawPath(volActivePath, colors.primary)
                                 }
                                 val inactiveStart = (cx + thumbW / 2f + gap).coerceAtMost(size.width)
                                 val inactiveW = size.width - inactiveStart
                                 if (inactiveW > 1f) {
                                     val rIn = innerR.coerceAtMost(inactiveW / 2f)
                                     val rOut = outerR.coerceAtMost(inactiveW / 2f)
-                                    val path = androidx.compose.ui.graphics.Path().apply {
-                                        addRoundRect(
-                                            androidx.compose.ui.geometry.RoundRect(
-                                                left = inactiveStart, top = trackTop, right = size.width, bottom = trackTop + trackH,
-                                                topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
-                                                bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
-                                                topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
-                                                bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
-                                            )
+                                    volInactivePath.rewind()
+                                    volInactivePath.addRoundRect(
+                                        androidx.compose.ui.geometry.RoundRect(
+                                            left = inactiveStart, top = trackTop, right = size.width, bottom = trackTop + trackH,
+                                            topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
+                                            bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(rIn, rIn),
+                                            topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
+                                            bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(rOut, rOut),
                                         )
-                                    }
-                                    drawPath(path, colors.surfaceContainerHighest)
+                                    )
+                                    drawPath(volInactivePath, colors.surfaceContainerHighest)
                                 }
                                 drawRoundRect(
                                     color = colors.primary,
@@ -1531,9 +1570,289 @@ internal class BookUi(
                     }
                 }
             }
+            AnimatedVisibility(
+                visible = desktopSwitchPill != null && volume == null && !screenshotPillVisible,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH + (if (dockFloating) 8.dp else 0.dp)).clipToBounds(),
+                enter = slideInVertically(tween(200, easing = AospEasings.EmphasizedDecelerate)) { it },
+                exit = slideOutVertically(tween(160, easing = AospEasings.EmphasizedAccelerate)) { it },
+            ) {
+                val (curDesk, totalDesk) = desktopSwitchPill ?: (1 to 1)
+                Surface(
+                    shape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    color = colors.surfaceContainer,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier.size(32.dp).clip(CircleShape).background(colors.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Sym("desktop_windows", colors.onPrimaryContainer, 18.dp, filled = true)
+                        }
+                        Text(
+                            "Desktop $curDesk / $totalDesk",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            for (d in 1..totalDesk.coerceAtMost(8)) {
+                                val active = d == curDesk
+                                Box(
+                                    Modifier
+                                        .width(if (active) 18.dp else 7.dp)
+                                        .height(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) colors.primary else colors.outlineVariant)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = screenshotPillVisible && volume == null,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH + (if (dockFloating) 8.dp else 0.dp)).clipToBounds(),
+                enter = slideInVertically(tween(210, easing = AospEasings.EmphasizedDecelerate)) { it },
+                exit = slideOutVertically(tween(170, easing = AospEasings.EmphasizedAccelerate)) { it },
+            ) {
+                Surface(
+                    shape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    color = colors.surfaceContainer,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier.size(32.dp).clip(CircleShape).background(colors.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Sym("photo_camera", colors.onPrimaryContainer, 18.dp, filled = true)
+                        }
+                        Text(
+                            "Screenshot saved",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            screenshotSnip?.let { snipBmp ->
+                ScreenshotSnipOverlay(
+                    bitmap = snipBmp,
+                    onSave = { rect ->
+                        val cb = screenshotOnSave
+                        dismissScreenshotSnip()
+                        cb?.invoke(rect)
+                    },
+                    onCancel = { dismissScreenshotSnip() },
+                )
+            }
             drag?.let { DragLayer(it) }
         }
     }
+
+    @Composable
+    private fun ScreenshotSnipOverlay(
+        bitmap: Bitmap,
+        onSave: (android.graphics.Rect?) -> Unit,
+        onCancel: () -> Unit,
+    ) {
+        val colors = MaterialTheme.colorScheme
+        val img = remember(bitmap) { bitmap.asImageBitmap() }
+        var pointerPos by remember { mutableStateOf<Offset?>(null) }
+        var dragStart by remember { mutableStateOf<Offset?>(null) }
+        var dragEnd by remember { mutableStateOf<Offset?>(null) }
+        var viewSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        var dragging by remember { mutableStateOf(false) }
+
+        val selLeft = if (dragStart != null && dragEnd != null) minOf(dragStart!!.x, dragEnd!!.x) else 0f
+        val selTop = if (dragStart != null && dragEnd != null) minOf(dragStart!!.y, dragEnd!!.y) else 0f
+        val selRight = if (dragStart != null && dragEnd != null) maxOf(dragStart!!.x, dragEnd!!.x) else 0f
+        val selBottom = if (dragStart != null && dragEnd != null) maxOf(dragStart!!.y, dragEnd!!.y) else 0f
+        val hasSelection = (selRight - selLeft) >= 12f && (selBottom - selTop) >= 12f
+
+        fun toBitmapRect(): android.graphics.Rect? {
+            if (!hasSelection || viewSize.width <= 0 || viewSize.height <= 0) return null
+            val sx = bitmap.width.toFloat() / viewSize.width.toFloat()
+            val sy = bitmap.height.toFloat() / viewSize.height.toFloat()
+            return android.graphics.Rect(
+                (selLeft * sx).roundToInt().coerceIn(0, bitmap.width - 1),
+                (selTop * sy).roundToInt().coerceIn(0, bitmap.height - 1),
+                (selRight * sx).roundToInt().coerceIn(1, bitmap.width),
+                (selBottom * sy).roundToInt().coerceIn(1, bitmap.height),
+            )
+        }
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { viewSize = it }
+                .pointerInput(bitmap) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val change = ev.changes.firstOrNull() ?: continue
+                            val pos = change.position
+                            pointerPos = pos
+                            when (ev.type) {
+                                PointerEventType.Press -> {
+                                    dragStart = pos
+                                    dragEnd = pos
+                                    dragging = true
+                                    change.consume()
+                                }
+                                PointerEventType.Move -> {
+                                    if (dragging) {
+                                        dragEnd = pos
+                                        change.consume()
+                                    }
+                                }
+                                PointerEventType.Release -> {
+                                    if (dragging) {
+                                        dragEnd = pos
+                                        dragging = false
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+        ) {
+            androidx.compose.foundation.Image(
+                bitmap = img,
+                contentDescription = "Screenshot capture",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+            )
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val scrim = Color.Black.copy(alpha = 0.48f)
+                if (hasSelection) {
+                    // Dim 4 strips around the selected cutout so the selection stays crystal clear.
+                    drawRect(scrim, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, selTop))
+                    drawRect(scrim, topLeft = Offset(0f, selBottom), size = androidx.compose.ui.geometry.Size(size.width, size.height - selBottom))
+                    drawRect(scrim, topLeft = Offset(0f, selTop), size = androidx.compose.ui.geometry.Size(selLeft, selBottom - selTop))
+                    drawRect(scrim, topLeft = Offset(selRight, selTop), size = androidx.compose.ui.geometry.Size(size.width - selRight, selBottom - selTop))
+                    // Selection border + M3 corner handles
+                    val strokeW = 2.dp.toPx()
+                    drawRect(
+                        color = colors.primary,
+                        topLeft = Offset(selLeft, selTop),
+                        size = androidx.compose.ui.geometry.Size(selRight - selLeft, selBottom - selTop),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW),
+                    )
+                    val handleLen = 18.dp.toPx().coerceAtMost(minOf(selRight - selLeft, selBottom - selTop) / 3f)
+                    val handleW = 4.dp.toPx()
+                    val cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    // Top-left
+                    drawLine(Color.White, Offset(selLeft, selTop), Offset(selLeft + handleLen, selTop), handleW, cap)
+                    drawLine(Color.White, Offset(selLeft, selTop), Offset(selLeft, selTop + handleLen), handleW, cap)
+                    // Top-right
+                    drawLine(Color.White, Offset(selRight, selTop), Offset(selRight - handleLen, selTop), handleW, cap)
+                    drawLine(Color.White, Offset(selRight, selTop), Offset(selRight, selTop + handleLen), handleW, cap)
+                    // Bottom-left
+                    drawLine(Color.White, Offset(selLeft, selBottom), Offset(selLeft + handleLen, selBottom), handleW, cap)
+                    drawLine(Color.White, Offset(selLeft, selBottom), Offset(selLeft, selBottom - handleLen), handleW, cap)
+                    // Bottom-right
+                    drawLine(Color.White, Offset(selRight, selBottom), Offset(selRight - handleLen, selBottom), handleW, cap)
+                    drawLine(Color.White, Offset(selRight, selBottom), Offset(selRight, selBottom - handleLen), handleW, cap)
+                } else {
+                    drawRect(scrim)
+                }
+                // Crosshair '+' cursor at pointer location
+                pointerPos?.let { p ->
+                    val arm = 12.dp.toPx()
+                    val halo = 3.5.dp.toPx()
+                    val line = 1.8.dp.toPx()
+                    drawLine(Color.Black.copy(alpha = 0.65f), Offset(p.x - arm, p.y), Offset(p.x + arm, p.y), halo, androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(Color.Black.copy(alpha = 0.65f), Offset(p.x, p.y - arm), Offset(p.x, p.y + arm), halo, androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(Color.White, Offset(p.x - arm, p.y), Offset(p.x + arm, p.y), line, androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(Color.White, Offset(p.x, p.y - arm), Offset(p.x, p.y + arm), line, androidx.compose.ui.graphics.StrokeCap.Round)
+                }
+            }
+            // Top hint pill
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp),
+                shape = CircleShape,
+                color = colors.surfaceContainer.copy(alpha = 0.94f),
+                tonalElevation = 4.dp,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Sym("photo_camera", colors.primary, 18.dp, filled = true)
+                    val dimText = if (hasSelection) {
+                        val r = toBitmapRect()
+                        if (r != null) "${r.width()} × ${r.height()} px · Drag to adjust or Save"
+                        else "Drag to select an area · Esc to cancel"
+                    } else {
+                        "Drag to select an area · Esc to cancel"
+                    }
+                    Text(dimText, style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                }
+            }
+            // Bottom floating action bar (Save area / Full screen / Cancel)
+            Surface(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp).blockPointer(),
+                shape = CircleShape,
+                color = colors.surfaceContainer.copy(alpha = 0.96f),
+                tonalElevation = 6.dp,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (hasSelection) {
+                        Row(
+                            Modifier.clip(CircleShape).background(colors.primary)
+                                .clickable { onSave(toBitmapRect()) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Sym("check", colors.onPrimary, 18.dp, filled = true)
+                            Text("Save area", style = MaterialTheme.typography.labelLarge, color = colors.onPrimary)
+                        }
+                    }
+                    Row(
+                        Modifier.clip(CircleShape).background(colors.secondaryContainer)
+                            .clickable { onSave(null) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Sym("crop_square", colors.onSecondaryContainer, 18.dp)
+                        Text("Full screen", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer)
+                    }
+                    Row(
+                        Modifier.clip(CircleShape).background(colors.surfaceContainerHighest)
+                            .clickable { onCancel() }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Sym("close", colors.onSurface, 18.dp)
+                        Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                    }
+                }
+            }
+        }
+    }
+
     // endregion
 
     // region status bar
@@ -1753,11 +2072,11 @@ internal class BookUi(
                 enter = slideInVertically(tween(210, easing = AospEasings.EmphasizedDecelerate)) { it },
                 exit = slideOutVertically(tween(170, easing = AospEasings.EmphasizedAccelerate)) { it },
             ) {
-                val toastShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+                val toastShape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
                 if (clip != null) {
                     Row(
                         modifier = Modifier
-                            .padding(end = 16.dp, bottom = 0.dp)
+                            .padding(end = 16.dp, bottom = if (dockFloating) 8.dp else 0.dp)
                             .widthIn(min = 210.dp, max = 340.dp)
                             .clip(toastShape)
                             .background(colors.surfaceContainer)
@@ -1797,7 +2116,7 @@ internal class BookUi(
                 } else toast?.let { item ->
                     Row(
                         modifier = Modifier
-                            .padding(end = 16.dp, bottom = 0.dp)
+                            .padding(end = 16.dp, bottom = if (dockFloating) 8.dp else 0.dp)
                             .widthIn(min = 240.dp, max = 360.dp)
                             .clip(toastShape)
                             .background(colors.surfaceContainer)

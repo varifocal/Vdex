@@ -79,7 +79,7 @@ internal class GlyphDrawable(
 internal object GlyphPainter {
     private val path = Path()
     private val oval = RectF()
-    private val symbolCache = HashMap<String, Path>()
+    private val symbolCache = java.util.concurrent.ConcurrentHashMap<String, Path>()
     /** Maps the 960-unit Material viewport (y from -960 to 0) onto the 24-unit grid. */
     private val symbolMatrix = Matrix().apply {
         setTranslate(0f, 960f)
