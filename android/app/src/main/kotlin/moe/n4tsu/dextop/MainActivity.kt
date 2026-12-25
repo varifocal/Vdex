@@ -1947,7 +1947,7 @@ open class MainActivity : ComponentActivity() {
                         shape = shape,
                         onClick = {
                             statusMessage = "Compiling Vdex to native ARM64..."
-                            VdexPerfBoost.compileFullAot(this@MainActivity, privilegedAccess) { _, msg ->
+                            VdexPerfBoost.compileFullAot(this@MainActivity, PrivilegedAccess("VdexAot")) { _, msg ->
                                 runOnUiThread { statusMessage = msg }
                             }
                         },
