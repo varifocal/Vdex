@@ -926,7 +926,7 @@ internal fun VdexAboutContent(
         BookGroup(
             title = "Open-source licenses",
             rows = VDEX_LICENSES.map { entry ->
-                { shape: RoundedCornerShape ->
+                { shape ->
                     val expanded = expandedLicense == entry.name
                     Column(
                         Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
