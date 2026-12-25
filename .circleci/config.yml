@@ -159,10 +159,10 @@ jobs:
           working_directory: android
           command: |
             ./gradlew :app:testGithubDebugUnitTest -Dvdex.ui.audit=true --build-cache --parallel
-            ls -lh ../build/app/ui-audit/ || true
+            ls -lh app/build/ui-audit/ || true
       - save_dep_caches
       - store_artifacts:
-          path: build/app/ui-audit
+          path: android/app/build/ui-audit
           destination: book-ui-screenshots
 
 workflows:
