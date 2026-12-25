@@ -3799,10 +3799,11 @@ internal abstract class CompositedWindowShell(
             val output = primaryOutput()
             val anchor = ui.launcherRect() ?: RectF(output.centerX().toFloat(), (output.bottom - dp(60)).toFloat(),
                 output.centerX().toFloat(), (output.bottom - dp(60)).toFloat())
-            val maxHeight = minOf(dp(800), (anchor.top - output.top - ui.topInset - dp(8)).roundToInt()) + ui.panelShadowPx
+            val dockTop = ui.dockTopPx() ?: anchor.top.roundToInt()
+            val maxHeight = minOf(dp(800), (dockTop - output.top - ui.topInset).coerceAtLeast(dp(320))) + ui.panelShadowPx
             ui.launcherQuery = ""
             val view = ui.launcherView(maxHeight)
-            showBookPopup("kickoff", view, output.left, null, null, height - anchor.top.roundToInt() + dp(8) - ui.panelShadowPx,
+            showBookPopup("kickoff", view, output.left, null, null, (height - dockTop).coerceAtLeast(0),
                 width = output.width())
             ui.launcherOpen = true
             focusedInputDisplayId = -1
@@ -3859,21 +3860,39 @@ internal abstract class CompositedWindowShell(
         popup = content
         popupKind = kind
         updateShellFocus()
-        val dur = settings.duration(220L)
+        val dur = settings.duration(230L)
         if (dur > 0L && settings.performanceMode.expressiveMotion) {
-            val startTy = if (top != null) -dp(10).toFloat() else dp(10).toFloat()
-            content.alpha = 0f
-            content.scaleX = 0.94f
-            content.scaleY = 0.94f
-            content.translationY = startTy
-            content.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .translationY(0f)
-                .setDuration(dur)
-                .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
-                .start()
+            if (top == null) {
+                // Bottom-anchored menus grow directly upward out of the taskbar edge.
+                content.alpha = 0f
+                content.scaleX = 0.96f
+                content.scaleY = 0.84f
+                content.translationY = 0f
+                content.post {
+                    content.pivotX = content.width * 0.5f
+                    content.pivotY = content.height.toFloat()
+                    content.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(dur)
+                        .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
+                        .start()
+                }
+            } else {
+                content.alpha = 0f
+                content.scaleX = 0.94f
+                content.scaleY = 0.94f
+                content.translationY = -dp(10).toFloat()
+                content.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationY(0f)
+                    .setDuration(dur)
+                    .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
+                    .start()
+            }
         }
     }
 
@@ -3885,9 +3904,11 @@ internal abstract class CompositedWindowShell(
         refreshTray()
         val view = ui.panelView(kind) ?: return
         val shadow = ui.panelShadowPx
-        val gap = dp(6)
+        val topGap = dp(6)
         val output = outputAt(anchor.centerX().roundToInt(), anchor.centerY().roundToInt())
         val inBottomHalf = anchor.centerY() > output.centerY()
+        val dockTop = ui.dockTopPx() ?: anchor.top.roundToInt()
+        val flushBottom = (height - dockTop).coerceAtLeast(0)
         val fromLeft = if (inBottomHalf) {
             anchor.centerX() < output.centerX()
         } else {
@@ -3895,12 +3916,12 @@ internal abstract class CompositedWindowShell(
         }
         when (kind) {
             "taskbar" -> showBookPopup(kind, view, (anchor.centerX() - dp(180)).roundToInt().coerceIn(output.left, output.right - dp(360)),
-                null, null, height - anchor.top.roundToInt() + gap - shadow)
+                null, null, flushBottom)
             else -> showBookPopup(kind, view,
                 if (fromLeft) (anchor.left.roundToInt() - shadow).coerceAtLeast(output.left) else null,
                 if (fromLeft) null else (width - anchor.right.roundToInt() - shadow).coerceAtLeast(width - output.right),
-                if (inBottomHalf) null else anchor.bottom.roundToInt() + gap - shadow,
-                if (inBottomHalf) height - anchor.top.roundToInt() + gap - shadow else null)
+                if (inBottomHalf) null else anchor.bottom.roundToInt() + topGap - shadow,
+                if (inBottomHalf) flushBottom else null)
         }
     }
 

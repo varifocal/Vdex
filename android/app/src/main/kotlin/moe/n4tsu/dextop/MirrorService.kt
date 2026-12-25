@@ -2198,52 +2198,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun isSystemPermissionDialog(pkg: String, cls: String): Boolean {
-        if (pkg == "com.android.permissioncontroller" ||
-            pkg == "com.google.android.permissioncontroller" ||
-            pkg == "com.samsung.android.permissioncontroller"
-        ) return true
-        if (pkg == "com.android.vpndialogs") return true
-        if (pkg == "com.samsung.android.biometrics" ||
-            pkg == "com.samsung.android.authfw"
-        ) return true
-        if (pkg == "android") {
-            return cls.contains("Resolver", ignoreCase = true) ||
-                cls.contains("Chooser", ignoreCase = true) ||
-                cls.contains("Dialog", ignoreCase = true) ||
-                cls.contains("Alert", ignoreCase = true)
-        }
-        if (pkg == SYSTEM_UI_PACKAGE) {
-            return cls.contains("Usb", ignoreCase = true) ||
-                cls.contains("MediaProjection", ignoreCase = true) ||
-                cls.contains("Permission", ignoreCase = true) ||
-                cls.contains("Confirm", ignoreCase = true) ||
-                cls.contains("Alert", ignoreCase = true) ||
-                cls.contains("Grant", ignoreCase = true) ||
-                cls.contains("Biometric", ignoreCase = true) ||
-                cls.contains("Dialog", ignoreCase = true) ||
-                cls.contains("Chooser", ignoreCase = true) ||
-                cls.contains("Resolver", ignoreCase = true) ||
-                cls.contains("Cast", ignoreCase = true)
-        }
-        if (pkg == "com.android.settings") {
-            return cls.contains("BluetoothPairing", ignoreCase = true) ||
-                cls.contains("Usb", ignoreCase = true) ||
-                cls.contains("Dialog", ignoreCase = true) ||
-                cls.contains("Alert", ignoreCase = true) ||
-                cls.contains("Request", ignoreCase = true) ||
-                cls.contains("Confirm", ignoreCase = true) ||
-                cls.contains("DeviceAdmin", ignoreCase = true)
-        }
-        if (pkg == "com.google.android.gms") {
-            return cls.contains("GrantCredentials", ignoreCase = true) ||
-                cls.contains("Resolution", ignoreCase = true) ||
-                cls.contains("LocationSettings", ignoreCase = true) ||
-                cls.contains("Dialog", ignoreCase = true)
-        }
-        if (pkg == "moe.shizuku.privileged.api" || pkg == "moe.shizuku.manager") {
-            return cls.contains("RequestPermission", ignoreCase = true)
-        }
-        return false
+        // Non-USB system prompts stay on the VdexBook desktop; only USB prompts bounce back to Android.
+        return cls.contains("Usb", ignoreCase = true) ||
+            pkg.contains("usb", ignoreCase = true)
     }
     private var screenLifecycleGeneration = 0
     private var keyguardLockObservedSinceScreenOff = false

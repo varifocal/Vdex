@@ -565,6 +565,7 @@ internal class BookUi(
 
     fun iconRect(packageName: String): RectF? = iconRects[packageName]?.let(::RectF)
     fun launcherRect(): RectF? = launcherRect?.let(::RectF)
+    fun dockTopPx(): Int? = if (dockRect.height() > 1f) dockRect.top.roundToInt() else null
 
     private fun reloadStore() {
         val wasAlways = alwaysShowTaskbar
@@ -867,13 +868,13 @@ internal class BookUi(
 
     /** The content of one of Book's panels, or null for an unknown [kind]. */
     fun panelView(kind: String): View? = when (kind) {
-        "quick", "notifications" -> { panels.loadQuickSettings(); compose { Shadowed { panels.QuickSettings(notifications) } } }
-        "internet" -> { panels.loadQuickSettings("internet"); compose { Shadowed { panels.QuickSettings(notifications) } } }
-        "power" -> { panels.loadQuickSettings("power"); compose { Shadowed { panels.QuickSettings(notifications) } } }
-        "clock" -> { panels.resetCalendar(); compose { Shadowed { panels.CalendarPanel() } } }
-        "media" -> compose { Shadowed { panels.MediaPanel() } }
+        "quick", "notifications" -> { panels.loadQuickSettings(); compose { DockAttached { panels.QuickSettings(notifications) } } }
+        "internet" -> { panels.loadQuickSettings("internet"); compose { DockAttached { panels.QuickSettings(notifications) } } }
+        "power" -> { panels.loadQuickSettings("power"); compose { DockAttached { panels.QuickSettings(notifications) } } }
+        "clock" -> { panels.resetCalendar(); compose { DockAttached { panels.CalendarPanel() } } }
+        "media" -> compose { DockAttached { panels.MediaPanel() } }
         "taskbar" -> compose {
-            Shadowed {
+            DockAttached {
                 panels.TaskbarMenu(
                     alwaysShow = alwaysShowTaskbar,
                     floating = dockFloating,
@@ -902,6 +903,11 @@ internal class BookUi(
     @Composable
     private fun Shadowed(content: @Composable () -> Unit) = Box(Modifier.padding(PANEL_SHADOW)) { content() }
 
+    /** Side/top margin for popups while keeping the bottom edge flush with the taskbar. */
+    @Composable
+    private fun DockAttached(content: @Composable () -> Unit) =
+        Box(Modifier.padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = PANEL_SHADOW, bottom = 0.dp)) { content() }
+
     val panelShadowPx: Int get() = (PANEL_SHADOW.value * density).toInt()
 
     fun showTooltip(text: String, anchor: RectF) {
@@ -919,6 +925,7 @@ internal class BookUi(
 
     fun showVolume(level: Float, muted: Boolean) {
         volume = level to muted
+        panels.syncVolume(if (muted) 0f else level)
         showOverlay()
         handler.removeCallbacks(hideVolume)
         handler.postDelayed(hideVolume, 1_600L)
@@ -1134,8 +1141,26 @@ internal class BookUi(
                         .onGloballyPositioned { width = it.size.width }
                         .clip(RoundedCornerShape(8.dp)).background(colors.inverseSurface).padding(horizontal = 10.dp, vertical = 6.dp))
             }
-            AnimatedVisibility(volume != null, Modifier.align(Alignment.BottomCenter).padding(bottom = DOCK + 24.dp),
-                enter = fadeIn() + scaleIn(initialScale = .92f), exit = fadeOut() + scaleOut(targetScale = .92f)) {
+            val activeDockH = (if (taskbarCompact) DOCK_COMPACT else DOCK) + (if (dockFloating) 10.dp else 0.dp)
+            AnimatedVisibility(
+                visible = volume != null,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH),
+                enter = fadeIn(tween(150)) +
+                    androidx.compose.animation.expandVertically(
+                        expandFrom = Alignment.Bottom,
+                        animationSpec = tween(220, easing = AospEasings.EmphasizedDecelerate),
+                    ) +
+                    scaleIn(
+                        initialScale = 0.94f,
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f),
+                        animationSpec = tween(220, easing = AospEasings.EmphasizedDecelerate),
+                    ),
+                exit = fadeOut(tween(140)) +
+                    androidx.compose.animation.shrinkVertically(
+                        shrinkTowards = Alignment.Bottom,
+                        animationSpec = tween(180, easing = AospEasings.EmphasizedAccelerate),
+                    ),
+            ) {
                 val (level, muted) = volume ?: (0f to false)
                 val targetFrac = if (muted) 0f else level.coerceIn(0f, 1f)
                 val animFrac by animateFloatAsState(
@@ -1143,12 +1168,13 @@ internal class BookUi(
                     spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
                     label = "aosp-vol-osd",
                 )
-                // AOSP Android 17 QPR2 VolumeDialogSliderTrack geometry: 40dp track, 12dp/2dp corners, 6dp gap, 4dp thumb
+                // Taskbar-attached AOSP Volume OSD growing continuously from the taskbar top edge
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = colors.surfaceContainerHigh,
+                    modifier = Modifier.dockAttachedBorder(24.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    color = colors.surfaceContainer,
                     tonalElevation = 4.dp,
-                    shadowElevation = 6.dp,
+                    shadowElevation = 0.dp,
                 ) {
                     Row(
                         Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1317,7 +1343,7 @@ internal class BookUi(
                 if (dnd) Sym("do_not_disturb_on", tint, 16.dp, filled = true)
                 if (tray.cellularVisible) Sym(cellularSymbol(tray.cellularLevel, tray.cellularNoService), tint, 16.dp)
                 Sym(networkSymbol(tray.networkGlyph, tray.networkLevel), tint, 16.dp)
-                Sym(batterySymbol(tray.battery, tray.charging), tint, 16.dp)
+                AospHorizontalBattery(tray.battery, tray.charging, tint, height = 13.dp)
                 if (tray.batteryPercentVisible) Text(percentText(tray.battery),
                     style = style.copy(color = tint, shadow = if (tint == Color.White) style.shadow else null))
             }
@@ -1717,7 +1743,7 @@ internal class BookUi(
                 Sym(cellularSymbol(tray.cellularLevel, tray.cellularNoService), tint, iconSize)
             }
             Sym(networkSymbol(tray.networkGlyph, tray.networkLevel), tint, iconSize)
-            Sym(batterySymbol(tray.battery, tray.charging), tint, iconSize)
+            AospHorizontalBattery(tray.battery, tray.charging, tint, height = if (taskbarCompact) 13.dp else 15.dp)
             if (tray.batteryPercentVisible) {
                 Text(
                     percentText(tray.battery),
@@ -1912,16 +1938,16 @@ internal class BookUi(
             else minOf(540.dp, availableWidth * .86f)
         val launcherWidth by animateDpAsState(targetWidth,
             MaterialTheme.motionScheme.defaultSpatialSpec(), label = "launcher-width")
-        Box(Modifier.padding(PANEL_SHADOW).alpha(fade)) {
+        Box(Modifier.padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = PANEL_SHADOW, bottom = 0.dp).alpha(fade)) {
             Surface(
-                modifier = Modifier.width(launcherWidth.coerceAtLeast(0.dp)).height((launcherHeightDp.dp - PANEL_SHADOW * 2).coerceAtLeast(0.dp))
+                modifier = Modifier.width(launcherWidth.coerceAtLeast(0.dp)).height((launcherHeightDp.dp - PANEL_SHADOW).coerceAtLeast(0.dp))
+                    .dockAttachedBorder(28.dp, colors.outlineVariant.copy(alpha = 0.45f))
                     .blockPointer()
                     .onScreen { launcherBounds = it },
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                 color = colors.surfaceContainer,
                 tonalElevation = 4.dp,
                 shadowElevation = 0.dp,
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
             ) {
                 Column(Modifier.fillMaxSize()) {
                     // Top Search + Expand Bar

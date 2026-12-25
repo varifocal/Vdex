@@ -6,6 +6,7 @@ import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.Handler
@@ -38,6 +39,14 @@ internal data class DextopNotification(
     val isOngoing: Boolean = false,
     val isSilent: Boolean = false,
     val groupKey: String = owner,
+    val subText: String = "",
+    val summaryText: String = "",
+    val bigText: String = "",
+    val lines: List<Pair<String?, String>> = emptyList(),
+    val picture: Bitmap? = null,
+    val progress: Int = 0,
+    val progressMax: Int = 0,
+    val progressIndeterminate: Boolean = false,
 )
 
 /** Android and Linux notifications shown by the desktop notification tray and popups. */
@@ -156,10 +165,68 @@ class DextopNotificationListener : NotificationListenerService() {
         if (sbn.packageName == packageName) return
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val extras = notification.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
-            ?.toString().orEmpty()
-        if (title.isBlank() && text.isBlank()) return
+        val title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG)
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE))?.toString().orEmpty()
+        val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString().orEmpty()
+
+        // Extract MessagingStyle messages or InboxStyle text lines (AOSP / PixelOS formatting)
+        val parsedLines = ArrayList<Pair<String?, String>>()
+        @Suppress("DEPRECATION")
+        val msgBundles = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        if (!msgBundles.isNullOrEmpty()) {
+            for (raw in msgBundles.takeLast(8)) {
+                val b = raw as? Bundle ?: continue
+                val msgText = b.getCharSequence("text")?.toString()?.trim().orEmpty()
+                if (msgText.isEmpty()) continue
+                val sender = b.getCharSequence("sender")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: runCatching {
+                        @Suppress("DEPRECATION")
+                        (b.getParcelable("sender_person") as? android.app.Person)?.name?.toString()?.trim()
+                    }.getOrNull()?.takeIf { it.isNotEmpty() }
+                parsedLines.add(sender to msgText)
+            }
+        } else {
+            val inboxLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            if (!inboxLines.isNullOrEmpty()) {
+                for (line in inboxLines.take(8)) {
+                    val s = line?.toString()?.trim().orEmpty()
+                    if (s.isNotEmpty()) parsedLines.add(null to s)
+                }
+            }
+        }
+
+        val text = shortText.ifBlank { bigText }.ifBlank {
+            parsedLines.lastOrNull()?.let { (sender, body) -> if (sender != null) "$sender: $body" else body }.orEmpty()
+        }
+        if (title.isBlank() && text.isBlank() && parsedLines.isEmpty()) return
+
+        // Extract BigPictureStyle bitmap safely downscaled for QS shade preview
+        val rawPic = runCatching {
+            @Suppress("DEPRECATION")
+            extras.getParcelable(Notification.EXTRA_PICTURE) as? Bitmap
+        }.getOrNull()
+        val picture = rawPic?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { bmp ->
+            val maxDim = 480
+            if (bmp.width <= maxDim && bmp.height <= maxDim) bmp
+            else {
+                val scale = maxDim.toFloat() / maxOf(bmp.width, bmp.height)
+                runCatching {
+                    Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * scale).toInt().coerceAtLeast(1),
+                        (bmp.height * scale).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                }.getOrDefault(bmp)
+            }
+        }
+        val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+        val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+        val progressIndeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
         val (label, icon) = appMetaCache.get(sbn.packageName) ?: run {
             val l = runCatching {
                 packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
@@ -192,6 +259,14 @@ class DextopNotificationListener : NotificationListenerService() {
             isOngoing = ongoing,
             isSilent = silent,
             groupKey = sbn.groupKey ?: sbn.packageName,
+            subText = subText,
+            summaryText = summaryText,
+            bigText = bigText,
+            lines = parsedLines,
+            picture = picture,
+            progress = progress,
+            progressMax = progressMax,
+            progressIndeterminate = progressIndeterminate,
         ), notifyPopup = notifyPopup)
     }
 }

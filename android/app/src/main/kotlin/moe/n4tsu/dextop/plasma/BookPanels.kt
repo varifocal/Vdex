@@ -2,8 +2,11 @@
 
 package moe.n4tsu.dextop.plasma
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
 import android.media.AudioManager
 import android.provider.Settings
 import android.text.format.DateFormat
@@ -27,6 +30,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.expandVertically
@@ -63,10 +67,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -74,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -93,7 +100,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -106,32 +117,33 @@ import androidx.compose.ui.unit.dp
 import java.util.Calendar
 import java.util.Date
 
-/** A floating panel's surface: Material 3 container, extra-large corners, shadow, and hairline border. */
+/**
+ * Taskbar-attached panel surface: flat bottom edge flush with the taskbar, open-bottom continuous
+ * outline, and bottom-anchored upward expansion so the menu grows directly out of the taskbar.
+ */
 @Composable
 internal fun BookPanelSurface(width: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        entrance.animateTo(1f, tween(220, easing = AospEasings.EmphasizedDecelerate))
+        entrance.animateTo(1f, tween(230, easing = AospEasings.EmphasizedDecelerate))
     }
-    val density = LocalDensity.current
-    val liftPx = with(density) { 12.dp.toPx() }
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     Surface(
         modifier
             .width(width)
             .graphicsLayer {
                 val t = entrance.value
                 alpha = t
-                val s = 0.95f + 0.05f * t
-                scaleX = s
-                scaleY = s
-                translationY = (1f - t) * liftPx
+                transformOrigin = TransformOrigin(0.5f, 1f)
+                scaleX = 0.96f + 0.04f * t
+                scaleY = 0.80f + 0.20f * t
             }
+            .dockAttachedBorder(28.dp, borderColor)
             .blockPointer(),
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 4.dp,
         shadowElevation = 0.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
     ) { content() }
 }
 
@@ -311,6 +323,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     init {
         // Pre-warm Quick Settings state and OEM tiles at shell startup so opening QS is instant.
         loadQuickSettings("main", showSkeleton = false)
+    }
+
+    /** Keeps the QS volume slider synced immediately when hardware/keyboard volume keys are pressed. */
+    fun syncVolume(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        if (kotlin.math.abs(volume - clamped) > 0.002f) volume = clamped
     }
 
     /** Reads the switches' state; opens instantly once pre-warmed without waiting on skeleton boxes. */
@@ -598,6 +616,54 @@ internal class BookPanels(private val context: Context, private val host: BookHo
 
     @Composable
     fun QuickSettings(notifications: List<DextopNotification> = emptyList()) {
+        // Keep volume and brightness sliders dynamically synced with hardware keys & system changes while QS is open.
+        DisposableEffect(Unit) {
+            val volReceiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (android.os.SystemClock.uptimeMillis() - lastVolumeApplyAt < 250L) return
+                    val live = host.controls.streamVolume(AudioManager.STREAM_MUSIC).level
+                    volume = live
+                    if (page == "sound") {
+                        host.background {
+                            val list = runCatching { host.controls.streams.map { host.controls.streamVolume(it) } }.getOrNull()
+                            if (list != null) main.post { streams = list }
+                        }
+                    }
+                }
+            }
+            val brightObserver = object : ContentObserver(main) {
+                override fun onChange(selfChange: Boolean) {
+                    if (android.os.SystemClock.uptimeMillis() - lastBrightnessApplyAt < 250L) return
+                    host.background {
+                        val p = runCatching { host.controls.powerStatus() }.getOrNull() ?: return@background
+                        main.post { power = p }
+                    }
+                }
+            }
+            runCatching {
+                context.registerReceiver(
+                    volReceiver,
+                    IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+                    Context.RECEIVER_EXPORTED,
+                )
+            }
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
+                    false,
+                    brightObserver,
+                )
+                context.contentResolver.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE),
+                    false,
+                    brightObserver,
+                )
+            }
+            onDispose {
+                runCatching { context.unregisterReceiver(volReceiver) }
+                runCatching { context.contentResolver.unregisterContentObserver(brightObserver) }
+            }
+        }
         val panelWidth by animateDpAsState(
             if (page == "main") 796.dp else 432.dp,
             AospMotion.spatialExpressive(),
@@ -816,19 +882,20 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         }
                         Sym(if (network?.wifiEnabled == true) "wifi" else "wifi_off", colors.onSurfaceVariant, 16.dp)
                         power?.let { p ->
+                            val pillTint = if (p.charging) colors.onPrimaryContainer else colors.onSurface
                             Row(
-                                Modifier.clip(RoundedCornerShape(8.dp))
+                                Modifier.clip(RoundedCornerShape(10.dp))
                                     .background(if (p.charging) colors.primaryContainer else colors.surfaceContainerHighest)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
+                                AospHorizontalBattery(p.level, p.charging, pillTint, height = 12.dp)
                                 Text(
                                     "${(p.level * 100).toInt()}%",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (p.charging) colors.onPrimaryContainer else colors.onSurface,
+                                    color = pillTint,
                                 )
-                                if (p.charging) Sym("bolt", colors.onPrimaryContainer, 12.dp, filled = true)
                             }
                         }
                     }
@@ -1528,9 +1595,13 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val activeData = activeSpec?.let { tileCatalog[it.id] }
         val packedRows = remember(qsTiles) { QuickSettingsLayout.packRows(qsTiles) }
         val categories = remember { QuickSettingsLayout.tilesByCategory() }
+        val editScroll = rememberScrollState()
+        var draggedTileId by remember { mutableStateOf<String?>(null) }
 
         Column(
-            Modifier.heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            Modifier.heightIn(max = 680.dp)
+                .verticalScroll(editScroll, enabled = draggedTileId == null)
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // AOSP Edit Top Bar: Back arrow, Undo, Reset, filled Remove pill
@@ -1553,7 +1624,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     }, size = 36.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
                 }
                 Text(
-                    "Sync stock",
+                    "Reset",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.clip(CircleShape)
@@ -1569,17 +1640,31 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
                 val canRemove = activeSpec != null && qsTiles.size > 1
-                Text(
-                    "Remove",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (canRemove) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.clip(CircleShape)
-                        .background(if (canRemove) colors.primary else colors.surfaceContainerHighest)
-                        .clickable(enabled = canRemove) {
-                            activeSpec?.let {
-                                updateQsTiles(QuickSettingsLayout.removeTile(qsTiles, it.id))
-                                selectedEditTileId = null
+                if (canRemove) {
+                    Text(
+                        "Remove",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onErrorContainer,
+                        modifier = Modifier.clip(CircleShape)
+                            .background(colors.errorContainer)
+                            .clickable {
+                                activeSpec?.let {
+                                    updateQsTiles(QuickSettingsLayout.removeTile(qsTiles, it.id))
+                                    selectedEditTileId = null
+                                }
                             }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+                Text(
+                    "Done",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onPrimary,
+                    modifier = Modifier.clip(CircleShape)
+                        .background(colors.primary)
+                        .clickable {
+                            selectedEditTileId = null
+                            page = "main"
                         }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
@@ -1587,16 +1672,15 @@ internal class BookPanels(private val context: Context, private val host: BookHo
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Edit tiles", style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
-                Text("Hold & drag tiles to move · Slide right handle to resize", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Text("Drag tiles to reorder · Click right handle to resize · Tap − to remove", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
 
-            // AOSP Bordered Active-Tiles Container with hold-and-drag reorder + slide-handle resize
+            // AOSP Bordered Active-Tiles Container with mouse & touch drag reorder + AOSP resize handle
             val tileSpring = spring<androidx.compose.ui.unit.IntSize>(
                 dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
                 stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
             )
             val tileBounds = remember { mutableMapOf<String, androidx.compose.ui.geometry.Rect>() }
-            var draggedTileId by remember { mutableStateOf<String?>(null) }
             var dragOffset by remember { mutableStateOf(Offset.Zero) }
             var awaitingSwapLayout by remember { mutableStateOf(false) }
             Column(
@@ -1628,6 +1712,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                         if (spec.id == draggedTileId) awaitingSwapLayout = false
                                     },
                                 onClick = { selectedEditTileId = if (selected) null else spec.id },
+                                onRemove = if (qsTiles.size > 1) {
+                                    {
+                                        updateQsTiles(QuickSettingsLayout.removeTile(qsTiles, spec.id))
+                                        if (selectedEditTileId == spec.id) selectedEditTileId = null
+                                    }
+                                } else null,
                                 onSetSpan = { targetSpan ->
                                     if (spec.clampedSpan != targetSpan) {
                                         updateQsTiles(QuickSettingsLayout.toggleSize(qsTiles, spec.id))
@@ -1837,6 +1927,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         dragOffset: Offset,
         modifier: Modifier,
         onClick: () -> Unit,
+        onRemove: (() -> Unit)?,
         onSetSpan: (Int) -> Unit,
         onDragStart: () -> Unit,
         onDragDelta: (Offset) -> Unit,
@@ -1859,30 +1950,63 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         )
         Box(
             modifier.height(64.dp)
+                .zIndex(if (isDragging) 10f else 0f)
                 .graphicsLayer {
                     if (isDragging) {
                         translationX = dragOffset.x
                         translationY = dragOffset.y
                         scaleX = 1.05f
                         scaleY = 1.05f
-                        alpha = 0.92f
+                        alpha = 0.94f
                     }
                 }
                 .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
                 .background(bg)
                 .border(BorderStroke(if (selected || isDragging) 2.dp else 0.dp, borderCol), RoundedCornerShape(corner.coerceAtLeast(0.dp)))
                 .pointerInput(spec.id) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { onDragStart() },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            onDragDelta(dragAmount)
-                        },
-                        onDragEnd = { onDragEnd() },
-                        onDragCancel = { onDragEnd() },
-                    )
-                }
-                .clickable(onClick = onClick),
+                    // Unified Mouse (immediate click-and-drag) + Touch (hold-and-drag) reorder gesture
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val isMouse = down.type == PointerType.Mouse
+                        var dragging = false
+                        var totalMoved = Offset.Zero
+                        val dragSlop = if (isMouse) 6f else viewConfiguration.touchSlop
+                        val downTime = android.os.SystemClock.uptimeMillis()
+                        var ended = false
+                        while (!ended) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) {
+                                ended = true
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalMoved += delta
+                            if (!dragging) {
+                                val elapsed = android.os.SystemClock.uptimeMillis() - downTime
+                                val readyToDrag = if (isMouse) {
+                                    totalMoved.getDistance() >= dragSlop
+                                } else {
+                                    elapsed >= 240L || totalMoved.getDistance() >= dragSlop * 2f
+                                }
+                                if (readyToDrag) {
+                                    dragging = true
+                                    change.consume()
+                                    onDragStart()
+                                    if (totalMoved != Offset.Zero) onDragDelta(totalMoved)
+                                }
+                            } else {
+                                change.consume()
+                                if (delta != Offset.Zero) onDragDelta(delta)
+                            }
+                        }
+                        if (dragging) {
+                            onDragEnd()
+                        } else if (totalMoved.getDistance() < dragSlop) {
+                            onClick()
+                        }
+                    }
+                },
         ) {
             Row(
                 Modifier.align(if (wide) Alignment.CenterStart else Alignment.Center)
@@ -1902,6 +2026,20 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         Text(data.title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(data.subtitle, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                }
+            }
+            // AOSP quick-remove minus badge when tile is selected
+            if (selected && onRemove != null && !isDragging) {
+                Box(
+                    Modifier.align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(colors.errorContainer)
+                        .clickable { onRemove() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Sym("remove", colors.onErrorContainer, 14.dp)
                 }
             }
             // Right-edge draggable pill handle to slide between 1x1 and 2x1 (or tap to toggle)
@@ -2514,9 +2652,21 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 Box(Modifier.size(30.dp).clip(CircleShape).background(colors.primaryContainer), contentAlignment = Alignment.Center) {
                     if (item.icon != null) DrawableIcon(item.icon, 20.dp) else Sym("notifications", colors.onPrimaryContainer, 17.dp)
                 }
+                val headerMeta = buildString {
+                    append(item.app)
+                    if (item.subText.isNotBlank()) append(" • ").append(item.subText)
+                    append(" • ")
+                    append(
+                        DateUtils.getRelativeTimeSpanString(
+                            item.time,
+                            System.currentTimeMillis(),
+                            DateUtils.MINUTE_IN_MILLIS,
+                            DateUtils.FORMAT_ABBREV_RELATIVE,
+                        ),
+                    )
+                }
                 Text(
-                    "${item.app} • ${DateUtils.getRelativeTimeSpanString(item.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
-                        DateUtils.FORMAT_ABBREV_RELATIVE)}",
+                    headerMeta,
                     style = MaterialTheme.typography.labelMedium,
                     color = secondaryText,
                     modifier = Modifier.weight(1f),
@@ -2542,27 +2692,103 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     item.title,
                     style = MaterialTheme.typography.titleSmall,
                     color = primaryText,
-                    maxLines = if (open) 4 else 1,
+                    maxLines = if (open) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (item.text.isNotBlank()) {
+            val displayBody = if (open && item.bigText.isNotBlank()) item.bigText else item.text
+            if (open && item.lines.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    item.lines.forEach { (sender, body) ->
+                        if (sender != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    sender,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = primaryText,
+                                )
+                                Text(
+                                    body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = secondaryText,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        } else {
+                            Text(
+                                body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryText,
+                            )
+                        }
+                    }
+                    if (item.summaryText.isNotBlank()) {
+                        Text(
+                            item.summaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryText.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+            } else if (displayBody.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    item.text,
+                    displayBody,
                     style = MaterialTheme.typography.bodyMedium,
                     color = secondaryText,
-                    maxLines = if (open) 12 else 2,
+                    maxLines = if (open) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!open && (item.lines.size > 1 || item.bigText.length > item.text.length + 20 || item.picture != null)) {
+                val overflowLabel = when {
+                    item.summaryText.isNotBlank() -> item.summaryText
+                    item.lines.size > 1 -> "+${item.lines.size - 1} more"
+                    item.picture != null -> "Photo attached"
+                    else -> "Show more"
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    overflowLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary,
+                    modifier = Modifier.clickable { expanded = expanded + item.key },
+                )
+            }
+            if (item.progressMax > 0 || item.progressIndeterminate) {
+                Spacer(Modifier.height(8.dp))
+                if (item.progressIndeterminate) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = colors.primary,
+                        trackColor = colors.surfaceContainerHighest,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (item.progress.toFloat() / item.progressMax.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = colors.primary,
+                        trackColor = colors.surfaceContainerHighest,
+                    )
+                }
+            }
+            if (open && item.picture != null && !item.picture.isRecycled) {
+                Spacer(Modifier.height(8.dp))
+                Image(
+                    bitmap = item.picture.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).clip(RoundedCornerShape(16.dp)),
                 )
             }
             if (open && item.actions.isNotEmpty()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    Modifier.fillMaxWidth().padding(top = 10.dp).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item.actions.take(3).forEach { action ->
+                    item.actions.forEach { action ->
                         Surface(
                             onClick = {
                                 if (action.remoteInputs.isNotEmpty()) {

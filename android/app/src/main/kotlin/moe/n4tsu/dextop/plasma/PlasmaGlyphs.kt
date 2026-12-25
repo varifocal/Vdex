@@ -164,9 +164,14 @@ internal object GlyphPainter {
         "battery_4_bar", "battery_5_bar", "battery_6_bar", "battery_full",
     )
 
-    /** Material Symbol for [glyph]; null for the hand-drawn Plasma glyphs. */
+    /** Material Symbol (Rounded) for every desktop glyph. */
     fun symbolName(glyph: Glyph, level: Float): String? = when (glyph) {
-        Glyph.KDE_LAUNCHER, Glyph.MINIMIZE, Glyph.MAXIMIZE, Glyph.RESTORE, Glyph.CLOSE, Glyph.KEEP_ABOVE -> null
+        Glyph.KDE_LAUNCHER -> "apps"
+        Glyph.MINIMIZE -> "minimize"
+        Glyph.MAXIMIZE -> "crop_square"
+        Glyph.RESTORE -> "filter_none"
+        Glyph.CLOSE -> "close"
+        Glyph.KEEP_ABOVE -> "keep" 
         Glyph.SEARCH -> "search"
         Glyph.POWER -> "power_settings_new"
         Glyph.RESTART -> "restart_alt"
