@@ -2159,7 +2159,7 @@ internal class BookUi(
         val gridState = rememberLazyGridState()
         val calcResult = remember(query) { if (query.isNotBlank()) PlasmaSearch.calculate(query) else null }
         val allSorted = remember(appsTick) { launcher.apps().sortedBy { it.label.lowercase() } }
-        val runningPkgs = remember(tasks) { tasks.filter { it.running }.map { it.packageName }.toSet() }
+        val runningPkgs = remember(tasks) { tasks.filter { it.windows.isNotEmpty() }.map { it.packageName }.toSet() }
         val pinnedApps = remember(query, filterTab, launcherPinned, allSorted) {
             if (query.isNotBlank() || filterTab == "running") emptyList()
             else launcherPinned.mapNotNull { pkg -> allSorted.firstOrNull { it.packageName == pkg } }
@@ -2284,12 +2284,12 @@ internal class BookUi(
                                         Triple("running", "layers", "Running (${runningPkgs.size})"),
                                     ).forEach { (id, sym, label) ->
                                         val selectedTab = filterTab == id
-                                        val chipBg by animateColorAsState(
+                                        val chipBg by androidx.compose.animation.animateColorAsState(
                                             if (selectedTab) colors.primaryContainer else colors.surfaceContainerHigh,
                                             AospMotion.effectsFast(),
                                             label = "launcher-tab-bg-$id",
                                         )
-                                        val chipFg by animateColorAsState(
+                                        val chipFg by androidx.compose.animation.animateColorAsState(
                                             if (selectedTab) colors.onPrimaryContainer else colors.onSurfaceVariant,
                                             AospMotion.effectsFast(),
                                             label = "launcher-tab-fg-$id",
@@ -2441,7 +2441,7 @@ internal class BookUi(
                                 }
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "Search "$query" in Google",
+                                        "Search \"$query\" in Google",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer,
                                         maxLines = 1,
