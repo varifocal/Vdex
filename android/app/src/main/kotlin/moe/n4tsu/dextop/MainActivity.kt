@@ -102,6 +102,7 @@ import moe.n4tsu.dextop.plasma.PlasmaPerformanceMode
 import moe.n4tsu.dextop.plasma.PlasmaSettings
 import moe.n4tsu.dextop.plasma.SearchPill
 import moe.n4tsu.dextop.plasma.Sym
+import moe.n4tsu.dextop.plasma.VdexAboutContent
 import moe.n4tsu.dextop.plasma.WindowManagerSelection
 import org.json.JSONArray
 import org.json.JSONObject
@@ -263,11 +264,11 @@ open class MainActivity : ComponentActivity() {
                         AlertDialog(
                             onDismissRequest = { showExperimentalNativeDialog = false },
                             icon = { Sym("auto_awesome", MaterialTheme.colorScheme.primary, 28.dp, filled = true) },
-                            title = { Text("Book Native is experimental") },
+                            title = { Text("Vbook Native is experimental") },
                             text = {
                                 Text(
                                     "Native freeform mode relies on your device's built-in Android freeform windowing. " +
-                                        "Some apps, popups, or OEM skins may behave unpredictably compared to Book (Virtual)."
+                                        "Some apps, popups, or OEM skins may behave unpredictably compared to Vbook."
                                 )
                             },
                             confirmButton = {
@@ -1144,7 +1145,8 @@ open class MainActivity : ComponentActivity() {
                 SettingsCategory("taskbar", "Taskbar & Quick Settings", "Dock layout, clock, top bar", "dock_to_bottom"),
                 SettingsCategory("input", "Input & gestures", "Mouse, gestures, stylus, gamepad", "tune"),
                 SettingsCategory("permissions", "Permissions & setup", "Shizuku, overlays, notifications", "shield"),
-                SettingsCategory("advanced", "Advanced & diagnostics", "Foldables, recovery, device info", "info"),
+                SettingsCategory("advanced", "Advanced & diagnostics", "Foldables, recovery, device info", "tune"),
+                SettingsCategory("about", "About", "Version, credits, open-source licenses", "info"),
             )
         }
         val filtered = remember(search, categories) {
@@ -1279,6 +1281,7 @@ open class MainActivity : ComponentActivity() {
                     "taskbar" -> "Taskbar & Quick Settings"
                     "input" -> "Input & gestures"
                     "permissions" -> "Permissions & setup"
+                    "about" -> "About"
                     else -> "Advanced & diagnostics"
                 }
                 Text(title, style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
@@ -1301,6 +1304,9 @@ open class MainActivity : ComponentActivity() {
                     "taskbar" -> TaskbarPage(revision)
                     "input" -> InputPage(revision)
                     "permissions" -> PermissionsPage(revision)
+                    "about" -> VdexAboutContent(this@MainActivity) { url ->
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    }
                     else -> AdvancedPage(revision)
                 }
             }
@@ -1336,9 +1342,9 @@ open class MainActivity : ComponentActivity() {
         val heroSub = if (liveActive) colors.onPrimaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant
 
         val modeLabel = when (wmMode) {
-            WindowManagerSelection.DEXTOP_NATIVE -> "Book Native (Experimental)"
+            WindowManagerSelection.DEXTOP_NATIVE -> "Vbook Native (Experimental)"
             WindowManagerSelection.SYSTEM -> "System DeX"
-            else -> "Book (Virtual)"
+            else -> "Vbook"
         }
         val stateTitle = when {
             startingSession -> "Starting Vdex Desktop..."
@@ -1474,8 +1480,8 @@ open class MainActivity : ComponentActivity() {
                     ) {
                         Text("Window manager", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                         val modes = listOf(
-                            WindowManagerSelection.DEXTOP_BOOK to "Book (Virtual)",
-                            WindowManagerSelection.DEXTOP_NATIVE to "Native (Exp.)",
+                            WindowManagerSelection.DEXTOP_BOOK to "Vbook",
+                            WindowManagerSelection.DEXTOP_NATIVE to "Vbook Native (Exp.)",
                             WindowManagerSelection.SYSTEM to "System DeX",
                         )
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

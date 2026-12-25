@@ -9,8 +9,8 @@
     <string name="embedded_pairing_code">6자리 페어링 코드</string>
     <string name="embedded_pairing_enter_code">페어링 코드 입력</string>
     <string name="embedded_pairing_success">페어링에 성공했습니다</string>
-    <string name="embedded_pairing_success_message">Vdex 액세스에 연결되었습니다. Dextop으로 돌아가세요.</string>
-    <string name="embedded_pairing_failed">Dextop을 연결할 수 없습니다</string>
+    <string name="embedded_pairing_success_message">Vdex 액세스에 연결되었습니다. Vdex으로 돌아가세요.</string>
+    <string name="embedded_pairing_failed">Vdex을 연결할 수 없습니다</string>
     <string name="embedded_pairing_invalid_code">6자리 코드를 입력하세요</string>
     <string name="embedded_pairing_searching">페어링 서비스를 검색하는 중</string>
     <string name="embedded_pairing_service_found">페어링 서비스를 찾았습니다</string>

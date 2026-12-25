@@ -692,12 +692,10 @@ internal class BookSettingsContent(
 
     @Composable
     private fun AboutPage() {
-        val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
-        BookGroup(null, listOf(
-            { shape -> BookListItem("Vdex version", version ?: "—", "description", shape) },
-            { shape -> BookListItem(tr("uiDevice"), "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "smartphone", shape) },
-            { shape -> BookListItem("Android", "Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})", "info", shape) },
-        ))
+        VdexAboutContent(context) { url ->
+            host.closePanel()
+            host.openSystemSettings(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        }
     }
 }
 
@@ -780,5 +778,184 @@ internal class BookWidgetPicker(
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
             Text(widgets.appLabel(info), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1)
         }
+    }
+}
+
+
+private data class VdexLicenseEntry(
+    val name: String,
+    val author: String,
+    val license: String,
+    val summary: String,
+)
+
+private val VDEX_LICENSES = listOf(
+    VdexLicenseEntry(
+        name = "Vdex & Vbook",
+        author = "Varifocal · Co-author: n4tsu",
+        license = "Open Source",
+        summary = "Pure Jetpack Compose host app, AOSP SystemUI Quick Settings, SquigglyProgress, Vbook window manager, and virtual display shell.",
+    ),
+    VdexLicenseEntry(
+        name = "AndroidX Jetpack Compose & Material 3 Expressive",
+        author = "The Android Open Source Project",
+        license = "Apache License 2.0",
+        summary = "Licensed under the Apache License, Version 2.0. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.",
+    ),
+    VdexLicenseEntry(
+        name = "AndroidX Core, Activity & Lifecycle",
+        author = "The Android Open Source Project",
+        license = "Apache License 2.0",
+        summary = "Licensed under the Apache License, Version 2.0. Provides AndroidX compatibility, ComponentActivity, and lifecycle observers.",
+    ),
+    VdexLicenseEntry(
+        name = "Kotlin Standard Library & Coroutines",
+        author = "JetBrains s.r.o.",
+        license = "Apache License 2.0",
+        summary = "Licensed under the Apache License, Version 2.0. Used for Kotlin runtime and structured concurrency.",
+    ),
+    VdexLicenseEntry(
+        name = "Shizuku API & Provider",
+        author = "RikkaApps",
+        license = "Apache License 2.0",
+        summary = "Licensed under the Apache License, Version 2.0. Enables non-root privileged ADB shell and system service access.",
+    ),
+    VdexLicenseEntry(
+        name = "Material Symbols",
+        author = "Google LLC",
+        license = "Apache License 2.0",
+        summary = "Licensed under the Apache License, Version 2.0. Vector glyph paths bundled in MaterialSymbols.kt.",
+    ),
+    VdexLicenseEntry(
+        name = "AOSP SystemUI Reference Components",
+        author = "The Android Open Source Project",
+        license = "Apache License 2.0",
+        summary = "Licensed under the Apache License, Version 2.0. Reference motion specs, Dual Shade layout, SquigglyProgress waveform, and TileService contracts.",
+    ),
+)
+
+@Composable
+internal fun VdexAboutContent(
+    context: Context,
+    onOpenUrl: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val pkgInfo = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull() }
+    val versionName = pkgInfo?.versionName ?: "1.0"
+    val versionCode = remember(pkgInfo) {
+        if (pkgInfo == null) 0L
+        else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) pkgInfo.longVersionCode
+        else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
+    }
+    val appIcon = remember { runCatching { context.packageManager.getApplicationIcon(context.applicationInfo) }.getOrNull() }
+    var expandedLicense by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        // AOSP-style About Hero Card
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
+                .background(colors.primaryContainer)
+                .padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (appIcon != null) {
+                DrawableIcon(appIcon, 52.dp, modifier = Modifier.clip(RoundedCornerShape(14.dp)))
+            } else {
+                Sym("desktop_windows", colors.onPrimaryContainer, 44.dp, filled = true)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Vdex", style = MaterialTheme.typography.headlineSmall, color = colors.onPrimaryContainer)
+                Text(
+                    "Vbook Desktop Shell · v$versionName ($versionCode)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onPrimaryContainer.copy(alpha = 0.85f),
+                )
+                Text(
+                    "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onPrimaryContainer.copy(alpha = 0.72f),
+                )
+            }
+        }
+
+        // Device & Build Details
+        BookGroup(
+            title = "Build & device",
+            rows = listOf(
+                { shape -> BookListItem("Version", "$versionName (build $versionCode)", "description", shape) },
+                { shape -> BookListItem("Desktop mode", "Vbook (Pure Jetpack Compose)", "desktop_windows", shape) },
+                { shape -> BookListItem("Device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "smartphone", shape) },
+                { shape -> BookListItem("Android version", "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})", "info", shape) },
+            ),
+        )
+
+        // Authors & Credits
+        BookGroup(
+            title = "Authors & credits",
+            rows = listOf(
+                { shape ->
+                    BookListItem(
+                        "Varifocal",
+                        "Lead author · Vdex, Vbook shell, AOSP SystemUI Quick Settings",
+                        "account_circle",
+                        shape,
+                    )
+                },
+                { shape ->
+                    BookListItem(
+                        "n4tsu (Co-author)",
+                        "Upstream co-author · Original virtual display & input foundation",
+                        "account_circle",
+                        shape,
+                    )
+                },
+                { shape ->
+                    BookListItem(
+                        "Source repository",
+                        "github.com/varifocal/Vdex",
+                        "public",
+                        shape,
+                        onClick = { onOpenUrl("https://github.com/varifocal/Vdex") },
+                    )
+                },
+            ),
+        )
+
+        // Open-Source Licenses (AOSP-style expandable list)
+        BookGroup(
+            title = "Open-source licenses",
+            rows = VDEX_LICENSES.map { entry ->
+                { shape: RoundedCornerShape ->
+                    val expanded = expandedLicense == entry.name
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .clickable { expandedLicense = if (expanded) null else entry.name }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Sym("description", colors.primary, 20.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.name, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                                Text("${entry.author} · ${entry.license}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            }
+                            Sym(if (expanded) "expand_less" else "expand_more", colors.onSurfaceVariant, 20.dp)
+                        }
+                        if (expanded) {
+                            Text(
+                                entry.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 32.dp, top = 4.dp),
+                            )
+                        }
+                    }
+                }
+            },
+        )
     }
 }

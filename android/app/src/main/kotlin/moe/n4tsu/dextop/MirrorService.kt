@@ -1003,7 +1003,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         fun cardexWorkspaces(): String = instance?.workspaceJson()?.toString() ?: "[]"
 
         fun saveCardexWorkspace(): String? = instance?.saveCurrentWorkspace()
-            ?: "Dextop session is unavailable"
+            ?: "Vdex session is unavailable"
 
         fun launchCardexWorkspace(id: String): Boolean {
             val service = instance ?: return false
@@ -1152,7 +1152,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             gravity = Gravity.TOP or Gravity.START
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0
-            title = "Dextop Menu Button"
+            title = "Vdex Menu Button"
         }
     }
     private val hideFloatingMenuButton = Runnable { setFloatingMenuButtonShown(false) }
@@ -10260,7 +10260,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 gravity = Gravity.TOP or Gravity.START
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 fitInsetsTypes = 0
-                title = "Dextop External"
+                title = "Vdex External"
             }
             val output = ExternalOutput(mode, display.displayId, manager, frame, surface, phone,
                 Config(targetWidth, targetHeight, density, secureDisplay, showSystemDecorations))
