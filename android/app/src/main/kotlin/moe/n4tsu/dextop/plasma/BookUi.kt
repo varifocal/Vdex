@@ -2522,10 +2522,13 @@ internal class BookUi(
                 DrawableIcon(app.icon, iconDp, modifier = Modifier.scale(hoverScale))
                 if (pinned) {
                     Box(
-                        Modifier.size(10.dp).clip(CircleShape)
-                            .background(colors.primary)
+                        Modifier.size(18.dp).clip(CircleShape)
+                            .background(colors.primaryContainer)
                             .border(1.5.dp, colors.surfaceContainer, CircleShape),
-                    )
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Sym("push_pin", colors.onPrimaryContainer, 11.dp, filled = true)
+                    }
                 }
             }
             Text(app.label, style = MaterialTheme.typography.labelMedium, color = colors.onSurface, maxLines = 2,

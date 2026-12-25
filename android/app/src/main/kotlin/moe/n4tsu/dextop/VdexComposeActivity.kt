@@ -1087,45 +1087,23 @@ class VdexComposeActivity : ComponentActivity() {
         val heroFg = if (liveActive) colors.onPrimaryContainer else colors.onSurface
         val heroSub = if (liveActive) colors.onPrimaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant
 
-        // Expressive M3E Hero Launch Surface
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(30.dp))
-                .background(heroBg)
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(
-                    Modifier.size(54.dp).clip(RoundedCornerShape(18.dp))
-                        .background(if (liveActive) colors.primary else colors.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Sym("desktop_windows", if (liveActive) colors.onPrimary else colors.onPrimaryContainer, 28.dp, filled = true)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        if (liveActive) "Vdex Desktop is active" else "Vdex Desktop",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = heroFg,
-                    )
-                    val modeLabel = when (wmMode) {
-                        WindowManagerSelection.DEXTOP_NATIVE -> "Book Native"
-                        WindowManagerSelection.SYSTEM -> "System DeX"
-                        else -> "Book (Virtual)"
-                    }
-                    val fpsSuffix = if (liveActive && liveFps > 0) " · ${liveFps} fps" else ""
-                    Text(
-                        "$modeLabel · ${currentPreset.second.first}x${currentPreset.second.second} @ ${customDpi} dpi$fpsSuffix",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = heroSub,
-                    )
-                }
-            }
+        // Expressive M3E Hero Launch Surface (tablet puts actions on the right end; phone stacks below)
+        @Composable
+        fun HeroActions() {
             Row(
-                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (!hasAllCorePermissions()) {
+                    FilledTonalButton(
+                        onClick = { showSetupWizard = true },
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Sym("shield", colors.onSecondaryContainer, 16.dp, filled = true)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Setup")
+                    }
+                }
                 if (liveActive) {
                     Button(
                         onClick = { stopDesktopSession() },
@@ -1147,15 +1125,72 @@ class VdexComposeActivity : ComponentActivity() {
                         Text(if (startingSession) "Starting..." else "Start desktop")
                     }
                 }
-                if (!hasAllCorePermissions()) {
-                    FilledTonalButton(
-                        onClick = { showSetupWizard = true },
-                        shape = RoundedCornerShape(20.dp),
+            }
+        }
+
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(30.dp))
+                .background(heroBg)
+                .padding(22.dp),
+        ) {
+            val wideHero = maxWidth >= 520.dp
+            val modeLabel = when (wmMode) {
+                WindowManagerSelection.DEXTOP_NATIVE -> "Book Native"
+                WindowManagerSelection.SYSTEM -> "System DeX"
+                else -> "Book (Virtual)"
+            }
+            val fpsSuffix = if (liveActive && liveFps > 0) " · ${liveFps} fps" else ""
+            if (wideHero) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(
+                        Modifier.size(54.dp).clip(RoundedCornerShape(18.dp))
+                            .background(if (liveActive) colors.primary else colors.primaryContainer),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Sym("shield", colors.onSecondaryContainer, 16.dp, filled = true)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Setup permissions")
+                        Sym("desktop_windows", if (liveActive) colors.onPrimary else colors.onPrimaryContainer, 28.dp, filled = true)
                     }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (liveActive) "Vdex Desktop is active" else "Vdex Desktop",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = heroFg,
+                        )
+                        Text(
+                            "$modeLabel · ${currentPreset.second.first}x${currentPreset.second.second} @ ${customDpi} dpi$fpsSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = heroSub,
+                        )
+                    }
+                    HeroActions()
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Box(
+                            Modifier.size(54.dp).clip(RoundedCornerShape(18.dp))
+                                .background(if (liveActive) colors.primary else colors.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Sym("desktop_windows", if (liveActive) colors.onPrimary else colors.onPrimaryContainer, 28.dp, filled = true)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                if (liveActive) "Vdex Desktop is active" else "Vdex Desktop",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = heroFg,
+                            )
+                            Text(
+                                "$modeLabel · ${currentPreset.second.first}x${currentPreset.second.second} @ ${customDpi} dpi$fpsSuffix",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = heroSub,
+                            )
+                        }
+                    }
+                    HeroActions()
                 }
             }
         }
