@@ -1140,7 +1140,7 @@ open class MainActivity : ComponentActivity() {
         val categories = remember {
             listOf(
                 SettingsCategory("vdex", "Vdex", "Session, display mode, shortcuts", "desktop_windows"),
-                SettingsCategory("display", "Display", "Resolution, DPI, orientation, scale", "monitor"),
+                SettingsCategory("display", "Display", "Resolution, DPI, orientation, scale", "desktop_windows"),
                 SettingsCategory("appearance", "Appearance & theme", "Theme, wallpaper, performance", "palette"),
                 SettingsCategory("taskbar", "Taskbar & Quick Settings", "Dock layout, clock, top bar", "dock_to_bottom"),
                 SettingsCategory("input", "Input & gestures", "Mouse, gestures, stylus, gamepad", "tune"),
