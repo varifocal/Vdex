@@ -952,12 +952,22 @@ internal abstract class CompositedWindowShell(
         windowsLayer.addView(window.view, params)
         window.view.x = (frame.left - grip).toFloat()
         window.view.y = (frame.top - grip).toFloat()
-        // KWin "Scale" open effect, with live content; Book's is Material's emphasized decelerate.
-        if (settings.duration(PlasmaTheme.SHORT_MS) > 0L) {
+        // AOSP Android 17 Expressive app-open animation: lift + scale + fade on GPU hardware layer.
+        val openDur = settings.duration(if (book) 260L else 180L)
+        if (openDur > 0L && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            val liftPx = dp(22).toFloat()
             window.view.alpha = 0f
-            window.view.animate().alpha(1f)
-                .setDuration(settings.duration(120L))
-                .setInterpolator(android.view.animation.DecelerateInterpolator())
+            window.view.scaleX = 0.91f
+            window.view.scaleY = 0.91f
+            window.view.translationY = liftPx
+            window.view.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(openDur)
+                .setInterpolator(AospMotion.VIEW_EMPHASIZED_DECELERATE)
+                .withLayer()
                 .start()
         }
         activate(window)
@@ -982,7 +992,9 @@ internal abstract class CompositedWindowShell(
             val vdm = if (autoMode) {
                 moe.n4tsu.dextop.AutoVirtualDevice.current
             } else {
-                moe.n4tsu.dextop.AutoVirtualDevice.open(moe.n4tsu.dextop.PrivilegedAccess("VdexWindowVdm"))
+                cachedWindowVdm ?: moe.n4tsu.dextop.AutoVirtualDevice.open(
+                    moe.n4tsu.dextop.PrivilegedAccess("VdexWindowVdm"),
+                ).also { cachedWindowVdm = it }
             }
             val created = runCatching {
                 displayPlatform.openApplicationDisplay(
@@ -1217,9 +1229,10 @@ internal abstract class CompositedWindowShell(
             if (workspace.primary==null) autoUi?.showHome()
         }
         if (activeId == window.id) activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
-        window.view.animate().alpha(0f).scaleX(if (book) .94f else .85f).scaleY(if (book) .94f else .85f)
-            .setDuration(settings.duration(if (book) 200L else PlasmaTheme.LONG_MS))
-            .setInterpolator(if (book) BOOK_ACCELERATE else PlasmaTheme.inCubic)
+        window.view.animate().alpha(0f).scaleX(if (book) .92f else .85f).scaleY(if (book) .92f else .85f)
+            .setDuration(settings.duration(if (book) 190L else PlasmaTheme.LONG_MS))
+            .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_ACCELERATE else PlasmaTheme.inCubic)
+            .withLayer()
             .withEndAction { removeWindowView(window) }
             .start()
         updatePanelFloat()
@@ -1293,15 +1306,27 @@ internal abstract class CompositedWindowShell(
      * The phone panel's highest rate for its current resolution when the
      * maximum-refresh-rate option is on; null keeps the 60 Hz default.
      */
+    @Volatile private var cachedWindowVdm: Any? = null
+    @Volatile private var cachedRefreshRate: Float? = null
+    @Volatile private var refreshRateChecked = false
+
+    override fun targetRefreshRate(): Float = applicationDisplayRefreshRate() ?: 0f
+
     private fun applicationDisplayRefreshRate(): Float? {
+        if (refreshRateChecked) return cachedRefreshRate
         val panel = service.getSystemService(DisplayManager::class.java)
-            .getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return null
-        val mode = panel.mode
-        return chooseMirrorRefreshRate(
-            panel.supportedModes
-                .filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }
-                .map { it.refreshRate }
-        )
+            .getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        val rate = panel?.let {
+            val mode = it.mode
+            chooseMirrorRefreshRate(
+                it.supportedModes
+                    .filter { m -> m.physicalWidth == mode.physicalWidth && m.physicalHeight == mode.physicalHeight }
+                    .map { m -> m.refreshRate }
+            )
+        }
+        cachedRefreshRate = rate
+        refreshRateChecked = true
+        return rate
     }
 
     private fun taskKey(window: V2Window): String = window.packageName
@@ -2265,15 +2290,16 @@ internal abstract class CompositedWindowShell(
         val to = Rect(target)
         val from = Rect(window.frame)
         bookFrameAnimators.remove(window.id)?.cancel()
-        val duration = settings.duration(360L)
+        val duration = settings.duration(320L)
         if (duration <= 0L || from.isEmpty) {
             setFrame(window, to, resizeDisplay = true)
             return
         }
         val step = Rect()
+        window.view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         bookFrameAnimators[window.id] = ValueAnimator.ofFloat(0f, 1f).apply {
             this.duration = duration
-            interpolator = BOOK_EMPHASIZED
+            interpolator = AospMotion.VIEW_EMPHASIZED_DECELERATE
             addUpdateListener {
                 val t = it.animatedValue as Float
                 step.set(
@@ -2286,8 +2312,12 @@ internal abstract class CompositedWindowShell(
             }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                    window.view.setLayerType(View.LAYER_TYPE_NONE, null)
+                }
                 override fun onAnimationEnd(animation: Animator) {
+                    window.view.setLayerType(View.LAYER_TYPE_NONE, null)
                     if (bookFrameAnimators[window.id] === animation) bookFrameAnimators.remove(window.id)
                     if (cancelled) return
                     setFrame(window, to, resizeDisplay = true)
@@ -2657,7 +2687,8 @@ internal abstract class CompositedWindowShell(
                 .y(targetY - view.height * scale / 2f)
                 .scaleX(scale).scaleY(scale).alpha(0f)
                 .setDuration(dur)
-                .setInterpolator(if (book) BOOK_EMPHASIZED else PlasmaTheme.inOutCubic)
+                .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_ACCELERATE else PlasmaTheme.inOutCubic)
+                .withLayer()
                 .withEndAction { finishMinimize() }
                 .start()
             // Failsafe in case the animation is cancelled before withEndAction fires.
@@ -2725,8 +2756,9 @@ internal abstract class CompositedWindowShell(
         view.animate()
             .x((window.frame.left - grip).toFloat()).y((window.frame.top - grip).toFloat())
             .scaleX(1f).scaleY(1f).alpha(1f)
-            .setDuration(settings.duration(if (book) 340L else PlasmaTheme.LONG_MS + 80))
-            .setInterpolator(if (book) BOOK_DECELERATE else PlasmaTheme.outCubic)
+            .setDuration(settings.duration(if (book) 300L else PlasmaTheme.LONG_MS + 80))
+            .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_DECELERATE else PlasmaTheme.outCubic)
+            .withLayer()
             .start()
         activate(window)
     }

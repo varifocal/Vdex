@@ -108,6 +108,7 @@ internal interface V2WindowHost {
     fun doubleClickTitlebarAction(): String = "maximize"
     fun focusFollowsMouse(): Boolean = false
     fun inactiveWindowOpacity(): Float = 1f
+    fun targetRefreshRate(): Float = 0f
 }
 
 /**
@@ -259,12 +260,28 @@ internal class V2WindowView(
         content.setOnCapturedPointerListener { _, event -> host.forwardCapturedInput(window, event); true }
         content.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                if (width > 0 && height > 0) texture.setDefaultBufferSize(width, height)
                 val surface = Surface(texture)
+                val rate = host.targetRefreshRate()
+                if (rate > 0f && android.os.Build.VERSION.SDK_INT >= 30) {
+                    runCatching {
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            surface.setFrameRate(
+                                rate,
+                                Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                            )
+                        } else {
+                            surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                        }
+                    }
+                }
                 window.surface = surface
                 host.onSurfaceReady(window, surface, width, height)
             }
 
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+                if (width > 0 && height > 0) texture.setDefaultBufferSize(width, height)
             }
 
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {

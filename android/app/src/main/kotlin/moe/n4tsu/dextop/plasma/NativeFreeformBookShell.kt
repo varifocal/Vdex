@@ -948,13 +948,13 @@ internal class NativeFreeformBookShell(
         val view = ui.panelView(kind) ?: return
         val work = workArea()
         val popW = when (kind) {
-            "quick", "notifications", "internet", "power" -> dp(760)
+            "quick", "notifications", "internet", "power" -> dp(804)
             "clock" -> dp(340)
             "taskbar" -> dp(320)
             else -> dp(420)
         }.coerceAtMost(work.width() - dp(24))
         val popH = when (kind) {
-            "quick", "notifications", "internet", "power" -> dp(660)
+            "quick", "notifications", "internet", "power" -> dp(664)
             "clock" -> dp(380)
             "taskbar" -> dp(340)
             "media" -> dp(240)

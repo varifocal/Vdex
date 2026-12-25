@@ -28,6 +28,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -74,6 +75,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -106,8 +109,24 @@ import java.util.Date
 /** A floating panel's surface: Material 3 container, extra-large corners, shadow, and hairline border. */
 @Composable
 internal fun BookPanelSurface(width: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val entrance = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        entrance.animateTo(1f, tween(220, easing = AospEasings.EmphasizedDecelerate))
+    }
+    val density = LocalDensity.current
+    val liftPx = with(density) { 12.dp.toPx() }
     Surface(
-        modifier.width(width).blockPointer(),
+        modifier
+            .width(width)
+            .graphicsLayer {
+                val t = entrance.value
+                alpha = t
+                val s = 0.95f + 0.05f * t
+                scaleX = s
+                scaleY = s
+                translationY = (1f - t) * liftPx
+            }
+            .blockPointer(),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 4.dp,
@@ -579,13 +598,15 @@ internal class BookPanels(private val context: Context, private val host: BookHo
 
     @Composable
     fun QuickSettings(notifications: List<DextopNotification> = emptyList()) {
-        val panelWidth = if (page == "main") 764.dp else 432.dp
-        BookPanelSurface(panelWidth) {
+        val panelWidth by animateDpAsState(
+            if (page == "main") 796.dp else 432.dp,
+            AospMotion.spatialExpressive(),
+            label = "qs-panel-width",
+        )
+        BookPanelSurface(panelWidth.coerceAtLeast(360.dp)) {
             AnimatedContent(
                 page,
-                transitionSpec = {
-                    fadeIn(tween(durationMillis = 120)) togetherWith fadeOut(tween(durationMillis = 80))
-                },
+                transitionSpec = { AospMotion.subPageTransition() },
                 label = "qs",
             ) { current ->
                 when (current) {
@@ -746,17 +767,16 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         }
 
         Row(
-            Modifier.fillMaxWidth().height(640.dp),
+            Modifier.fillMaxWidth().height(656.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            // Left Pane: Notifications inside the same unified panel (fixed height prevents panel snapping on expand/collapse)
+            // Left Pane: Full AOSP Dual Shade Notifications (header + empty/full list + pinned footer)
             Column(
-                Modifier.width(336.dp).fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 16.dp),
+                Modifier.width(356.dp).fillMaxHeight()
+                    .padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                EmbeddedNotificationsSection(visibleNotifs)
+                EmbeddedNotificationsSection(visibleNotifs, modifier = Modifier.fillMaxWidth().weight(1f))
             }
 
             // Subtle vertical divider between Notifications (left) and Quick Settings (right)
@@ -1086,71 +1106,201 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
 
     @Composable
-    private fun EmbeddedNotificationsSection(items: List<DextopNotification>) {
+    private fun EmbeddedNotificationsSection(items: List<DextopNotification>, modifier: Modifier = Modifier) {
         val colors = MaterialTheme.colorScheme
         val listenerConnected = DextopNotificationListener.isConnected()
-        val activeItems = remember(items) { items.filter { !it.isSilent } }
+        val ongoingItems = remember(items) { items.filter { it.isOngoing && !it.isSilent } }
+        val activeItems = remember(items) { items.filter { !it.isOngoing && !it.isSilent } }
         val silentItems = remember(items) { items.filter { it.isSilent } }
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        val hasClearable = remember(items) { items.any { it.clearable } }
+        val allExpanded = remember(items, expanded) { items.isNotEmpty() && items.all { it.key in expanded } }
+
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // AOSP Dual Shade Notifications Header: title + count badge + DND chip + expand/collapse all
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    if (dnd) tr("uiSilent") else tr("uiNotifications"),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
+                    tr("uiNotifications"),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
                 )
-                if (items.any { it.clearable }) {
-                    Text(
-                        tr("uiClearAll"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.primary,
-                        modifier = Modifier.clip(CircleShape)
-                            .clickable {
-                                animateClearAllNotifications(items.filter { it.clearable })
-                            }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-            }
-            if (items.isEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Sym("notifications_off", colors.onSurfaceVariant, 20.dp)
-                    Text(tr("uiNoNotifications"), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    if (!listenerConnected) {
+                if (items.isNotEmpty()) {
+                    Box(
+                        Modifier.clip(CircleShape).background(colors.primaryContainer)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
-                            "Enable",
-                            style = MaterialTheme.typography.labelMedium,
+                            items.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
                             color = colors.onPrimaryContainer,
-                            modifier = Modifier.clip(CircleShape).background(colors.primaryContainer)
-                                .clickable {
-                                    DextopNotificationListener.requestRebindIfNeeded(context)
-                                    host.closePanel()
-                                    host.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
                 }
-            } else {
-                activeItems.forEach { item ->
-                    androidx.compose.runtime.key(item.key) { NotificationCard(item) }
-                }
-                if (silentItems.isNotEmpty()) {
-                    Text(
-                        tr("uiSilent"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 6.dp, top = 2.dp),
-                    )
-                    silentItems.forEach { item ->
-                        androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                if (dnd) {
+                    Row(
+                        Modifier.clip(CircleShape).background(colors.tertiaryContainer)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Sym("do_not_disturb_on", colors.onTertiaryContainer, 12.dp, filled = true)
+                        Text(tr("uiSilent"), style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                if (items.isNotEmpty()) {
+                    BookIconButton(
+                        if (allExpanded) "expand_less" else "expand_more",
+                        onClick = {
+                            expanded = if (allExpanded) emptySet() else items.mapTo(mutableSetOf()) { it.key }
+                        },
+                        size = 32.dp,
+                        container = colors.surfaceContainerHighest,
+                        tint = colors.onSurface,
+                    )
+                }
+            }
+
+            // Middle content: smooth AOSP AnimatedContent between Empty State and Full Notification Shade
+            AnimatedContent(
+                targetState = items.isEmpty(),
+                transitionSpec = { AospMotion.subPageTransition() },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                label = "dual-shade-notifs",
+            ) { empty ->
+                if (empty) {
+                    Box(Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                Modifier.size(56.dp).clip(CircleShape).background(colors.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Sym(
+                                    if (dnd) "do_not_disturb_on" else "notifications_off",
+                                    colors.onSurfaceVariant,
+                                    26.dp,
+                                    filled = dnd,
+                                )
+                            }
+                            Text(
+                                tr("uiNoNotifications"),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                if (dnd) "Do Not Disturb is on" else "You're all caught up",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            if (!listenerConnected) {
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    Modifier.clip(CircleShape).background(colors.primaryContainer)
+                                        .clickable {
+                                            DextopNotificationListener.requestRebindIfNeeded(context)
+                                            host.closePanel()
+                                            host.openSystemSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                                ) {
+                                    Text(
+                                        "Enable notification access",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .animateContentSize(AospMotion.spatialExpressive()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (ongoingItems.isNotEmpty()) {
+                            Text(
+                                "Ongoing · ${ongoingItems.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+                            )
+                            ongoingItems.forEach { item ->
+                                androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                            }
+                        }
+                        activeItems.forEach { item ->
+                            androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                        }
+                        if (silentItems.isNotEmpty()) {
+                            Text(
+                                "${tr("uiSilent")} · ${silentItems.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                            )
+                            silentItems.forEach { item ->
+                                androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pinned AOSP Dual Shade Notification Footer: History + Clear All + Manage
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BookIconButton(
+                    "history",
+                    onClick = {
+                        host.closePanel()
+                        host.openSystemSettings(Intent("android.settings.NOTIFICATION_HISTORY"))
+                    },
+                    size = 40.dp,
+                    container = colors.surfaceContainerHighest,
+                    tint = colors.onSurface,
+                )
+                val clearBg by animateColorAsState(
+                    if (hasClearable) colors.surfaceContainerHighest else colors.surfaceContainerHigh.copy(alpha = 0.6f),
+                    AospMotion.effectsFast(),
+                    label = "clear-all-bg",
+                )
+                val clearFg by animateColorAsState(
+                    if (hasClearable) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.45f),
+                    AospMotion.effectsFast(),
+                    label = "clear-all-fg",
+                )
+                Box(
+                    Modifier.weight(1f).height(40.dp).clip(CircleShape).background(clearBg)
+                        .clickable(enabled = hasClearable) {
+                            animateClearAllNotifications(items.filter { it.clearable })
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(tr("uiClearAll"), style = MaterialTheme.typography.labelLarge, color = clearFg)
+                }
+                BookIconButton(
+                    "edit_notifications",
+                    onClick = {
+                        host.closePanel()
+                        host.openSystemSettings(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
+                    },
+                    size = 40.dp,
+                    container = colors.surfaceContainerHighest,
+                    tint = colors.onSurface,
+                )
             }
         }
     }
@@ -1161,11 +1311,21 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val art = BookLive.mediaArt
         val appIcon = BookLive.mediaIcon
         val outputLabel = media.outputName ?: output ?: "This device"
+        var mediaExpanded by remember { mutableStateOf(true) }
+        val cardHeight by animateDpAsState(
+            if (mediaExpanded) 132.dp else 74.dp,
+            AospMotion.spatialExpressive(),
+            label = "media-card-h",
+        )
         val progress = if (media.durationMs > 0L) (media.positionMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f) else 0.35f
-        val playCorner by animateDpAsState(if (media.playing) 16.dp else 26.dp, label = "media-play-corner")
+        val playCorner by animateDpAsState(
+            if (media.playing) 16.dp else 26.dp,
+            AospMotion.spatialFast(),
+            label = "media-play-corner",
+        )
 
         Box(
-            Modifier.fillMaxWidth().height(128.dp).clip(RoundedCornerShape(22.dp))
+            Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)).clip(RoundedCornerShape(24.dp))
                 .background(colors.surfaceContainerHigh)
                 .clickable(enabled = media.packageName.isNotEmpty()) {
                     host.closePanel()
@@ -1177,12 +1337,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     remember(art) { art.asImageBitmap() },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().height(128.dp),
+                    modifier = Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)),
                 )
                 Box(
-                    Modifier.fillMaxWidth().height(128.dp).background(
+                    Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)).background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0x99000000), Color(0xCC000000)),
+                            colors = listOf(Color(0x88000000), Color(0xCC000000)),
                         ),
                     ),
                 )
@@ -1191,7 +1351,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             val fgSub = if (art != null) Color.White.copy(alpha = 0.78f) else colors.onSurfaceVariant
 
             Column(
-                Modifier.fillMaxWidth().height(128.dp).padding(12.dp),
+                Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)).padding(12.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 // Top row: app icon + output switcher chip
@@ -1200,15 +1360,24 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         if (appIcon != null) DrawableIcon(appIcon, 18.dp) else Sym("music_note", fg, 16.dp)
                     }
                     Spacer(Modifier.weight(1f))
-                    Row(
-                        Modifier.clip(CircleShape).background(colors.primaryContainer.copy(alpha = 0.92f))
-                            .clickable { openSound() }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Sym("speaker", colors.onPrimaryContainer, 14.dp)
-                        Text(outputLabel, style = MaterialTheme.typography.labelSmall, color = colors.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.clip(CircleShape).background(colors.primaryContainer.copy(alpha = 0.92f))
+                                .clickable { openSound() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Sym("speaker", colors.onPrimaryContainer, 14.dp)
+                            Text(outputLabel, style = MaterialTheme.typography.labelSmall, color = colors.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Box(
+                            Modifier.size(26.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                                .clickable { mediaExpanded = !mediaExpanded },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Sym(if (mediaExpanded) "expand_less" else "expand_more", fg, 16.dp)
+                        }
                     }
                 }
 
@@ -1234,7 +1403,12 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     }
                 }
 
-                // Bottom row: prev + wavy seek bar + next + open app
+                // Bottom row: prev + wavy seek bar + next + open app (contracts smoothly in compact mode)
+                AnimatedVisibility(
+                    visible = mediaExpanded,
+                    enter = fadeIn(tween(160, easing = AospEasings.EmphasizedDecelerate)),
+                    exit = fadeOut(tween(100, easing = AospEasings.EmphasizedAccelerate)),
+                ) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1257,6 +1431,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     if (media.packageName.isNotEmpty()) {
                         BookIconButton("open_in_new", { host.closePanel(); host.launch(media.packageName) }, size = 30.dp, tint = fgSub)
                     }
+                }
                 }
             }
         }
@@ -2269,19 +2444,66 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val secondaryText = if (item.isOngoing) colors.onSecondaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant
         val chevronRot by animateFloatAsState(
             if (open) 180f else 0f,
-            spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
+            AospMotion.spatialFast(),
             label = "notif-chevron",
         )
+        val cardCorner by animateDpAsState(
+            if (open) 18.dp else 24.dp,
+            AospMotion.spatialFast(),
+            label = "notif-corner",
+        )
+        val swipeOffset = remember(item.key) { Animatable(0f) }
+        val swipeScope = rememberCoroutineScope()
+        val dismissThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
+        val swipeAlpha = (1f - (kotlin.math.abs(swipeOffset.value) / (dismissThresholdPx * 2.2f))).coerceIn(0.25f, 1f)
         Column(
             Modifier.fillMaxWidth()
                 .graphicsLayer {
-                    alpha = dissolveAlpha
+                    translationX = swipeOffset.value
+                    alpha = dissolveAlpha * swipeAlpha
                     scaleX = dissolveScale
                     scaleY = dissolveScale
                 }
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(cardCorner.coerceAtLeast(12.dp)))
                 .background(cardBg)
-                .animateContentSize(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS))
+                .animateContentSize(AospMotion.spatialExpressive())
+                .then(
+                    if (item.clearable && !clearing) {
+                        Modifier.pointerInput(item.key) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    if (kotlin.math.abs(swipeOffset.value) >= dismissThresholdPx) {
+                                        val dir = if (swipeOffset.value >= 0f) 1f else -1f
+                                        swipeScope.launch {
+                                            swipeOffset.animateTo(
+                                                dir * dismissThresholdPx * 3.2f,
+                                                tween(160, easing = AospEasings.EmphasizedAccelerate),
+                                            )
+                                            animateDismissNotification(item)
+                                        }
+                                    } else {
+                                        swipeScope.launch {
+                                            swipeOffset.animateTo(0f, AospMotion.spatialFast())
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    swipeScope.launch {
+                                        swipeOffset.animateTo(0f, AospMotion.spatialFast())
+                                    }
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    swipeScope.launch {
+                                        swipeOffset.snapTo(swipeOffset.value + dragAmount)
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
                 .clickable(enabled = !clearing) { host.openNotification(item) }
                 .padding(14.dp),
         ) {
