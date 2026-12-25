@@ -23,7 +23,9 @@ import android.text.format.DateFormat
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -1033,14 +1035,14 @@ internal class BookUi(
         handler.postDelayed(hideScreenshotPill, 2_200L)
     }
 
-    private var desktopSwitchPill by mutableStateOf<Pair<Int, Int>?>(null)
+    private var desktopSwitchPill by mutableStateOf<Triple<Int, Int, Int>?>(null)
     private val hideDesktopSwitchPill = Runnable { desktopSwitchPill = null; hideOverlaySoon() }
 
-    fun showDesktopSwitchPill(current: Int, total: Int) {
-        desktopSwitchPill = current to total
+    fun showDesktopSwitchPill(current: Int, total: Int, from: Int = current) {
+        desktopSwitchPill = Triple(from, current, total)
         showOverlay()
         handler.removeCallbacks(hideDesktopSwitchPill)
-        handler.postDelayed(hideDesktopSwitchPill, 1_600L)
+        handler.postDelayed(hideDesktopSwitchPill, 1_750L)
     }
 
     fun switcher(
@@ -1472,13 +1474,17 @@ internal class BookUi(
                 }
                 }
             }
+            var lastVolume by remember { mutableStateOf(0f to false) }
+            volume?.let { lastVolume = it }
+            val volVis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+            LaunchedEffect(volume != null) { volVis.targetState = volume != null }
             AnimatedVisibility(
-                visible = volume != null,
+                visibleState = volVis,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH + (if (dockFloating) 8.dp else 0.dp)).clipToBounds(),
-                enter = slideInVertically(tween(200, easing = AospEasings.EmphasizedDecelerate)) { it },
-                exit = slideOutVertically(tween(160, easing = AospEasings.EmphasizedAccelerate)) { it },
+                enter = slideInVertically(tween(220, easing = AospEasings.EmphasizedDecelerate)) { it } + fadeIn(tween(140)),
+                exit = slideOutVertically(tween(180, easing = AospEasings.EmphasizedAccelerate)) { it } + fadeOut(tween(140)),
             ) {
-                val (level, muted) = volume ?: (0f to false)
+                val (level, muted) = volume ?: lastVolume
                 val targetFrac = if (muted) 0f else level.coerceIn(0f, 1f)
                 val animFrac by animateFloatAsState(
                     targetFrac,
@@ -1570,13 +1576,25 @@ internal class BookUi(
                     }
                 }
             }
+            var lastDeskState by remember { mutableStateOf(Triple(1, 1, 1)) }
+            desktopSwitchPill?.let { lastDeskState = it }
+            val deskVisibleNow = desktopSwitchPill != null && volume == null && !screenshotPillVisible
+            val deskVis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+            LaunchedEffect(deskVisibleNow) { deskVis.targetState = deskVisibleNow }
             AnimatedVisibility(
-                visible = desktopSwitchPill != null && volume == null && !screenshotPillVisible,
+                visibleState = deskVis,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH + (if (dockFloating) 8.dp else 0.dp)).clipToBounds(),
-                enter = slideInVertically(tween(200, easing = AospEasings.EmphasizedDecelerate)) { it },
-                exit = slideOutVertically(tween(160, easing = AospEasings.EmphasizedAccelerate)) { it },
+                enter = slideInVertically(tween(220, easing = AospEasings.EmphasizedDecelerate)) { it } + fadeIn(tween(140)),
+                exit = slideOutVertically(tween(180, easing = AospEasings.EmphasizedAccelerate)) { it } + fadeOut(tween(140)),
             ) {
-                val (curDesk, totalDesk) = desktopSwitchPill ?: (1 to 1)
+                val (fromDesk, targetDesk, totalDesk) = desktopSwitchPill ?: lastDeskState
+                var animatedDesk by remember { mutableIntStateOf(fromDesk) }
+                LaunchedEffect(targetDesk, fromDesk) {
+                    if (animatedDesk != targetDesk) {
+                        kotlinx.coroutines.delay(55L)
+                        animatedDesk = targetDesk
+                    }
+                }
                 Surface(
                     shape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                     color = colors.surfaceContainer,
@@ -1594,32 +1612,58 @@ internal class BookUi(
                         ) {
                             Sym("desktop_windows", colors.onPrimaryContainer, 18.dp, filled = true)
                         }
-                        Text(
-                            "Desktop $curDesk / $totalDesk",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                        )
+                        AnimatedContent(
+                            targetState = animatedDesk,
+                            transitionSpec = {
+                                val dir = if (targetState >= initialState) 1 else -1
+                                (slideInVertically(tween(200, easing = AospEasings.EmphasizedDecelerate)) { it * dir } + fadeIn(tween(150))) togetherWith
+                                    (slideOutVertically(tween(160, easing = AospEasings.EmphasizedAccelerate)) { -it * dir } + fadeOut(tween(120)))
+                            },
+                            label = "desk-num",
+                        ) { dNum ->
+                            Text(
+                                "Desktop $dNum / $totalDesk",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                             for (d in 1..totalDesk.coerceAtMost(8)) {
-                                val active = d == curDesk
+                                val active = d == animatedDesk
+                                val dotW by animateDpAsState(
+                                    targetValue = if (active) 22.dp else 7.dp,
+                                    animationSpec = spring(
+                                        dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
+                                        stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
+                                    ),
+                                    label = "desk-dot-w-$d",
+                                )
+                                val dotColor by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (active) colors.primary else colors.outlineVariant,
+                                    animationSpec = tween(220, easing = AospEasings.EmphasizedDecelerate),
+                                    label = "desk-dot-c-$d",
+                                )
                                 Box(
                                     Modifier
-                                        .width(if (active) 18.dp else 7.dp)
+                                        .width(dotW.coerceAtLeast(6.dp))
                                         .height(7.dp)
                                         .clip(CircleShape)
-                                        .background(if (active) colors.primary else colors.outlineVariant)
+                                        .background(dotColor)
                                 )
                             }
                         }
                     }
                 }
             }
+            val shotVisibleNow = screenshotPillVisible && volume == null
+            val shotVis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+            LaunchedEffect(shotVisibleNow) { shotVis.targetState = shotVisibleNow }
             AnimatedVisibility(
-                visible = screenshotPillVisible && volume == null,
+                visibleState = shotVis,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH + (if (dockFloating) 8.dp else 0.dp)).clipToBounds(),
-                enter = slideInVertically(tween(210, easing = AospEasings.EmphasizedDecelerate)) { it },
-                exit = slideOutVertically(tween(170, easing = AospEasings.EmphasizedAccelerate)) { it },
+                enter = slideInVertically(tween(220, easing = AospEasings.EmphasizedDecelerate)) { it } + fadeIn(tween(140)),
+                exit = slideOutVertically(tween(180, easing = AospEasings.EmphasizedAccelerate)) { it } + fadeOut(tween(140)),
             ) {
                 Surface(
                     shape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
@@ -2063,14 +2107,20 @@ internal class BookUi(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.End,
         ) {
-            val toast = toastNotification
-            val clip = clipboardToast
-            val showToast = (toast != null || clip != null) && openPanel != "quick" && openPanel != "notifications"
+            var lastToast by remember { mutableStateOf<DextopNotification?>(null) }
+            var lastClip by remember { mutableStateOf<String?>(null) }
+            if (clipboardToast != null) { lastClip = clipboardToast; lastToast = null }
+            else if (toastNotification != null) { lastToast = toastNotification; lastClip = null }
+            val toast = toastNotification ?: lastToast
+            val clip = clipboardToast ?: if (toastNotification == null) lastClip else null
+            val showToast = (toastNotification != null || clipboardToast != null) && openPanel != "quick" && openPanel != "notifications"
+            val toastVis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+            LaunchedEffect(showToast) { toastVis.targetState = showToast }
             AnimatedVisibility(
-                visible = showToast,
+                visibleState = toastVis,
                 modifier = Modifier.clipToBounds(),
-                enter = slideInVertically(tween(210, easing = AospEasings.EmphasizedDecelerate)) { it },
-                exit = slideOutVertically(tween(170, easing = AospEasings.EmphasizedAccelerate)) { it },
+                enter = slideInVertically(tween(220, easing = AospEasings.EmphasizedDecelerate)) { it } + fadeIn(tween(140)),
+                exit = slideOutVertically(tween(180, easing = AospEasings.EmphasizedAccelerate)) { it } + fadeOut(tween(140)),
             ) {
                 val toastShape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
                 if (clip != null) {

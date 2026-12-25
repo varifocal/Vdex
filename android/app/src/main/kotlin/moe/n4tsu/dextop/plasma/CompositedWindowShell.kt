@@ -3112,6 +3112,7 @@ internal abstract class CompositedWindowShell(
     /** Plasma "Slide": both desktops' live windows slide past each other. */
     fun switchDesktop(index: Int, animate: Boolean = true) {
         if (index == currentDesktop || index !in 0 until desktopCount()) return
+        val previous = currentDesktop
         val direction = if (index > currentDesktop) 1 else -1
         val leaving = windows.filter { !it.onAllDesktops && it.desktop == currentDesktop && !it.minimized }
         val arriving = windows.filter { !it.onAllDesktops && it.desktop == index && !it.minimized }
@@ -3161,7 +3162,7 @@ internal abstract class CompositedWindowShell(
         windows.forEach { it.view.refreshElevation(it.id == activeId) }
         updatePanelFloat()
         invalidateDesktopPanel()
-        bookUi?.showDesktopSwitchPill(currentDesktop + 1, desktopCount())
+        bookUi?.showDesktopSwitchPill(currentDesktop + 1, desktopCount(), previous + 1)
     }
 
     private fun moveWindowToDesktop(window: V2Window, desktop: Int) {
@@ -4813,18 +4814,50 @@ internal abstract class CompositedWindowShell(
         }
 
         private val singleOutput = Rect()
+        private var dragActive = false
+        private var dragDown = false
+        private var dragStartX = 0f
+        private var dragStartY = 0f
+        private var dragCurX = 0f
+        private var dragCurY = 0f
+        private val dragRect = android.graphics.RectF()
+        private val dragFillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val dragStrokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+        private val dragSlopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(6f)
 
         override fun onDraw(canvas: Canvas) {
             canvas.drawColor(if (settings.wallpaper == "system") 0xFF101418.toInt() else 0xFF000000.toInt())
             if (outputs.isEmpty()) {
                 singleOutput.set(0, 0, width, height)
-                val picture = picture(singleOutput.width().coerceAtLeast(1), singleOutput.height().coerceAtLeast(1)) ?: return
-                canvas.drawBitmap(picture, 0f, 0f, null)
+                picture(singleOutput.width().coerceAtLeast(1), singleOutput.height().coerceAtLeast(1))?.let {
+                    canvas.drawBitmap(it, 0f, 0f, null)
+                }
             } else {
                 outputs.forEach { output ->
-                    val picture = picture(output.width().coerceAtLeast(1), output.height().coerceAtLeast(1)) ?: return@forEach
-                    canvas.drawBitmap(picture, output.left.toFloat(), output.top.toFloat(), null)
+                    picture(output.width().coerceAtLeast(1), output.height().coerceAtLeast(1))?.let {
+                        canvas.drawBitmap(it, output.left.toFloat(), output.top.toFloat(), null)
+                    }
                 }
+            }
+            if (dragActive) {
+                val accent = palette.accent
+                val rgb = accent and 0x00FFFFFF
+                dragFillPaint.color = (0x33 shl 24) or rgb
+                dragStrokePaint.color = (0xDD shl 24) or rgb
+                dragStrokePaint.strokeWidth = 1.5f * resources.displayMetrics.density
+                dragRect.set(
+                    minOf(dragStartX, dragCurX),
+                    minOf(dragStartY, dragCurY),
+                    maxOf(dragStartX, dragCurX),
+                    maxOf(dragStartY, dragCurY),
+                )
+                val radius = 4f * resources.displayMetrics.density
+                canvas.drawRoundRect(dragRect, radius, radius, dragFillPaint)
+                canvas.drawRoundRect(dragRect, radius, radius, dragStrokePaint)
             }
         }
 
@@ -4835,12 +4868,52 @@ internal abstract class CompositedWindowShell(
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (event.actionMasked == MotionEvent.ACTION_DOWN && event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
                 secondaryGesture = true
+                dragActive = false
+                dragDown = false
+                invalidate()
                 showDesktopMenu(event.rawX, event.rawY)
                 return true
             }
             if (secondaryGesture) {
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) secondaryGesture = false
                 return true
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragDown = true
+                    dragActive = false
+                    dragStartX = event.x
+                    dragStartY = event.y
+                    dragCurX = event.x
+                    dragCurY = event.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragDown) {
+                        dragCurX = event.x
+                        dragCurY = event.y
+                        if (!dragActive && (kotlin.math.abs(dragCurX - dragStartX) > dragSlopPx || kotlin.math.abs(dragCurY - dragStartY) > dragSlopPx)) {
+                            dragActive = true
+                            dismissPopup()
+                            // Cancel pending long-press so dragging doesn't open the context menu.
+                            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                            detector.onTouchEvent(cancel)
+                            cancel.recycle()
+                        }
+                        if (dragActive) {
+                            invalidate()
+                            return true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragActive) {
+                        dragActive = false
+                        dragDown = false
+                        invalidate()
+                        return true
+                    }
+                    dragDown = false
+                }
             }
             return detector.onTouchEvent(event)
         }

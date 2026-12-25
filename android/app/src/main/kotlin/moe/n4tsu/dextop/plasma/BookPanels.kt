@@ -784,7 +784,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             AospMotion.spatialExpressive(),
             label = "qs-panel-width",
         )
-        BookPanelSurface(panelWidth.coerceAtLeast(360.dp), floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
+        BookPanelSurface(panelWidth.coerceAtLeast(360.dp), floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false)) {
             AnimatedContent(
                 page,
                 transitionSpec = { AospMotion.subPageTransition() },
@@ -943,11 +943,6 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val dateFmt = remember { java.text.SimpleDateFormat("EEE, d MMM", java.util.Locale.getDefault()) }
         val availableTiles = remember(qsTiles, tileCatalog) { qsTiles.filter { it.id in tileCatalog } }
         val packedRows = remember(availableTiles) { QuickSettingsLayout.packRows(availableTiles) }
-        val tilePages = remember(packedRows) {
-            packedRows.chunked(QuickSettingsLayout.ROWS_PER_PAGE).ifEmpty { listOf(emptyList()) }
-        }
-        val safePage = qsPageIndex.coerceIn(0, tilePages.lastIndex)
-        LaunchedEffect(safePage) { if (safePage != qsPageIndex) qsPageIndex = safePage }
         val visibleNotifs = remember(notifications, dismissedNotifKeys) {
             notifications.filter { it.key !in dismissedNotifKeys }
         }
@@ -1082,20 +1077,20 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 BookIconButton("tune", { openSound() }, size = 44.dp, container = colors.surfaceContainerHighest, tint = colors.onSurface)
             }
 
-            // Paged QS Tile Grid (shows skeleton boxes until stock layout & live states finish loading)
+            // Vertically scrollable QS Tile List (all tiles & OEM tiles in one smooth scroll, no pages)
             val tileSpring = spring<androidx.compose.ui.unit.IntSize>(
                 dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
                 stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
             )
             AnimatedContent(
-                targetState = if (qsReady) safePage else -1,
+                targetState = qsReady,
                 transitionSpec = {
                     fadeIn(spring(dampingRatio = 1.0f, stiffness = 1600f)) togetherWith
                         fadeOut(spring(dampingRatio = 1.0f, stiffness = 3200f))
                 },
-                label = "qs-tile-page",
-            ) { pIdx ->
-                if (pIdx < 0) {
+                label = "qs-tile-list",
+            ) { ready ->
+                if (!ready) {
                     Column(
                         Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1118,14 +1113,13 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     }
                     return@AnimatedContent
                 }
-                val pageRows = tilePages.getOrElse(pIdx) { emptyList() }
                 Column(
                     Modifier.fillMaxWidth().animateContentSize(tileSpring),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    pageRows.forEachIndexed { rowIdx, row ->
+                    packedRows.forEachIndexed { rowIdx, row ->
                         val rowTiles = remember(row, tileCatalog) { row.mapNotNull { s -> tileCatalog[s.id]?.let { s to it } } }
-                        val bounceables = remember(rowTiles.size, rowIdx, pIdx) { List(rowTiles.size) { AospBounceableImpl() } }
+                        val bounceables = remember(rowTiles.size, rowIdx) { List(rowTiles.size) { AospBounceableImpl() } }
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1186,22 +1180,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (tilePages.size > 1) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        tilePages.indices.forEach { idx ->
-                            val active = idx == safePage
-                            val w by animateDpAsState(if (active) 18.dp else 6.dp, label = "qs-dot-w")
-                            Box(
-                                Modifier.width(w.coerceAtLeast(0.dp)).height(6.dp).clip(CircleShape)
-                                    .background(if (active) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.35f))
-                                    .clickable { qsPageIndex = idx },
-                            )
-                        }
-                    }
-                }
+
                 // AOSP Android 17 QPR2 TextFeedback pill (36.dp CircleShape)
                 AnimatedVisibility(
                     visible = textFeedback != null,
@@ -2992,7 +2971,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val listenerConnected = DextopNotificationListener.isConnected()
         val activeItems = remember(items) { items.filter { !it.isSilent } }
         val silentItems = remember(items) { items.filter { it.isSilent } }
-        BookPanelSurface(420.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
+        BookPanelSurface(420.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false)) {
             Column(Modifier.padding(16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (dnd) tr("uiSilent") else tr("uiNotifications"), style = MaterialTheme.typography.titleMedium,
@@ -3383,7 +3362,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     @Composable
     fun CalendarPanel() {
         val colors = MaterialTheme.colorScheme
-        BookPanelSurface(380.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
+        BookPanelSurface(380.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false)) {
             Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.clip(CircleShape).clickable { pickingMonth = !pickingMonth }.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3430,7 +3409,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     fun MediaPanel() {
         val colors = MaterialTheme.colorScheme
         val media = BookLive.media
-        BookPanelSurface(400.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
+        BookPanelSurface(400.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (media != null) {
                     QsLiveMediaCard(media, allowCollapse = false)
@@ -3477,7 +3456,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         var floatState by remember(floating) { mutableStateOf(floating) }
         var compactState by remember(compact) { mutableStateOf(compact) }
         var labelsState by remember(showLabels) { mutableStateOf(showLabels) }
-        BookPanelSurface(310.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false) || host.settings().floatingPanel) {
+        BookPanelSurface(310.dp, floating = BookStore.flag(context, BookStore.DOCK_FLOATING, false)) {
             Column(Modifier.padding(vertical = 10.dp)) {
                 Text(
                     "Taskbar",

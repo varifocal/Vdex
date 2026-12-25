@@ -100,6 +100,7 @@ import moe.n4tsu.dextop.plasma.M3ExpressiveMotion
 import moe.n4tsu.dextop.plasma.NavCard
 import moe.n4tsu.dextop.plasma.PlasmaPerformanceMode
 import moe.n4tsu.dextop.plasma.PlasmaSettings
+import moe.n4tsu.dextop.plasma.VdexAssetCache
 import moe.n4tsu.dextop.plasma.SearchPill
 import moe.n4tsu.dextop.plasma.Sym
 import moe.n4tsu.dextop.plasma.VdexAboutContent
@@ -534,21 +535,40 @@ open class MainActivity : ComponentActivity() {
         val secureDisplay = flutterPrefs().getBoolean("flutter.secure_display", false)
         rememberOrientation()
 
-        // Fast-path: if WRITE_SECURE_SETTINGS is already granted, launch immediately without spawning a shell!
-        if (hasSecureSettingsPermission()) {
+        val needsCompile = !VdexAssetCache.isCompiledFor(width, height, density)
+        val needsSecure = !hasSecureSettingsPermission()
+        // Fast-path: already compiled for this exact screen size & permission granted -> instant launch!
+        if (!needsCompile && !needsSecure) {
             launchMirror(width, height, density, secureDisplay, onStarted)
             return
         }
+        if (needsCompile) {
+            statusMessage = "Pre-compiling assets & animations for ${width}x${height}..."
+        }
         bgExecutor.execute {
-            val grantResult = grantSecureSettingsBlocking()
-            runOnUiThread {
+            if (needsSecure) {
+                val grantResult = grantSecureSettingsBlocking()
                 if (grantResult.isFailure) {
-                    startingSession = false
-                    statusMessage = grantResult.exceptionOrNull()?.message
-                        ?: "Could not grant WRITE_SECURE_SETTINGS."
-                    refreshTick++
-                    return@runOnUiThread
+                    runOnUiThread {
+                        startingSession = false
+                        statusMessage = grantResult.exceptionOrNull()?.message
+                            ?: "Could not grant WRITE_SECURE_SETTINGS."
+                        refreshTick++
+                    }
+                    return@execute
                 }
+            }
+            if (needsCompile) {
+                VdexAssetCache.precompileAllBlocking(this, width, height, density) { msg ->
+                    runOnUiThread { statusMessage = msg }
+                }
+                if (!VdexPerfBoost.isAotCompiled(this)) {
+                    runOnUiThread { statusMessage = "Optimizing native ARM64 code (one-time)..." }
+                    VdexPerfBoost.compileAotBlocking(this, PrivilegedAccess("VdexStartAot"), "speed-profile")
+                }
+            }
+            runOnUiThread {
+                statusMessage = "Starting Vdex Desktop (${width}x${height} @ ${density} dpi)..."
                 launchMirror(width, height, density, secureDisplay, onStarted)
             }
         }
@@ -924,10 +944,46 @@ open class MainActivity : ComponentActivity() {
                                     }
 
                                     else -> {
+                                        val (setupW, setupH, setupDpi) = remember { currentResolutionConfig() }
+                                        var precompileDone by remember { mutableStateOf(VdexAssetCache.isCompiledFor(setupW, setupH, setupDpi)) }
+                                        var precompileStatus by remember { mutableStateOf("Pre-compiling icons, animations & curves for ${setupW}x${setupH}...") }
+                                        LaunchedEffect(Unit) {
+                                            if (!precompileDone) {
+                                                bgExecutor.execute {
+                                                    VdexAssetCache.precompileAllBlocking(this@MainActivity, setupW, setupH, setupDpi) { msg ->
+                                                        runOnUiThread { precompileStatus = msg }
+                                                    }
+                                                    if (shizukuOk && !VdexPerfBoost.isAotCompiled(this@MainActivity)) {
+                                                        runOnUiThread { precompileStatus = "Compiling native ARM64 bytecode (AOT)..." }
+                                                        VdexPerfBoost.compileAotBlocking(this@MainActivity, PrivilegedAccess("VdexSetupAot"), "speed-profile")
+                                                    }
+                                                    runOnUiThread {
+                                                        precompileDone = true
+                                                        precompileStatus = "Compiled & ready for ${setupW}x${setupH} @ ${setupDpi} dpi"
+                                                    }
+                                                }
+                                            } else {
+                                                precompileStatus = "Compiled & ready for ${setupW}x${setupH} @ ${setupDpi} dpi"
+                                            }
+                                        }
                                         SetupHeroHeader(
-                                            symbol = "swap_horiz",
-                                            title = "Desktop controls",
-                                            subtitle = "Quick reference for touch, trackpad, and keyboard shortcuts.",
+                                            symbol = "bolt",
+                                            title = "Ready & optimized",
+                                            subtitle = "Vdex pre-compiles icons, animations, and native code for your display before you start.",
+                                        )
+                                        BookGroup(
+                                            title = "First-time optimization",
+                                            rows = listOf { shape ->
+                                                SetupStepRow(
+                                                    title = "Pre-compiled assets & animations",
+                                                    summary = precompileStatus,
+                                                    symbol = if (precompileDone) "check_circle" else "speed",
+                                                    done = precompileDone,
+                                                    actionLabel = if (precompileDone) "Ready" else "Compiling…",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                )
+                                            },
                                         )
                                         BookGroup(
                                             title = "Gestures & shortcuts",
