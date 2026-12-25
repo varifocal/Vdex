@@ -123,34 +123,20 @@ import java.util.Date
  * Taskbar-attached panel surface: flat bottom edge flush with the taskbar, open-bottom continuous
  * outline, and bottom-anchored upward expansion so the menu grows directly out of the taskbar.
  */
-/** Reports the screen-space horizontal [left, right] span of a taskbar-attached panel to Dock(). */
-internal val LocalAttachedSpanReporter = compositionLocalOf<((Pair<Float, Float>) -> Unit)?> { null }
-
 @Composable
 internal fun BookPanelSurface(width: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        entrance.animateTo(1f, tween(250, easing = AospEasings.EmphasizedDecelerate))
+        entrance.animateTo(1f, tween(210, easing = AospEasings.EmphasizedDecelerate))
     }
-    val reportSpan = LocalAttachedSpanReporter.current
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    val t = entrance.value
-    val contentAlpha = ((t - 0.12f) / 0.88f).coerceIn(0f, 1f)
-    Surface(
-        modifier
-            .width(width)
-            .borderGrowReveal(progress = t, fromBottom = true)
-            .onScreen { rect ->
-                if (!rect.isEmpty) reportSpan?.invoke(rect.left to rect.right)
-            }
-            .dockAttachedBorder(28.dp, borderColor)
-            .blockPointer(),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 4.dp,
-        shadowElevation = 0.dp,
-    ) {
-        Box(Modifier.graphicsLayer { alpha = contentAlpha }) {
+    Box(modifier.width(width).slideFromBehind(progress = { entrance.value }, fromBottom = true)) {
+        Surface(
+            Modifier.fillMaxWidth().blockPointer(),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 4.dp,
+            shadowElevation = 0.dp,
+        ) {
             content()
         }
     }

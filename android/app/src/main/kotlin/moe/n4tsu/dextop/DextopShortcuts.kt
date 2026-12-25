@@ -14,16 +14,10 @@ import android.util.Log
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
-import io.flutter.plugin.common.MethodChannel
 
 /**
- * Launcher shortcuts that toggle the Dextop virtual display without opening
+ * Launcher shortcuts that toggle the Vdex virtual display without opening
  * the app first.
- *
- * The long-press launcher shortcut and the pinned home screen shortcut share
- * one shortcut id and one intent action, so both entry points reach
- * [MainActivity] with the same contract: the Flutter side starts the display
- * with the saved settings, or stops a running session.
  */
 internal object DextopShortcuts {
     private const val TAG = "DextopShortcuts"
@@ -31,28 +25,21 @@ internal object DextopShortcuts {
     private const val PIN_RESULT_ACTION = "moe.n4tsu.dextop.action.SHORTCUT_PIN_RESULT"
     private const val PIN_TIMEOUT_MS = 60_000L
 
-    /** Action carried by the shortcut intent that toggles the session. */
     const val ACTION_START_DISPLAY = "app.freedextop.action.START_DISPLAY"
-
-    /** Set on the shortcut intent when the activity must not stay on screen. */
     private const val EXTRA_CLOSE_AFTER_START = "app.freedextop.extra.CLOSE_AFTER_START"
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pinContext: Context? = null
     private var pinReceiver: BroadcastReceiver? = null
-    private var pinChannel: MethodChannel? = null
+    private var pinCallback: ((Boolean?) -> Unit)? = null
     private val pinTimeout = Runnable {
-        // A launcher that never answers must not keep the request open: report
-        // the outcome as unknown and drop the receiver.
         Log.i(TAG, "shortcut pin confirmation timed out")
         reportPinResult(null)
     }
 
-    /** The display action, sent by Dextop itself rather than by another app. */
     fun isStartDisplayAction(context: Context, intent: Intent?): Boolean =
         intent?.action == ACTION_START_DISPLAY && DextopIntentToken.isGenuine(context, intent)
 
-    /** True when the intent asks the activity to close itself after starting. */
     fun closesAfterStart(intent: Intent?): Boolean =
         intent?.getBooleanExtra(EXTRA_CLOSE_AFTER_START, false) == true
 
@@ -64,7 +51,6 @@ internal object DextopShortcuts {
             DextopIntentToken.attach(context, this)
         }
 
-    /** Publishes the long-press launcher shortcut once per label change. */
     fun publish(context: Context) {
         val shortcut = buildShortcut(context)
         val existing = ShortcutManagerCompat.getDynamicShortcuts(context)
@@ -89,53 +75,30 @@ internal object DextopShortcuts {
             .setIntent(startDisplayIntent(context))
             .build()
 
-    /**
-     * Asks the launcher to place the shortcut on the home screen.
-     *
-     * [result] only reports whether the launcher accepted the request; the
-     * confirmed outcome arrives as a `shortcutPinResult` method call once the
-     * user answers the confirmation dialog (or when it times out).
-     */
-    fun requestPin(activity: Activity, channel: MethodChannel, result: MethodChannel.Result) {
+    fun requestPin(activity: Activity, onResult: (Boolean?, String?) -> Unit) {
         val context = activity.applicationContext
         if (pinReceiver != null) {
-            result.error(
-                "shortcut_pending",
-                moe.n4tsu.dextop.localText("uiALauncherShortcutRequestIsStillWaitingForConfirmation"),
-                null,
-            )
+            onResult(false, "A shortcut pin request is already waiting for confirmation.")
             return
         }
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
-            result.error(
-                "shortcut_unsupported",
-                moe.n4tsu.dextop.localText("uiThisLauncherDoesNotSupportPinnedShortcuts"),
-                null,
-            )
+            onResult(false, "This launcher does not support pinned shortcuts.")
             return
         }
         val callback = pinCallbackIntent(context)
         pinContext = context
-        pinChannel = channel
+        pinCallback = { pinned -> onResult(pinned, null) }
         registerPinReceiver(context)
         mainHandler.postDelayed(pinTimeout, PIN_TIMEOUT_MS)
         val accepted = runCatching {
             ShortcutManagerCompat.requestPinShortcut(context, buildShortcut(context), callback)
         }.getOrDefault(false)
         if (!accepted) {
-            // The launcher refused the request before showing any confirmation.
             release()
-            result.error(
-                "shortcut_unsupported",
-                moe.n4tsu.dextop.localText("uiThisLauncherRejectedThePinnedShortcutRequest"),
-                null,
-            )
-            return
+            onResult(false, "The launcher rejected the pinned shortcut request.")
         }
-        result.success(true)
     }
 
-    /** Releases a pending pin request, for example when Flutter goes away. */
     fun release() {
         mainHandler.removeCallbacks(pinTimeout)
         val context = pinContext
@@ -146,14 +109,12 @@ internal object DextopShortcuts {
         }
         pinContext = null
         pinReceiver = null
-        pinChannel = null
+        pinCallback = null
     }
 
     private fun registerPinReceiver(context: Context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                // ShortcutManager invokes this callback only after successful pinning.
-                // Its result code is 0, not Activity.RESULT_OK; cancellation has no callback.
                 Log.i(TAG, "shortcut pinned")
                 reportPinResult(true)
             }
@@ -184,10 +145,8 @@ internal object DextopShortcuts {
     }
 
     private fun reportPinResult(pinned: Boolean?) {
-        val channel = pinChannel
+        val cb = pinCallback
         release()
-        if (channel == null) return
-        runCatching { channel.invokeMethod("shortcutPinResult", mapOf("pinned" to pinned)) }
-            .onFailure { Log.w(TAG, "reporting the shortcut pin result failed", it) }
+        cb?.invoke(pinned)
     }
 }

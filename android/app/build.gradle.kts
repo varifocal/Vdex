@@ -1,13 +1,9 @@
-import java.security.MessageDigest
-
 plugins {
     id("com.android.application")
     id("kotlin-android")
-    // Dextop Book's shell is built with Jetpack Compose's Material 3 Expressive.
+    // Vdex UI and Book shell are built with Jetpack Compose Material 3 Expressive.
     id("org.jetbrains.kotlin.plugin.compose")
-    id("dev.flutter.flutter-gradle-plugin")
 }
-
 
 val releaseEnvironment = mutableMapOf<String, String>()
 val environmentFile = rootProject.file("../.env")
@@ -37,10 +33,12 @@ val releaseSigningReady = listOf(
 ).all { !it.isNullOrBlank() } && releaseKeystoreFile != null &&
     releaseKeystoreFile.exists() && releaseKeystoreFile.length() > 0L
 
+val vdexVersionCode = (project.findProperty("vdexVersionCode") as String?)?.toIntOrNull() ?: 50
+
 android {
     namespace = "moe.n4tsu.dextop"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -55,11 +53,15 @@ android {
         applicationId = "com.varifocal.vdex"
         // Desktop windows and task descriptions require Android 13 or later.
         minSdk = 33
-        targetSdk = flutter.targetSdkVersion
-        versionCode = flutter.versionCode
+        targetSdk = 36
+        versionCode = vdexVersionCode
         versionName = "1.0-public"
         buildConfigField("String", "CAST_RECEIVER_APP_ID", "\"$castReceiverAppId\"")
         buildConfigField("boolean", "EMBEDDED_STELLAR", "true")
+
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
 
         externalNativeBuild {
             cmake {
@@ -144,33 +146,6 @@ android {
     }
 }
 
-flutter {
-    source = "../.."
-}
-
-val generateNativeStrings by tasks.registering(Exec::class) {
-    group = "localization"
-    description = "Generates NativeStrings.kt from the Flutter ARB catalogs"
-    workingDir(rootProject.file(".."))
-    // Windows installs Python as python.exe; python3 there is the Store stub.
-    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
-    commandLine(python, "tool/generate_native_strings.py")
-    inputs.files(
-        fileTree(rootProject.file("../lib/l10n")) {
-            include("app_*.arb")
-        }
-    )
-    outputs.file(file("src/main/kotlin/moe/n4tsu/dextop/NativeStrings.kt"))
-}
-
-tasks.configureEach {
-    if ((name.startsWith("compile") && name.endsWith("Kotlin")) ||
-        name.contains("SourceSetPaths")
-    ) {
-        dependsOn(generateNativeStrings)
-    }
-}
-
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
         variant.packaging.jniLibs.excludes.addAll(
@@ -186,7 +161,7 @@ androidComponents {
 dependencies {
     implementation("androidx.window:window:1.5.1")
     implementation("androidx.appcompat:appcompat:1.7.1")
-    // Material 3 Expressive (MaterialExpressiveTheme, floating toolbar, MaterialShapes) for Dextop Book.
+    // Material 3 Expressive (MaterialExpressiveTheme, floating toolbar, MaterialShapes) for Vdex.
     implementation("androidx.compose.material3:material3:1.5.0-alpha18")
     implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
     implementation("androidx.media3:media3-muxer:1.10.1")

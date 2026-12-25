@@ -3948,42 +3948,15 @@ internal abstract class CompositedWindowShell(
         popup = content
         popupKind = kind
         updateShellFocus()
-        val dur = settings.duration(230L)
+        val dur = settings.duration(180L)
         if (dur > 0L && settings.performanceMode.expressiveMotion) {
-            if (top == null) {
-                // Bottom-anchored menus grow directly upward out of the taskbar edge.
-                content.alpha = 0f
-                content.scaleX = 0.96f
-                content.scaleY = 0.84f
+            if (top == null || kind == "window_menu") {
+                // Taskbar & titlebar menus run a single GPU-clipped slideFromBehind in Compose
+                // (no duplicate ViewPropertyAnimator pass, keeping 90 fps locked).
+                content.alpha = 1f
+                content.scaleX = 1f
+                content.scaleY = 1f
                 content.translationY = 0f
-                content.post {
-                    content.pivotX = content.width * 0.5f
-                    content.pivotY = content.height.toFloat()
-                    content.animate()
-                        .alpha(1f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(dur)
-                        .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
-                        .start()
-                }
-            } else if (kind == "window_menu") {
-                // Titlebar-attached menus grow directly downward out of the window titlebar edge.
-                content.alpha = 0f
-                content.scaleX = 0.96f
-                content.scaleY = 0.84f
-                content.translationY = 0f
-                content.post {
-                    content.pivotX = content.width * 0.5f
-                    content.pivotY = 0f
-                    content.animate()
-                        .alpha(1f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(dur)
-                        .setInterpolator(M3ExpressiveMotion.emphasizedDecelerate)
-                        .start()
-                }
             } else {
                 content.alpha = 0f
                 content.scaleX = 0.94f

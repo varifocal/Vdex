@@ -303,6 +303,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 pending = Config(width, height, density, secure, effectiveDecorations, autoOnly, forceFreeform)
                 pendingAutoSurface = autoSurface?.takeIf { autoOnly }
                 services.add(component)
+                if (instance != null && enabled) {
+                    instance?.start(pending!!)
+                    return
+                }
                 val wrote = runCatching {
                     if (instance == null && enabled) {
                         val withoutDextop = services.filterNot { it == component }
@@ -8028,7 +8032,12 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val onErrorContainer: Int,
     )
 
+    private var cachedMenuPalette: PlasmaMenuPalette? = null
+    private var cachedMenuPaletteAt = 0L
+
     private fun plasmaMenuPalette(): PlasmaMenuPalette {
+        val now = SystemClock.uptimeMillis()
+        cachedMenuPalette?.let { if (now - cachedMenuPaletteAt < 5_000L) return it }
         val settings = moe.n4tsu.dextop.plasma.PlasmaSettings.load(this)
         val dark = moe.n4tsu.dextop.plasma.BookTheme.dark(this, settings)
         val scheme = moe.n4tsu.dextop.plasma.BookTheme.scheme(this, dark)
@@ -8042,7 +8051,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             onPrimaryContainer = scheme.onPrimaryContainer.toArgb(),
             errorContainer = scheme.errorContainer.toArgb(),
             onErrorContainer = scheme.onErrorContainer.toArgb(),
-        )
+        ).also {
+            cachedMenuPalette = it
+            cachedMenuPaletteAt = now
+        }
     }
 
     private fun buildMenu(): LinearLayout {

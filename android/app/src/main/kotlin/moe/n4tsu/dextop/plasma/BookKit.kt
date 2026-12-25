@@ -47,6 +47,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -200,6 +201,26 @@ internal fun AospHorizontalBattery(
                 style = Stroke(width = strokeW * 1.15f, cap = StrokeCap.Round),
             )
             drawPath(path = bolt, color = Color.White)
+        }
+    }
+}
+
+/**
+ * Draws a continuous hairline border along the left, top-left arc, top, top-right arc, and right
+ * edges ONLY, leaving the bottom edge open so ta/**
+ * Pure GPU RenderThread slide-from-behind reveal: clips to bounds and translates on the GPU
+ * from completely out of view behind the taskbar ([fromBottom] = true) or behind the titlebar
+ * ([fromBottom] = false) into view with zero Compose relayout or recomposition overhead.
+ */
+internal fun Modifier.slideFromBehind(
+    progress: () -> Float,
+    fromBottom: Boolean = true,
+): Modifier = this.clipToBounds().graphicsLayer {
+    val t = progress().coerceIn(0f, 1f)
+    translationY = if (fromBottom) (1f - t) * size.height else -(1f - t) * size.height
+}
+
+h = bolt, color = Color.White)
         }
     }
 }
