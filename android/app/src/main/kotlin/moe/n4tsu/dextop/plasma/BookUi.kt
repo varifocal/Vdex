@@ -618,39 +618,60 @@ internal class BookUi(
     var onStyleChanged: (() -> Unit)? = null
 
     @Volatile private var lastMediaArtKey: String? = null
+    @Volatile private var pollInFlight = false
 
     /** Media and Do Not Disturb change without a broadcast Dextop receives; they are read every few seconds. */
     private val poll = object : Runnable {
         override fun run() {
+            if (pollInFlight) {
+                handler.postDelayed(this, 15_000L)
+                return
+            }
+            pollInFlight = true
             host.background {
-                val media = runCatching { host.controls.nowPlaying() }.getOrNull()
-                val artKey = media?.let { "${it.packageName}|${it.title}|${it.artist}" }
-                val artChanged = artKey != lastMediaArtKey
-                val art = when {
-                    media == null -> { lastMediaArtKey = null; null }
-                    artChanged -> {
-                        lastMediaArtKey = artKey
-                        runCatching { mediaArt(media.packageName) }.getOrNull()
+                try {
+                    val media = runCatching { host.controls.nowPlaying() }.getOrNull()
+                    val artKey = media?.let { "${it.packageName}|${it.title}|${it.artist}" }
+                    val artChanged = artKey != lastMediaArtKey
+                    val art = when {
+                        media == null -> { lastMediaArtKey = null; null }
+                        artChanged -> {
+                            lastMediaArtKey = artKey
+                            runCatching { mediaArt(media.packageName) }.getOrNull()
+                        }
+                        else -> BookLive.mediaArt
                     }
-                    else -> BookLive.mediaArt
-                }
-                val artDiffers = artChanged && (art == null || BookLive.mediaArt == null || !art.sameAs(BookLive.mediaArt))
-                val silent = runCatching { host.controls.doNotDisturb() }.getOrDefault(false)
-                handler.post {
-                    checkClipboardChanged(fromListener = false)
-                    if (artDiffers) {
-                        val prevArt = BookLive.mediaArt
-                        BookLive.mediaArt = art
-                        if (prevArt != null && prevArt !== art && !prevArt.isRecycled) prevArt.recycle()
+                    val artDiffers = artChanged && (art == null || BookLive.mediaArt == null || !art.sameAs(BookLive.mediaArt))
+                    val silent = runCatching { host.controls.doNotDisturb() }.getOrDefault(false)
+                    handler.post {
+                        checkClipboardChanged(fromListener = false)
+                        if (artDiffers) {
+                            val prevArt = BookLive.mediaArt
+                            BookLive.mediaArt = art
+                            if (prevArt != null && prevArt !== art && !prevArt.isRecycled) prevArt.recycle()
+                        }
+                        val prev = BookLive.media
+                        if (media?.packageName != prev?.packageName) {
+                            BookLive.mediaIcon = media?.packageName?.let { runCatching { context.packageManager.getApplicationIcon(it) }.getOrNull() }
+                        }
+                        val metaChanged = media?.packageName != prev?.packageName ||
+                            media?.title != prev?.title ||
+                            media?.artist != prev?.artist ||
+                            media?.playing != prev?.playing ||
+                            media?.outputName != prev?.outputName
+                        val panelNeedsPos = openPanel == "quick" || openPanel == "media"
+                        if (metaChanged || panelNeedsPos) {
+                            BookLive.media = media
+                        }
+                        if (dnd != silent) dnd = silent
                     }
-                    if (media?.packageName != BookLive.media?.packageName) {
-                        BookLive.mediaIcon = media?.packageName?.let { runCatching { context.packageManager.getApplicationIcon(it) }.getOrNull() }
-                    }
-                    BookLive.media = media
-                    dnd = silent
+                } finally {
+                    pollInFlight = false
+                    val nextDelay = if (BookLive.media?.playing == true) 10_000L else 15_000L
+                    handler.removeCallbacks(this)
+                    handler.postDelayed(this, nextDelay)
                 }
             }
-            handler.postDelayed(this, 10_000L)
         }
     }
 
@@ -678,7 +699,15 @@ internal class BookUi(
         return scaled
     }
 
+    /** Attaches Book's lifecycle/saved-state/viewmodel owners to detached overlay hosts (e.g. Native Freeform popups). */
+    fun attachLifecycle(view: View) {
+        view.setViewTreeLifecycleOwner(owner)
+        view.setViewTreeSavedStateRegistryOwner(owner)
+        view.setViewTreeViewModelStoreOwner(owner)
+    }
+
     private fun compose(content: @Composable () -> Unit) = ComposeView(context).apply {
+        attachLifecycle(this)
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent { MaterialExpressiveTheme(colorScheme = scheme, typography = BookTheme.typography(), motionScheme = MotionScheme.expressive()) { content() } }
     }
@@ -690,13 +719,16 @@ internal class BookUi(
         view.bringToFront()
     }
 
+    private val hideOverlayRunnable = Runnable {
+        if (drag == null && tooltip == null && volume == null) {
+            overlay?.let { (it.parent as? FrameLayout)?.removeView(it) }
+            overlay = null
+        }
+    }
+
     private fun hideOverlaySoon() {
-        handler.postDelayed({
-            if (drag == null && tooltip == null && volume == null) {
-                overlay?.let { (it.parent as? FrameLayout)?.removeView(it) }
-                overlay = null
-            }
-        }, 400L)
+        handler.removeCallbacks(hideOverlayRunnable)
+        handler.postDelayed(hideOverlayRunnable, 400L)
     }
 
     private val hideDock = Runnable { dockRevealed = false }

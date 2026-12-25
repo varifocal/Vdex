@@ -518,6 +518,7 @@ internal class NativeFreeformBookShell(
 
     private fun showPopupOverlay(kind: String, content: View, bounds: Rect, focusable: Boolean) {
         dismissPopup()
+        (content.parent as? android.view.ViewGroup)?.removeView(content)
         val holder = object : FrameLayout(displayContext) {
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
@@ -529,6 +530,7 @@ internal class NativeFreeformBookShell(
         }.apply {
             clipChildren = false
             clipToPadding = false
+            bookUi?.attachLifecycle(this)
             addView(content, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -536,14 +538,20 @@ internal class NativeFreeformBookShell(
         }
         popupContainer = holder
         popupKind = kind
-        layer.show(
-            view = holder,
-            bounds = bounds,
-            touchable = true,
-            focusable = focusable,
-            watchOutside = true,
-            title = "Vdex Book Popup ($kind)",
-        )
+        runCatching {
+            layer.show(
+                view = holder,
+                bounds = bounds,
+                touchable = true,
+                focusable = focusable,
+                watchOutside = true,
+                title = "Vdex Book Popup ($kind)",
+            )
+        }.onFailure { err ->
+            host.log("BookNative popup ($kind) failed: ${err.message}")
+            popupContainer = null
+            popupKind = null
+        }
     }
 
     override fun dismissPopup() {
@@ -803,7 +811,11 @@ internal class NativeFreeformBookShell(
 
     override fun openBookSettings(page: String?) {
         dismissPopup()
-        openSystemSettings(Intent(Settings.ACTION_SETTINGS))
+        val intent = Intent(service, moe.n4tsu.dextop.VdexComposeActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (page != null) putExtra("initial_page", page)
+        }
+        openSystemSettings(intent)
     }
 
     override fun openWidgetGallery() = dismissPopup()

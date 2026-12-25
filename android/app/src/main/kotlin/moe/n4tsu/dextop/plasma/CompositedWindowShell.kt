@@ -1086,10 +1086,15 @@ internal abstract class CompositedWindowShell(
     private var quietPolls = 0
     private var lastTaskSignature: List<Any>? = null
 
+    @Volatile private var pollTasksInFlight = false
+
     /** Tracks tasks per window display and adopts tasks that appear on the Dextop display itself. */
     private fun pollTasks() {
+        if (pollTasksInFlight) return
+        pollTasksInFlight = true
         val targets = windows.filter { it.displayId >= 0 }.map { it.id to it.displayId }
         wmExecutor.execute {
+            try {
             val perWindow = targets.associate { (id, display) ->
                 id to runCatching { bridge.tasks(display) }.getOrNull()
             }
@@ -1107,6 +1112,9 @@ internal abstract class CompositedWindowShell(
                 quietPolls = if (!changed) quietPolls + 1 else 0
                 lastTaskSignature = signature
                 applyTasks(perWindow, strays, changed)
+            }
+            } finally {
+                pollTasksInFlight = false
             }
         }
     }

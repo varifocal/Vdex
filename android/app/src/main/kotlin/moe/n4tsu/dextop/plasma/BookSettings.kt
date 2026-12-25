@@ -195,7 +195,13 @@ internal class BookSettingsContent(
         @Suppress("UNUSED_EXPRESSION") tick
         val colors = MaterialTheme.colorScheme
         Row(Modifier.fillMaxSize().background(colors.surfaceContainerLow)) {
-            Column(Modifier.width(340.dp).fillMaxHeight().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.width(340.dp).fillMaxHeight().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.onSurface,
+                    modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 2.dp),
+                )
                 SearchPill(query, { query = it }, tr("uiSearchSettings"))
                 Spacer(Modifier.height(4.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -218,14 +224,12 @@ internal class BookSettingsContent(
                 }
             }
             Box(Modifier.weight(1f).fillMaxHeight().padding(top = 16.dp, end = 16.dp, bottom = 16.dp)
-                .clip(RoundedCornerShape(24.dp)).background(colors.surface)) {
+                .clip(RoundedCornerShape(28.dp)).background(colors.surface)) {
                 AnimatedContent(
                     if (query.isNotEmpty()) "search" else page,
                     transitionSpec = {
                         if (settings.animationSpeed > 0f && settings.performanceMode.expressiveMotion) {
-                            (fadeIn(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_EFFECTS_STIFFNESS)) +
-                                slideInVertically(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS)) { it / 28 }) togetherWith
-                                fadeOut(spring(dampingRatio = M3ExpressiveMotion.FAST_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.FAST_EFFECTS_STIFFNESS))
+                            AospMotion.subPageTransition()
                         } else {
                             androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
                         }
@@ -234,7 +238,7 @@ internal class BookSettingsContent(
                     val revision = tick
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp)) {
                         if (shown == "search") SearchResults() else {
-                            Text(pages.firstOrNull { it.id == shown }?.title.orEmpty(), style = MaterialTheme.typography.headlineSmall,
+                            Text(pages.firstOrNull { it.id == shown }?.title.orEmpty(), style = MaterialTheme.typography.headlineMedium,
                                 color = colors.onSurface, modifier = Modifier.padding(bottom = 20.dp))
                             when (shown) {
                                 "style" -> StylePage(revision)

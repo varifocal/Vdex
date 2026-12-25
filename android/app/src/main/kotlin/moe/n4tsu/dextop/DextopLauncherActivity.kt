@@ -18,7 +18,7 @@ class DextopLauncherActivity : Activity() {
         super.onCreate(savedInstanceState)
         val launchDisplayId = display?.displayId ?: Display.DEFAULT_DISPLAY
         val desktopLaunch = MirrorService.isActive() && launchDisplayId != Display.DEFAULT_DISPLAY
-        val destination = if (desktopLaunch) DesktopActivity::class.java else MainActivity::class.java
+        val destination = if (desktopLaunch) DesktopActivity::class.java else VdexComposeActivity::class.java
         val flags = if (desktopLaunch) {
             Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
