@@ -990,9 +990,11 @@ internal abstract class CompositedWindowShell(
         val h = height.coerceAtLeast(1)
         val existing = window.display
         if (existing != null) {
+            window.displayWidth = w
+            window.displayHeight = h
             val dpi = densityFor(window)
             windowDensity[window.id] = dpi
-            wmExecutor.execute { runCatching { existing.resize(surface, window.displayWidth, window.displayHeight, dpi) } }
+            wmExecutor.execute { runCatching { existing.resize(surface, w, h, dpi) } }
             return
         }
         window.displayWidth = w
@@ -1834,14 +1836,16 @@ internal abstract class CompositedWindowShell(
         val type = Class.forName("android.view.IWindowManager")
         // Ensure opened apps receive the actual orientation of their VirtualDisplay
         // (landscape when w >= h, portrait when h > w) instead of being rotated/letterboxed.
-        runCatching {
+        val ignoreOk = runCatching {
             type.getMethod("setIgnoreOrientationRequest", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
                 .invoke(windowService, appDisplay, true)
-        }
-        runCatching {
+            true
+        }.getOrDefault(false)
+        val fixedOk = runCatching {
             type.getMethod("setFixedToUserRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                 .invoke(windowService, appDisplay, 2) // FIXED_TO_USER_ROTATION_ENABLED
-        }
+            true
+        }.getOrDefault(false)
         runCatching {
             type.getMethod("freezeDisplayRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, String::class.java)
                 .invoke(windowService, appDisplay, android.view.Surface.ROTATION_0, "vdex-orientation")
@@ -1849,9 +1853,11 @@ internal abstract class CompositedWindowShell(
             type.getMethod("freezeDisplayRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                 .invoke(windowService, appDisplay, android.view.Surface.ROTATION_0)
         }
-        // Shell fallback for Android 16 / One UI 8 where binder reflection can be ignored for virtual displays.
-        runCatching {
+        // Only spawn ordered wm shell fallback if Binder reflection failed.
+        if (!ignoreOk) {
             host.privilegedExecute("wm", "set-ignore-orientation-request", "-d", appDisplay.toString(), "true")
+        }
+        if (!fixedOk) {
             host.privilegedExecute("wm", "fixed-to-user-rotation", "-d", appDisplay.toString(), "enabled")
         }
     }
@@ -2045,9 +2051,6 @@ internal abstract class CompositedWindowShell(
             return
         }
         if (action == MotionEvent.ACTION_SCROLL && event.pointerCount > 0) {
-            val sx = (event.x * scaleX).coerceIn(0f, (window.displayWidth - 1).coerceAtLeast(1).toFloat())
-            val sy = (event.y * scaleY).coerceIn(0f, (window.displayHeight - 1).coerceAtLeast(1).toFloat())
-            injectTouchDirect(obtainMouseHoverEvent(event, sx, sy), target)
             focusedInputRelay.relayMotion(
                 event = event,
                 targetDisplayId = target,
@@ -2320,7 +2323,6 @@ internal abstract class CompositedWindowShell(
             return
         }
         val step = Rect()
-        window.view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         bookFrameAnimators[window.id] = ValueAnimator.ofFloat(0f, 1f).apply {
             this.duration = duration
             interpolator = AospMotion.VIEW_EMPHASIZED_DECELERATE
@@ -2338,10 +2340,8 @@ internal abstract class CompositedWindowShell(
                 private var cancelled = false
                 override fun onAnimationCancel(animation: Animator) {
                     cancelled = true
-                    window.view.setLayerType(View.LAYER_TYPE_NONE, null)
                 }
                 override fun onAnimationEnd(animation: Animator) {
-                    window.view.setLayerType(View.LAYER_TYPE_NONE, null)
                     if (bookFrameAnimators[window.id] === animation) bookFrameAnimators.remove(window.id)
                     if (cancelled) return
                     setFrame(window, to, resizeDisplay = true)
@@ -2634,7 +2634,6 @@ internal abstract class CompositedWindowShell(
         dualResizePartner = null
         resizeWindowDisplay(window)
         partner?.let(::resizeWindowDisplay)
-        updateOccludedDisplays()
         updateOccludedDisplays()
         updatePanelFloat()
     }

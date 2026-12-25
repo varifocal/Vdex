@@ -675,11 +675,14 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     when (action) {
                         "android.media.VOLUME_CHANGED_ACTION" -> {
                             if (android.os.SystemClock.uptimeMillis() - lastVolumeApplyAt < 250L) return
-                            volume = host.controls.streamVolume(AudioManager.STREAM_MUSIC).level
-                            if (page == "sound") {
-                                host.background {
-                                    val list = runCatching { host.controls.streams.map { host.controls.streamVolume(it) } }.getOrNull()
-                                    if (list != null) main.post { streams = list }
+                            host.background {
+                                val musicLvl = runCatching { host.controls.streamVolume(AudioManager.STREAM_MUSIC).level }.getOrNull()
+                                val list = if (page == "sound") {
+                                    runCatching { host.controls.streams.map { host.controls.streamVolume(it) } }.getOrNull()
+                                } else null
+                                main.post {
+                                    if (musicLvl != null) volume = musicLvl
+                                    if (list != null) streams = list
                                 }
                             }
                         }
@@ -713,7 +716,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         }
                         else -> {
                             val now = android.os.SystemClock.uptimeMillis()
-                            if (now - lastSysRefreshAt < 180L) return
+                            if (now - lastSysRefreshAt < 650L) return
                             lastSysRefreshAt = now
                             loadQuickSettings(page)
                             if (page == "internet" && (action == android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION || action == android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION)) {
@@ -938,7 +941,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val settings = host.settings()
         val dark = BookTheme.dark(context, settings)
         val tileCatalog = buildTileCatalog(dark, settings)
-        val now = rememberNow()
+        val now = rememberNow(everyMs = 60_000L)
         val timeFmt = remember(context) { DateFormat.getTimeFormat(context) }
         val dateFmt = remember { java.text.SimpleDateFormat("EEE, d MMM", java.util.Locale.getDefault()) }
         val availableTiles = remember(qsTiles, tileCatalog) { qsTiles.filter { it.id in tileCatalog } }

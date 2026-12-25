@@ -796,13 +796,14 @@ internal fun AospSquigglyProgressBar(
         val activeClipEnd = (totalProgressPx - thumbHalfGap).coerceAtLeast(0f)
         val inactiveClipStart = (totalProgressPx + thumbHalfGap).coerceAtMost(totalWidth)
 
+        val waveStroke = Stroke(width = strokeW, cap = StrokeCap.Round)
         // Played squiggly section
         if (activeClipEnd > 0f) {
             drawContext.canvas.save()
             drawContext.canvas.clipRect(0f, clipTop, activeClipEnd, clipBottom)
-            drawPath(path, color = activeColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+            drawPath(path, color = activeColor, style = waveStroke)
             drawContext.canvas.restore()
-            val startAmp = kotlin.math.cos(kotlin.math.abs(waveStart) / waveLength * (2.0 * kotlin.math.PI)).toFloat()
+            val startAmp = VdexAssetCache.lookupWaveCos(kotlin.math.abs(waveStart) / waveLength)
             drawCircle(
                 color = activeColor,
                 radius = strokeW / 2f,
@@ -814,7 +815,7 @@ internal fun AospSquigglyProgressBar(
         if (inactiveClipStart < totalWidth) {
             drawContext.canvas.save()
             drawContext.canvas.clipRect(inactiveClipStart, clipTop, totalWidth, clipBottom)
-            drawPath(path, color = inactiveColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+            drawPath(path, color = inactiveColor, style = waveStroke)
             drawContext.canvas.restore()
         }
 

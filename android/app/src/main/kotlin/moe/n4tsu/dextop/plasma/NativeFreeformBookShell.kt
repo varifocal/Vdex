@@ -154,9 +154,21 @@ internal class NativeFreeformBookShell(
         settings = PlasmaSettings.load(service)
         palette = BookTheme.palette(displayContext, settings)
 
-        // Apply non-root freeform & background-clipboard toggles via Shizuku.
+        // Snapshot & apply non-root freeform & background-clipboard toggles via Shizuku.
         systemExecutor.execute {
             runCatching {
+                val prefs = service.getSharedPreferences("vdex_native_freeform_restore", Context.MODE_PRIVATE)
+                if (!prefs.getBoolean("applied", false)) {
+                    val origFreeform = host.privilegedCommand("settings", "get", "global", "enable_freeform_support")?.trim().orEmpty().takeUnless { it == "null" } ?: ""
+                    val origNonRes = host.privilegedCommand("settings", "get", "global", "enable_non_resizable_multi_window")?.trim().orEmpty().takeUnless { it == "null" } ?: ""
+                    val origResizable = host.privilegedCommand("settings", "get", "global", "force_resizable_activities")?.trim().orEmpty().takeUnless { it == "null" } ?: ""
+                    prefs.edit()
+                        .putString("orig_freeform", origFreeform)
+                        .putString("orig_non_res", origNonRes)
+                        .putString("orig_resizable", origResizable)
+                        .putBoolean("applied", true)
+                        .apply()
+                }
                 host.privilegedExecute("settings", "put", "global", "enable_freeform_support", "1")
                 host.privilegedExecute("settings", "put", "global", "enable_non_resizable_multi_window", "1")
                 host.privilegedExecute("settings", "put", "global", "force_resizable_activities", "1")
@@ -213,16 +225,19 @@ internal class NativeFreeformBookShell(
             }
         }
 
-        // Event-driven task stack updates with polling fallback.
+        // Event-driven task stack updates; only fall back to 1.8s polling if listener registration fails.
         wmExecutor.execute {
-            taskStackListener = bridge.registerTaskStackListener {
+            val registered = bridge.registerTaskStackListener {
                 handler.post { if (running) scheduleTaskSync() }
+            }
+            taskStackListener = registered
+            if (registered == null && running) {
+                handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
             }
         }
 
         refreshTray()
         scheduleTaskSync()
-        handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
         host.log("Book Native (Freeform) started on display=$displayId (${width}x$height)")
     }
 
@@ -244,6 +259,20 @@ internal class NativeFreeformBookShell(
         dockContainer = null
         bookUi?.destroy()
         bookUi = null
+        // Restore global freeform settings snapshotted in start().
+        runCatching {
+            val prefs = service.getSharedPreferences("vdex_native_freeform_restore", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("applied", false)) {
+                fun restoreKey(key: String, saved: String?) {
+                    if (saved.isNullOrBlank()) host.privilegedExecute("settings", "delete", "global", key)
+                    else host.privilegedExecute("settings", "put", "global", key, saved)
+                }
+                restoreKey("enable_freeform_support", prefs.getString("orig_freeform", null))
+                restoreKey("enable_non_resizable_multi_window", prefs.getString("orig_non_res", null))
+                restoreKey("force_resizable_activities", prefs.getString("orig_resizable", null))
+                prefs.edit().putBoolean("applied", false).apply()
+            }
+        }
         appRepository.shutdown()
         wmExecutor.shutdownNow()
         systemExecutor.shutdownNow()

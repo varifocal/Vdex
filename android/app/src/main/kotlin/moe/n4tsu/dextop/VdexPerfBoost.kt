@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PerformanceHintManager
 import android.os.Process
+import android.view.Choreographer
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,6 +45,11 @@ internal object VdexPerfBoost {
 
     @Volatile
     private var hintSession: PerformanceHintManager.Session? = null
+    @Volatile
+    private var engagedDisplayId: Int = -1
+    @Volatile
+    private var lastFrameNanos: Long = 0L
+    private var frameCallback: Choreographer.FrameCallback? = null
 
     fun isAotCompiled(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -79,12 +85,31 @@ internal object VdexPerfBoost {
                     gm?.setGameState(GameState(false, GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE))
                 }
             }
-            // 2. Open ADPF PerformanceHintManager session on the UI thread targeting 90 Hz (11.11ms).
+            // 2. Open ADPF PerformanceHintManager session on the UI thread targeting 90 Hz (11.11ms)
+            //    and report real frame work durations via Choreographer so the scheduler boosts clocks.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hintSession == null) {
                 runCatching {
                     val phm = appCtx.getSystemService(PerformanceHintManager::class.java)
                     val targetNs = 11_111_111L // 90 Hz frame budget
-                    hintSession = phm?.createHintSession(intArrayOf(Process.myTid()), targetNs)
+                    val session = phm?.createHintSession(intArrayOf(Process.myTid()), targetNs)
+                    hintSession = session
+                    if (session != null && frameCallback == null) {
+                        lastFrameNanos = 0L
+                        val cb = object : Choreographer.FrameCallback {
+                            override fun doFrame(frameTimeNanos: Long) {
+                                val active = hintSession ?: return
+                                val prev = lastFrameNanos
+                                lastFrameNanos = frameTimeNanos
+                                if (prev > 0L) {
+                                    val dt = (frameTimeNanos - prev).coerceIn(1_000_000L, 50_000_000L)
+                                    runCatching { active.reportActualWorkDuration(dt) }
+                                }
+                                Choreographer.getInstance().postFrameCallback(this)
+                            }
+                        }
+                        frameCallback = cb
+                        Choreographer.getInstance().postFrameCallback(cb)
+                    }
                 }
             }
         }
@@ -93,6 +118,9 @@ internal object VdexPerfBoost {
     private fun stopGameHintAndState(appCtx: Context) {
         mainHandler.post {
             runCatching {
+                frameCallback?.let { Choreographer.getInstance().removeFrameCallback(it) }
+                frameCallback = null
+                lastFrameNanos = 0L
                 hintSession?.close()
                 hintSession = null
             }
@@ -129,7 +157,6 @@ internal object VdexPerfBoost {
                     privileged.execute("cmd", "game", "mode", "performance", appCtx.packageName)
                     privileged.execute("cmd", "game", "set", "--mode", "performance", "--fps", "90", appCtx.packageName)
                     // 2. Purge cached background apps & force hidden OEM launcher/Edge Panel to drop GPU caches.
-                    privileged.execute("am", "kill-all")
                     privileged.execute("am", "send-trim-memory", "com.sec.android.app.launcher", "COMPLETE")
                     privileged.execute("am", "send-trim-memory", "com.samsung.android.app.cocktailbarservice", "COMPLETE")
                     privileged.execute("am", "send-trim-memory", "com.android.launcher3", "COMPLETE")
@@ -142,6 +169,7 @@ internal object VdexPerfBoost {
                     privileged.execute("settings", "put", "global", "enable_non_resizable_multi_window", "1")
                     privileged.execute("settings", "put", "global", "enable_freeform_support", "1")
                     if (mainDisplayId > 0) {
+                        engagedDisplayId = mainDisplayId
                         privileged.execute("wm", "set-ignore-orientation-request", "-d", mainDisplayId.toString(), "true")
                     }
                     Log.i(TAG, "Vdex game-mode performance boost & OEM UI trimmer engaged (display=$mainDisplayId)")
@@ -166,6 +194,11 @@ internal object VdexPerfBoost {
                 val wasEngaged = engaged.getAndSet(false) || prefs.getBoolean(KEY_ENGAGED, false)
                 if (!wasEngaged) return@execute
                 privileged.execute("cmd", "game", "reset", appCtx.packageName)
+                val restoredDisplay = engagedDisplayId
+                if (restoredDisplay > 0) {
+                    engagedDisplayId = -1
+                    privileged.execute("wm", "set-ignore-orientation-request", "-d", restoredDisplay.toString(), "false")
+                }
                 privileged.execute("cmd", "power", "set-fixed-performance-mode-enabled", "false")
                 restoreGlobalSetting(privileged, "disable_window_blurs", prefs.getString(KEY_SAVED_BLURS, null))
                 restoreGlobalSetting(privileged, "force_resizable_activities", prefs.getString(KEY_SAVED_RESIZABLE, null))

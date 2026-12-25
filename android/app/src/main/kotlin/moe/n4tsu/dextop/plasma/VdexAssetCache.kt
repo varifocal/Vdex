@@ -64,7 +64,19 @@ internal object VdexAssetCache {
     private val symbolsPrewarmed = AtomicBoolean(false)
 
     // Keyed by (identityHashCode(drawable) << 16) | clampedSizePx
-    private val iconCache = object : LruCache<Long, ImageBitmap>(256) {}
+    // 16 MB byte-accounted icon cache (in KB) so large buckets cannot balloon RAM.
+    private val iconCache = object : LruCache<Long, ImageBitmap>(16 * 1024) {
+        override fun sizeOf(key: Long, value: ImageBitmap): Int =
+            ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+    }
+
+    /** O(1) cosine lookup backed by the pre-compiled wave LUT (falls back to Math.cos before init). */
+    fun lookupWaveCos(fraction: Float): Float {
+        val lut = displayProfile?.waveCosLut ?: return kotlin.math.cos(fraction * (2.0 * kotlin.math.PI)).toFloat()
+        val norm = ((fraction % 1f) + 1f) % 1f
+        val idx = (norm * lut.size).toInt().coerceIn(0, lut.lastIndex)
+        return lut[idx]
+    }
     private val inFlight = ConcurrentHashMap<Long, Boolean>()
 
     @Volatile

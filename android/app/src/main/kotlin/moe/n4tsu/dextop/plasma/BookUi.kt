@@ -725,17 +725,18 @@ internal class BookUi(
         setContent { MaterialExpressiveTheme(colorScheme = scheme, typography = BookTheme.typography(), motionScheme = MotionScheme.expressive()) { content() } }
     }
 
-    /** The topmost layer (drag ghost, tooltip, volume): added while something is on it. */
+    /** The topmost layer (drag ghost, tooltip, volume): kept attached and toggled VISIBLE/GONE to avoid Recomposer churn. */
     private fun showOverlay() {
         val parent = root ?: return
+        handler.removeCallbacks(hideOverlayRunnable)
         val view = overlay ?: compose { Overlay() }.also { overlay = it; parent.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
         view.bringToFront()
     }
 
     private val hideOverlayRunnable = Runnable {
         if (drag == null && tooltip == null && hoverPreview == null && volume == null && screenshotSnip == null && !screenshotPillVisible && desktopSwitchPill == null) {
-            overlay?.let { (it.parent as? FrameLayout)?.removeView(it) }
-            overlay = null
+            overlay?.visibility = View.GONE
         }
     }
 
@@ -775,7 +776,6 @@ internal class BookUi(
             PlasmaSearch.apps(launcher, query)
         } else {
             val all = launcher.apps().sortedBy { it.label.lowercase() }
-            VdexAssetCache.prewarmDrawables(all.map { it.icon }, 96)
             val pinnedSet = launcherPinned.toSet()
             val pinned = launcherPinned.mapNotNull { pkg -> all.firstOrNull { it.packageName == pkg } }
             val rest = all.filterNot { it.packageName in pinnedSet }
@@ -1904,7 +1904,9 @@ internal class BookUi(
     @Composable
     private fun StatusBar() {
         if (!shown || !showTopBar || trayInTaskbar) return
-        val now = rememberNow()
+        val now = rememberNow(everyMs = 60_000L)
+        val timeFmt = remember(context) { DateFormat.getTimeFormat(context) }
+        val datePattern = remember { DateFormat.getBestDateTimePattern(Locale.getDefault(), "MMMd") }
         // Over the wallpaper: light text with a soft shadow.
         val style = MaterialTheme.typography.labelLarge.copy(color = Color.White,
             shadow = Shadow(Color(0x80000000), Offset(0f, 1f), 4f))
@@ -1922,9 +1924,9 @@ internal class BookUi(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(DateFormat.getTimeFormat(context).format(now), style = style)
+                Text(timeFmt.format(now), style = style)
                 if (clockShowDate) {
-                    Text(DateFormat.format(DateFormat.getBestDateTimePattern(Locale.getDefault(), "MMMd"), now).toString(), style = style)
+                    Text(DateFormat.format(datePattern, now).toString(), style = style)
                 }
             }
             val apps = notifications.distinctBy { it.owner }.take(3)
@@ -2308,7 +2310,7 @@ internal class BookUi(
     @Composable
     private fun DockSystemTray(modifier: Modifier = Modifier) {
         val colors = MaterialTheme.colorScheme
-        val now = rememberNow()
+        val now = rememberNow(everyMs = if (clockShowSeconds) 1_000L else 60_000L)
         val iconSize = if (taskbarCompact) 18.dp else 20.dp
         val buttonShape = RoundedCornerShape(16.dp)
         val hoverSpec = if (expressiveMotion) {
@@ -2418,16 +2420,11 @@ internal class BookUi(
         val shape = if (launcherOpen) MaterialShapes.Cookie9Sided.toShape() else CircleShape
         val scaleSpec = if (expressiveMotion) spring<Float>(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS) else snap()
         val scale by animateFloatAsState(if (launcherOpen) 1.08f else 1f, scaleSpec, label = "launcher")
-        val spinAngle = if (launcherOpen && expressiveMotion) {
-            val inf = rememberInfiniteTransition(label = "launcher-spin")
-            val angle by inf.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
-                label = "launcher-angle",
-            )
-            angle
-        } else 0f
+        val spinAngle by animateFloatAsState(
+            targetValue = if (launcherOpen) 45f else 0f,
+            animationSpec = scaleSpec,
+            label = "launcher-angle",
+        )
         var anchor = remember { RectF() }
         var hovered by remember { mutableStateOf(false) }
         Box(

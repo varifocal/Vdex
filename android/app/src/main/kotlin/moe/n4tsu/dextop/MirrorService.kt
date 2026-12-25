@@ -3493,8 +3493,13 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         override fun privilegedService(name: String, interfaceName: String): Any =
             privilegedAccess.service(name, interfaceName)
 
+        private val plasmaCommandExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "VdexPlasmaCmd").apply { isDaemon = true }
+        }
+
         override fun privilegedExecute(vararg arguments: String): Boolean {
-            Thread({ privilegedAccess.execute(*arguments) }, "DextopPlasmaCommand").start()
+            val args = arguments.copyOf()
+            plasmaCommandExecutor.execute { runCatching { privilegedAccess.execute(*args) } }
             return true
         }
 

@@ -342,20 +342,10 @@ internal class V2WindowView(
         if (current == null) { shownCorners = target.copyOf(); cornerTarget = target; syncClipToOutline(); chrome.invalidateOutline(); return }
         if (cornerTarget?.contentEquals(target) == true) { syncClipToOutline(); chrome.invalidateOutline(); return }
         cornerTarget = target
-        val from = current.copyOf()
         cornerAnimator?.cancel()
-        cornerAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 280L
-            interpolator = android.view.animation.PathInterpolator(.2f, 0f, 0f, 1f)
-            addUpdateListener { animator ->
-                val t = animator.animatedValue as Float
-                for (i in 0 until 4) cornerScratch[i] = from[i] + (target[i] - from[i]) * t
-                shownCorners = cornerScratch
-                syncClipToOutline()
-                chrome.invalidateOutline()
-            }
-            start()
-        }
+        shownCorners = target.copyOf()
+        syncClipToOutline()
+        chrome.invalidateOutline()
     }
 
     private var shadowActive: Boolean? = null

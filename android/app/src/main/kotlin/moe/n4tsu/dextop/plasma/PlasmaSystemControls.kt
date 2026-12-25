@@ -597,9 +597,20 @@ internal class PlasmaSystemControls(
     fun setStayAwake(enabled: Boolean) =
         run("settings", "put", "global", Settings.Global.STAY_ON_WHILE_PLUGGED_IN, if (enabled) "7" else "0") != null
 
+    @Volatile private var cachedSensorPrivacyDump: String? = null
+    @Volatile private var cachedSensorPrivacyAt: Long = 0L
+
     /** Reads whether microphone ("microphone") or camera ("camera") privacy block is active. */
     fun isSensorBlocked(sensor: String): Boolean {
-        val dump = run("dumpsys", "sensor_privacy") ?: return false
+        val now = android.os.SystemClock.uptimeMillis()
+        val dump = if (now - cachedSensorPrivacyAt < 600L && cachedSensorPrivacyDump != null) {
+            cachedSensorPrivacyDump
+        } else {
+            run("dumpsys", "sensor_privacy")?.also {
+                cachedSensorPrivacyDump = it
+                cachedSensorPrivacyAt = now
+            }
+        } ?: return false
         val token = if (sensor == "camera") "camera" else "microphone"
         return dump.lineSequence().any { line ->
             line.contains(token, ignoreCase = true) &&

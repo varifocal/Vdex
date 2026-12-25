@@ -535,7 +535,11 @@ open class MainActivity : ComponentActivity() {
         val secureDisplay = flutterPrefs().getBoolean("flutter.secure_display", false)
         rememberOrientation()
 
-        val needsCompile = !VdexAssetCache.isCompiledFor(width, height, density)
+        val persistedCompile = VdexAssetCache.hasPersistedCompile(this, width, height, density)
+        val needsCompile = !VdexAssetCache.isCompiledFor(width, height, density) && !persistedCompile
+        if (persistedCompile && !VdexAssetCache.isCompiledFor(width, height, density)) {
+            bgExecutor.execute { VdexAssetCache.precompileAllBlocking(this, width, height, density) }
+        }
         val needsSecure = !hasSecureSettingsPermission()
         // Fast-path: already compiled for this exact screen size & permission granted -> instant launch!
         if (!needsCompile && !needsSecure) {

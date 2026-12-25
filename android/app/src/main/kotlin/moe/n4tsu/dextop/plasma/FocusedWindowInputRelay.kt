@@ -45,6 +45,8 @@ internal class FocusedWindowInputRelay(
     private val touchMatrix = ThreadLocal.withInitial { Matrix() }
     private var virtualMousePressedButtons = 0
     private var virtualMouseDisplayId = -1
+    private var reusableProps = Array(4) { MotionEvent.PointerProperties() }
+    private var reusableCoords = Array(4) { MotionEvent.PointerCoords() }
 
     fun isActiveFor(windowId: Int): Boolean = focusedWindowId == windowId && focusedDisplayId >= 0
 
@@ -110,6 +112,9 @@ internal class FocusedWindowInputRelay(
                         return
                     }
                     MotionEvent.ACTION_BUTTON_PRESS -> {
+                        if (virtualMouseDisplayId >= 0 && virtualMouseDisplayId != targetDisplayId && virtualMousePressedButtons != 0) {
+                            releaseVirtualMouseButtons(virtualMouseDisplayId)
+                        }
                         virtualMouseDisplayId = targetDisplayId
                         virtualMousePressedButtons = virtualMousePressedButtons or event.actionButton
                         virtualMouse.moveTo(targetDisplayId, x, y)
@@ -117,9 +122,10 @@ internal class FocusedWindowInputRelay(
                         return
                     }
                     MotionEvent.ACTION_BUTTON_RELEASE -> {
+                        val releaseDisplay = if (virtualMouseDisplayId >= 0) virtualMouseDisplayId else targetDisplayId
                         virtualMousePressedButtons = virtualMousePressedButtons and event.actionButton.inv()
-                        virtualMouse.moveTo(targetDisplayId, x, y)
-                        virtualMouse.sendButton(targetDisplayId, event.actionButton, pressed = false)
+                        virtualMouse.moveTo(releaseDisplay, x, y)
+                        virtualMouse.sendButton(releaseDisplay, event.actionButton, pressed = false)
                         return
                     }
                     MotionEvent.ACTION_DOWN -> {
@@ -268,23 +274,24 @@ internal class FocusedWindowInputRelay(
         // VirtualDisplay coordinates so rawX/rawY match x/y (required by Android Editor selection
         // handles) and InputDispatcher never ties the touch to display 0's physical touchscreen.
         val count = event.pointerCount.coerceAtLeast(1)
-        val props = Array(count) { i ->
-            MotionEvent.PointerProperties().also { event.getPointerProperties(i, it) }
+        if (reusableProps.size < count) {
+            reusableProps = Array(count) { MotionEvent.PointerProperties() }
+            reusableCoords = Array(count) { MotionEvent.PointerCoords() }
         }
-        val coords = Array(count) { i ->
-            MotionEvent.PointerCoords().also {
-                event.getPointerCoords(i, it)
-                it.x = (event.getX(i) * scaleX).coerceIn(0f, maxX)
-                it.y = (event.getY(i) * scaleY).coerceIn(0f, maxY)
-            }
+        for (i in 0 until count) {
+            event.getPointerProperties(i, reusableProps[i])
+            val c = reusableCoords[i]
+            event.getPointerCoords(i, c)
+            c.x = (event.getX(i) * scaleX).coerceIn(0f, maxX)
+            c.y = (event.getY(i) * scaleY).coerceIn(0f, maxY)
         }
         val cleanTouch = MotionEvent.obtain(
             event.downTime,
             event.eventTime,
             event.action,
             count,
-            props,
-            coords,
+            reusableProps,
+            reusableCoords,
             event.metaState,
             event.buttonState,
             1f,
