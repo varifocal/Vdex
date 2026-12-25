@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -1094,7 +1095,6 @@ open class MainActivity : ComponentActivity() {
 
     // region Main AOSP Settings & Vdex Home Shell
 
-    @Composable
     @Composable
     private fun VdexAppLogo(size: Dp, modifier: Modifier = Modifier) {
         val bmp = remember {

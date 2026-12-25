@@ -3153,7 +3153,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         Thread {
             val controls = moe.n4tsu.dextop.plasma.PlasmaSystemControls(this) { cmd ->
                 val res = privilegedAccess.execute(*cmd)
-                if (res.ok) res.stdout else null
+                if (res.exitCode == 0) res.output else null
             }
             controls.takeScreenshot(disp)
         }.start()
