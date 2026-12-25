@@ -626,7 +626,7 @@ internal class NativeFreeformBookShell(
         val popW = dp(640).coerceAtMost(work.width() - dp(32))
         val popH = dp(580).coerceAtMost(work.height() - dp(24))
         val left = ((width - popW) / 2).coerceAtLeast(dp(16))
-        val bottom = work.bottom
+        val bottom = ui.dockTopPx() ?: work.bottom
         val top = (bottom - popH).coerceAtLeast(work.top)
         ui.launcherQuery = ""
         ui.launcherOpen = true
@@ -1036,7 +1036,7 @@ internal class NativeFreeformBookShell(
         }.coerceAtMost(work.height() - dp(24))
         val left = (anchor.centerX().roundToInt() - popW / 2)
             .coerceIn(dp(12), (width - popW - dp(12)).coerceAtLeast(dp(12)))
-        val bottom = work.bottom
+        val bottom = ui.dockTopPx() ?: work.bottom
         val top = (bottom - popH).coerceAtLeast(work.top)
         showPopupOverlay(kind, view, Rect(left, top, left + popW, bottom), focusable = kind == "quick" || kind == "internet")
     }

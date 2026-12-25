@@ -38,6 +38,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -46,6 +47,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -62,6 +64,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import moe.n4tsu.dextop.InlineStrings
 import moe.n4tsu.dextop.localText
@@ -205,6 +208,25 @@ internal fun AospHorizontalBattery(
  * Draws a continuous hairline border along the left, top-left arc, top, top-right arc, and right
  * edges ONLY, leaving the bottom edge open so taskbar-attached menus merge into the taskbar.
  */
+
+/**
+ * Morphing vertical border-growth reveal: clips and expands height from 0 -> full height directly
+ * out of the attached taskbar edge ([fromBottom] = true) or titlebar edge ([fromBottom] = false)
+ * so menus physically emerge from the bar outline instead of floating in.
+ */
+internal fun Modifier.borderGrowReveal(
+    progress: Float,
+    fromBottom: Boolean = true,
+): Modifier = this.clipToBounds().layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val t = progress.coerceIn(0f, 1f)
+    val visibleH = (placeable.height * t).roundToInt().coerceAtLeast(1)
+    layout(placeable.width, visibleH) {
+        val y = if (fromBottom) 0 else visibleH - placeable.height
+        placeable.placeRelative(0, y)
+    }
+}
+
 internal fun Modifier.dockAttachedBorder(
     topCornerRadius: Dp,
     borderColor: Color,

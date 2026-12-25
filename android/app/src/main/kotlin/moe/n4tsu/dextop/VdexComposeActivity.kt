@@ -2,6 +2,8 @@
 
 package moe.n4tsu.dextop
 
+import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,6 +13,9 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +44,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
@@ -45,12 +53,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,10 +69,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import moe.n4tsu.dextop.plasma.AospMotion
 import moe.n4tsu.dextop.plasma.BookGroup
@@ -71,7 +83,9 @@ import moe.n4tsu.dextop.plasma.BookStore
 import moe.n4tsu.dextop.plasma.BookSwitchItem
 import moe.n4tsu.dextop.plasma.BookTheme
 import moe.n4tsu.dextop.plasma.DextopNotificationListener
+import moe.n4tsu.dextop.plasma.M3ExpressiveMotion
 import moe.n4tsu.dextop.plasma.NavCard
+import moe.n4tsu.dextop.plasma.PlasmaPerformanceMode
 import moe.n4tsu.dextop.plasma.PlasmaSettings
 import moe.n4tsu.dextop.plasma.SearchPill
 import moe.n4tsu.dextop.plasma.Sym
@@ -80,15 +94,17 @@ import rikka.shizuku.Shizuku
 
 /**
  * Pure Jetpack Compose frontend replacing the Flutter launcher/settings shell.
- * Modeled directly on AOSP Android 17 Expressive Settings (adaptive two-pane on tablets,
- * single-pane on phones, Material You dynamic color, 24dp/4dp segmented preference groups).
+ * Modeled on AOSP Android 17 Expressive Settings with first-install permission onboarding
+ * and full parity with legacy Flutter preference keys in FlutterSharedPreferences.
  */
 class VdexComposeActivity : ComponentActivity() {
 
     private val shizukuPermissionCode = 9101
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private var refreshTick by mutableIntStateOf(0)
     private var statusMessage by mutableStateOf<String?>(null)
     private var startingSession by mutableStateOf(false)
+    private var showSetupWizard by mutableStateOf(false)
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
         if (requestCode == shizukuPermissionCode) {
@@ -96,9 +112,14 @@ class VdexComposeActivity : ComponentActivity() {
         }
     }
 
+    private fun flutterPrefs() = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+    private fun composePrefs() = getSharedPreferences("vdex_compose_prefs", Context.MODE_PRIVATE)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { Shizuku.addRequestPermissionResultListener(permissionListener) }
+        val setupCompleted = flutterPrefs().getBoolean("flutter.setup_completed", false)
+        showSetupWizard = !setupCompleted && !hasAllCorePermissions()
         val initialTab = intent?.getStringExtra("initial_page") ?: "desktop"
         val root = ComposeView(this).apply {
             setContent {
@@ -111,7 +132,17 @@ class VdexComposeActivity : ComponentActivity() {
                     typography = BookTheme.typography(),
                     motionScheme = MotionScheme.expressive(),
                 ) {
-                    VdexAospSettingsRoot(initialTab = initialTab, revision = tick)
+                    AnimatedContent(
+                        targetState = showSetupWizard,
+                        transitionSpec = { AospMotion.subPageTransition() },
+                        label = "vdex-root-mode",
+                    ) { inSetup ->
+                        if (inSetup) {
+                            SetupWizardScreen(revision = tick)
+                        } else {
+                            VdexAospSettingsRoot(initialTab = initialTab, revision = tick)
+                        }
+                    }
                 }
             }
         }
@@ -125,6 +156,7 @@ class VdexComposeActivity : ComponentActivity() {
 
     override fun onDestroy() {
         runCatching { Shizuku.removeRequestPermissionResultListener(permissionListener) }
+        bgExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -134,6 +166,25 @@ class VdexComposeActivity : ComponentActivity() {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
         return binder to granted
+    }
+
+    private fun hasSecureSettingsPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val component = ComponentName(this, MirrorService::class.java).flattenToString()
+        val current = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ).orEmpty()
+        return current.split(':').any {
+            it.isNotBlank() && ComponentName.unflattenFromString(it)?.flattenToString() == component
+        }
+    }
+
+    private fun hasAllCorePermissions(): Boolean {
+        val (_, shizukuOk) = shizukuStatus()
+        return shizukuOk && hasSecureSettingsPermission() && Settings.canDrawOverlays(this)
     }
 
     private fun requestShizukuPermission() {
@@ -154,13 +205,88 @@ class VdexComposeActivity : ComponentActivity() {
         }
     }
 
+    private fun grantSecureSettingsBlocking(): Result<Unit> {
+        if (!hasSecureSettingsPermission()) {
+            val command = PrivilegedAccess("VdexCompose").execute(
+                "pm", "grant", packageName, Manifest.permission.WRITE_SECURE_SETTINGS,
+            )
+            val blockedByDevice = "android.permission.GRANT_RUNTIME_PERMISSIONS" in command.error ||
+                "android.permission.GRANT_RUNTIME_PERMISSIONS" in command.output
+            if (!command.succeeded) {
+                val reason = if (blockedByDevice) {
+                    "Enable Disable Permission Monitoring in Developer Options so Shizuku can grant WRITE_SECURE_SETTINGS."
+                } else {
+                    command.error.ifBlank { "Failed to grant WRITE_SECURE_SETTINGS via Shizuku." }
+                }
+                return Result.failure(IllegalStateException(reason))
+            }
+        }
+        if (BuildConfig.DISTRIBUTION_CHANNEL == "github" && hasSecureSettingsPermission()) {
+            runCatching {
+                val component = ComponentName(this, MirrorService::class.java).flattenToString()
+                val services = Settings.Secure.getString(
+                    contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                ).orEmpty().split(':').filter { it.isNotBlank() }.toMutableSet()
+                if (services.add(component)) {
+                    Settings.Secure.putString(
+                        contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        services.joinToString(":"),
+                    )
+                    Settings.Secure.putInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    private fun grantSecureSettingsAsync() {
+        val (binder, granted) = shizukuStatus()
+        if (!binder || !granted) {
+            requestShizukuPermission()
+            return
+        }
+        statusMessage = "Granting WRITE_SECURE_SETTINGS via Shizuku..."
+        bgExecutor.execute {
+            val res = grantSecureSettingsBlocking()
+            runOnUiThread {
+                res.onSuccess {
+                    statusMessage = "Secure settings and Accessibility access ready."
+                }.onFailure { err ->
+                    statusMessage = err.message ?: "Could not grant WRITE_SECURE_SETTINGS."
+                }
+                refreshTick++
+            }
+        }
+    }
+
+    private fun grantNotificationAccessAsync() {
+        val (binder, granted) = shizukuStatus()
+        if (binder && granted) {
+            bgExecutor.execute {
+                val comp = DextopNotificationListener.component(this).flattenToString()
+                val res = PrivilegedAccess("VdexCompose").execute("cmd", "notification", "allow_listener", comp)
+                DextopNotificationListener.requestRebindIfNeeded(this)
+                runOnUiThread {
+                    if (res.succeeded) {
+                        statusMessage = "Notification access granted via Shizuku."
+                    } else {
+                        runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                    }
+                    refreshTick++
+                }
+            }
+        } else {
+            DextopNotificationListener.requestRebindIfNeeded(this)
+            runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        }
+    }
+
     private fun readWindowManager(): String = WindowManagerSelection.current(this)
 
     private fun writeWindowManager(mode: String) {
-        getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            .edit()
-            .putString("flutter.window_manager", mode)
-            .apply()
+        flutterPrefs().edit().putString("flutter.window_manager", mode).apply()
         if (MirrorService.isActive()) {
             MirrorService.updateWindowManager()
         }
@@ -177,16 +303,40 @@ class VdexComposeActivity : ComponentActivity() {
         }
         if (startingSession) return
         startingSession = true
-        statusMessage = "Starting Vdex Desktop (${width}x${height} @ ${density}dpi)..."
-        MirrorService.launch(this, width, height, density, secure = true, decorations = true) { outcome ->
+        statusMessage = "Preparing Vdex Desktop (${width}x${height} @ ${density} dpi)..."
+        val secureDisplay = flutterPrefs().getBoolean("flutter.secure_display", false)
+        bgExecutor.execute {
+            val grantResult = if (!hasSecureSettingsPermission()) {
+                grantSecureSettingsBlocking()
+            } else {
+                Result.success(Unit)
+            }
             runOnUiThread {
-                startingSession = false
-                outcome.onSuccess {
-                    statusMessage = "Vdex Desktop is running."
+                if (grantResult.isFailure) {
+                    startingSession = false
+                    statusMessage = grantResult.exceptionOrNull()?.message
+                        ?: "Could not grant WRITE_SECURE_SETTINGS."
                     refreshTick++
-                }.onFailure { err ->
-                    statusMessage = "Launch failed: ${err.message ?: "unknown error"}"
-                    refreshTick++
+                    return@runOnUiThread
+                }
+                MirrorService.launch(
+                    context = this,
+                    width = width,
+                    height = height,
+                    density = density,
+                    secure = secureDisplay,
+                    decorations = true,
+                ) { outcome ->
+                    runOnUiThread {
+                        startingSession = false
+                        outcome.onSuccess {
+                            statusMessage = "Vdex Desktop is running."
+                            refreshTick++
+                        }.onFailure { err ->
+                            statusMessage = "Launch failed: ${err.message ?: "unknown error"}"
+                            refreshTick++
+                        }
+                    }
                 }
             }
         }
@@ -198,6 +348,12 @@ class VdexComposeActivity : ComponentActivity() {
         refreshTick++
     }
 
+    private fun completeSetup() {
+        flutterPrefs().edit().putBoolean("flutter.setup_completed", true).apply()
+        showSetupWizard = false
+        refreshTick++
+    }
+
     private data class SettingsCategory(
         val id: String,
         val title: String,
@@ -205,14 +361,487 @@ class VdexComposeActivity : ComponentActivity() {
         val symbol: String,
     )
 
+    private fun isShizukuInstalled(): Boolean =
+        runCatching { packageManager.getPackageInfo("moe.shizuku.privileged.api", 0); true }.getOrDefault(false)
+
+    @Composable
+    private fun SetupWizardScreen(@Suppress("UNUSED_PARAMETER") revision: Int) {
+        val colors = MaterialTheme.colorScheme
+        val (binder, shizukuOk) = shizukuStatus()
+        val shizukuInstalled = isShizukuInstalled()
+        val secureOk = hasSecureSettingsPermission()
+        val overlayOk = Settings.canDrawOverlays(this)
+        val notifOk = DextopNotificationListener.isConnected()
+        val a11yOk = isAccessibilityServiceEnabled()
+
+        // 0: Welcome & Overview, 1: Prepare Shizuku, 2: System Permissions, 3: Try Controls Tutorial, 4: Ready
+        var step by remember { mutableIntStateOf(0) }
+        val totalSteps = 5
+        val progress by animateFloatAsState(
+            targetValue = (step + 1) / totalSteps.toFloat(),
+            animationSpec = spring(
+                dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
+                stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
+            ),
+            label = "setup-step-progress",
+        )
+        val dm = resources.displayMetrics
+        val nativeW = maxOf(dm.widthPixels, dm.heightPixels)
+        val nativeH = minOf(dm.widthPixels, dm.heightPixels)
+
+        Surface(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+            color = colors.surfaceContainerLow,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier
+                        .widthIn(max = 660.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    // Top progress & step label
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Step ${step + 1} of $totalSteps",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { completeSetup() }) {
+                                Text("Skip setup")
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                            color = colors.primary,
+                            trackColor = colors.surfaceContainerHighest,
+                        )
+                    }
+
+                    statusMessage?.let { msg ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                                .background(colors.secondaryContainer)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Sym("info", colors.onSecondaryContainer, 18.dp, filled = true)
+                            Text(msg, style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer, modifier = Modifier.weight(1f))
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = step,
+                        transitionSpec = { AospMotion.subPageTransition() },
+                        label = "setup-wizard-step",
+                    ) { activeStep ->
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            when (activeStep) {
+                                0 -> {
+                                    // Upstream Step 1: Welcome & Setup Overview
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        Box(
+                                            Modifier.size(56.dp).clip(RoundedCornerShape(18.dp))
+                                                .background(colors.primaryContainer),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Sym("desktop_windows", colors.onPrimaryContainer, 30.dp, filled = true)
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Welcome to Vdex", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
+                                            Text(
+                                                "A full AOSP desktop environment right on your Android device.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    BookGroup(
+                                        title = "Setup overview",
+                                        rows = listOf(
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "1. Connect Shizuku",
+                                                    summary = "Uses Shizuku to create 90 Hz virtual displays, control orientation, and route input without root.",
+                                                    symbol = "bolt",
+                                                    shape = shape,
+                                                    onClick = { step = 1 },
+                                                ) {}
+                                            },
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "2. Grant system permissions",
+                                                    summary = "Enables overlay drawing, notifications in Dual Shade, and WRITE_SECURE_SETTINGS so desktop launches cleanly.",
+                                                    symbol = "shield",
+                                                    shape = shape,
+                                                    onClick = { step = 2 },
+                                                ) {}
+                                            },
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "3. Learn the desktop controls",
+                                                    summary = "Quick walkthrough of the 3-finger swipe panel, touchpad gestures, and keyboard shortcuts.",
+                                                    symbol = "swipe",
+                                                    shape = shape,
+                                                    onClick = { step = 3 },
+                                                ) {}
+                                            },
+                                        ),
+                                    )
+                                    Column(
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                                            .background(colors.surfaceContainerHigh)
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text("Uses system-level features", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                                        Text(
+                                            "Vdex uses Shizuku and Android Accessibility solely to render the desktop overlay, route your touch/pointer/keyboard input, and restore the device UI when a session ends. No Accessibility data is collected or shared.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+
+                                1 -> {
+                                    // Upstream Step 2: Prepare Shizuku
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Prepare Shizuku", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
+                                        Text(
+                                            "Open Shizuku, complete Pairing under Wireless debugging, tap Start, then authorize Vdex.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    BookGroup(
+                                        title = "Shizuku checklist",
+                                        rows = listOf(
+                                            { shape ->
+                                                SetupStepRow(
+                                                    title = "Install Shizuku",
+                                                    summary = if (shizukuInstalled) "Shizuku is installed on this device" else "Install Shizuku from Google Play or GitHub",
+                                                    symbol = "download",
+                                                    done = shizukuInstalled,
+                                                    actionLabel = "Get",
+                                                    shape = shape,
+                                                    onClick = {
+                                                        runCatching {
+                                                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                            { shape ->
+                                                SetupStepRow(
+                                                    title = "Start Shizuku service",
+                                                    summary = if (binder) "Shizuku service is running" else "Open Shizuku, pair via Wireless debugging, and tap Start",
+                                                    symbol = "play_arrow",
+                                                    done = binder,
+                                                    actionLabel = "Open",
+                                                    shape = shape,
+                                                    onClick = {
+                                                        runCatching {
+                                                            packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let(::startActivity)
+                                                        }.onFailure {
+                                                            statusMessage = "Install Shizuku first."
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                            { shape ->
+                                                SetupStepRow(
+                                                    title = "Authorize Vdex in Shizuku",
+                                                    summary = if (shizukuOk) "Shizuku permission granted" else "Tap to allow Vdex to use Shizuku",
+                                                    symbol = "bolt",
+                                                    done = shizukuOk,
+                                                    actionLabel = "Grant",
+                                                    shape = shape,
+                                                    onClick = { requestShizukuPermission() },
+                                                )
+                                            },
+                                            { shape ->
+                                                SetupStepRow(
+                                                    title = "Grant WRITE_SECURE_SETTINGS",
+                                                    summary = if (secureOk) "Granted — all three desktop modes can start cleanly" else "One-tap auto-grant via Shizuku",
+                                                    symbol = "shield",
+                                                    done = secureOk,
+                                                    actionLabel = "Grant",
+                                                    shape = shape,
+                                                    onClick = { grantSecureSettingsAsync() },
+                                                )
+                                            },
+                                        ),
+                                    )
+                                }
+
+                                2 -> {
+                                    // Upstream Step 3: System Permissions
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("System permissions", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
+                                        Text(
+                                            "Allow overlays, notifications, and Accessibility so the taskbar, Dual Shade, and keyboard shortcuts work.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    BookGroup(
+                                        title = "Android permissions",
+                                        rows = listOf(
+                                            { shape ->
+                                                SetupStepRow(
+                                                    title = "Display over other apps",
+                                                    summary = if (overlayOk) "Allowed for taskbar, Dual Shade, and menus" else "Required to show desktop overlays",
+                                                    symbol = "desktop_windows",
+                                                    done = overlayOk,
+                                                    actionLabel = "Allow",
+                                                    shape = shape,
+                                                    onClick = {
+                                                        runCatching {
+                                                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                            { shape ->
+                                                SetupStepRow(
+                                                    title = "Notification access",
+                                                    summary = if (notifOk) "Connected for Dual Shade notifications & media" else "Auto-grant via Shizuku or open Notification settings",
+                                                    symbol = "notifications",
+                                                    done = notifOk,
+                                                    actionLabel = "Enable",
+                                                    shape = shape,
+                                                    onClick = { grantNotificationAccessAsync() },
+                                                )
+                                            },
+                                            { shape ->
+                                                SetupStepRow(
+                                                    title = "Accessibility service",
+                                                    summary = if (a11yOk) "Enabled for desktop overlay & hardware keyboard shortcuts" else "In Installed apps, turn on Vdex (or auto-grant via Shizuku)",
+                                                    symbol = "accessibility_new",
+                                                    done = a11yOk,
+                                                    actionLabel = "Open",
+                                                    shape = shape,
+                                                    onClick = {
+                                                        if (shizukuOk && !secureOk) {
+                                                            grantSecureSettingsAsync()
+                                                        } else {
+                                                            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                                        }
+                                                    },
+                                                )
+                                            },
+                                        ),
+                                    )
+                                }
+
+                                3 -> {
+                                    // Upstream Step 4: Try the controls (Gesture & Shortcut Tutorial)
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("Try the controls", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
+                                        Text(
+                                            "Master the built-in touch, trackpad, and keyboard controls before launching.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    BookGroup(
+                                        title = "Touch & trackpad gestures",
+                                        rows = listOf(
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Three-finger edge swipe",
+                                                    summary = "Swipe inward from the left edge (landscape) or top edge (portrait) with 3 fingers to open the Vdex control panel.",
+                                                    symbol = "swipe",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                ) {}
+                                            },
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Two-finger tap & scroll",
+                                                    summary = "Tap with 2 fingers to right-click any window, icon, or taskbar item; drag with 2 fingers to scroll smoothly.",
+                                                    symbol = "mouse",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                ) {}
+                                            },
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Long-press & drag",
+                                                    summary = "Hold on titlebars or icons to drag windows, reorder Quick Settings tiles, or snap windows to screen edges.",
+                                                    symbol = "open_in_full",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                ) {}
+                                            },
+                                        ),
+                                    )
+                                    BookGroup(
+                                        title = "Hardware keyboard shortcuts",
+                                        rows = listOf(
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Meta / Windows key",
+                                                    summary = "Opens the taskbar-attached App Menu and starts instant app/calculator search.",
+                                                    symbol = "keyboard",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                ) {}
+                                            },
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Alt + Tab",
+                                                    summary = "Focuses the desktop from any display and opens the unified window switcher.",
+                                                    symbol = "layers",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                ) {}
+                                            },
+                                        ),
+                                    )
+                                }
+
+                                else -> {
+                                    // Upstream Step 5: Check your device & Ready
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("You're ready to use Vdex", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
+                                        Text(
+                                            "Your device profile is configured and ready to start a desktop session.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    BookGroup(
+                                        title = "Configuration on this device",
+                                        rows = listOf(
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Device",
+                                                    summary = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+                                                    symbol = "smartphone",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                ) {}
+                                            },
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Native display profile",
+                                                    summary = "${nativeW}x${nativeH} @ ${dm.densityDpi} dpi",
+                                                    symbol = "desktop_windows",
+                                                    shape = shape,
+                                                    onClick = {},
+                                                ) {}
+                                            },
+                                            { shape ->
+                                                BookListItem(
+                                                    title = "Permissions summary",
+                                                    summary = listOf(
+                                                        if (shizukuOk) "Shizuku ready" else "Shizuku pending",
+                                                        if (secureOk) "Secure settings ready" else "Secure settings pending",
+                                                        if (overlayOk) "Overlays ready" else "Overlays pending",
+                                                    ).joinToString(" · "),
+                                                    symbol = "shield",
+                                                    shape = shape,
+                                                    onClick = { step = 1 },
+                                                ) {}
+                                            },
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom wizard navigation bar
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (step > 0) {
+                            OutlinedButton(
+                                onClick = { step-- },
+                                shape = RoundedCornerShape(20.dp),
+                            ) {
+                                Text("Back")
+                            }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+                        if (step < totalSteps - 1) {
+                            Button(
+                                onClick = { step++ },
+                                shape = RoundedCornerShape(20.dp),
+                            ) {
+                                Text(if (step == 0) "Start setup" else "Next")
+                            }
+                        } else {
+                            Button(
+                                onClick = { completeSetup() },
+                                shape = RoundedCornerShape(20.dp),
+                            ) {
+                                Text("Finish & open Vdex")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SetupStepRow(
+        title: String,
+        summary: String,
+        symbol: String,
+        done: Boolean,
+        actionLabel: String,
+        shape: androidx.compose.ui.graphics.Shape,
+        onClick: () -> Unit,
+    ) {
+        val colors = MaterialTheme.colorScheme
+        BookListItem(
+            title = title,
+            summary = summary,
+            symbol = symbol,
+            shape = shape,
+            onClick = onClick,
+        ) {
+            if (done) {
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).background(colors.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Sym("check", colors.onPrimaryContainer, 18.dp, filled = true)
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(actionLabel)
+                }
+            }
+        }
+    }
+
     @Composable
     private fun VdexAospSettingsRoot(initialTab: String, revision: Int) {
         val colors = MaterialTheme.colorScheme
         var selected by remember { mutableStateOf(initialTab) }
         var search by remember { mutableStateOf("") }
         var liveActive by remember { mutableStateOf(MirrorService.isActive()) }
+        var liveFps by remember { mutableIntStateOf(0) }
 
-        // Keep session active badge synced while this screen is visible
         LaunchedEffect(Unit) {
             while (true) {
                 val nowActive = MirrorService.isActive()
@@ -220,17 +849,19 @@ class VdexComposeActivity : ComponentActivity() {
                     liveActive = nowActive
                     refreshTick++
                 }
+                liveFps = if (nowActive) MirrorService.measuredFps().roundToInt() else 0
                 delay(1500L)
             }
         }
 
         val categories = remember {
             listOf(
-                SettingsCategory("desktop", "Desktop & display", "Launch session, shell mode, resolution", "desktop_windows"),
-                SettingsCategory("permissions", "Permissions & Shizuku", "Shizuku, overlays, notifications", "shield"),
-                SettingsCategory("appearance", "Appearance & theme", "Material You, dark theme, motion", "palette"),
-                SettingsCategory("taskbar", "Taskbar & Quick Settings", "Dock layout, auto-hide, labels", "dock_to_bottom"),
-                SettingsCategory("about", "About Vdex", "Device, build info, diagnostics", "info"),
+                SettingsCategory("desktop", "Desktop & display", "Launch session, shell, resolution", "desktop_windows"),
+                SettingsCategory("appearance", "Appearance & theme", "Theme, wallpaper, performance", "palette"),
+                SettingsCategory("taskbar", "Taskbar & Quick Settings", "Dock layout, clock, top bar", "dock_to_bottom"),
+                SettingsCategory("input", "Input & gestures", "Mouse, gestures, stylus, gamepad", "tune"),
+                SettingsCategory("permissions", "Permissions & setup", "Shizuku, overlays, notifications", "shield"),
+                SettingsCategory("advanced", "Advanced & diagnostics", "Foldables, recovery, device info", "info"),
             )
         }
         val filtered = remember(search, categories) {
@@ -258,10 +889,23 @@ class VdexComposeActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text("Vdex", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
-                                StatusPill(
-                                    label = if (liveActive) "Running" else "Idle",
-                                    active = liveActive,
+                                Box(
+                                    Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(if (liveActive) colors.primary else colors.primaryContainer),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Sym(
+                                        "desktop_windows",
+                                        if (liveActive) colors.onPrimary else colors.onPrimaryContainer,
+                                        20.dp,
+                                        filled = true,
+                                    )
+                                }
+                                Text(
+                                    "Vdex",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                             SearchPill(search, { search = it }, "Search settings")
@@ -286,7 +930,7 @@ class VdexComposeActivity : ComponentActivity() {
                                 .clip(RoundedCornerShape(28.dp))
                                 .background(colors.surface),
                         ) {
-                            DetailPane(selected, liveActive, revision)
+                            DetailPane(selected, liveActive, liveFps, revision)
                         }
                     }
                 } else {
@@ -294,9 +938,21 @@ class VdexComposeActivity : ComponentActivity() {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Box(
+                                Modifier.size(34.dp).clip(RoundedCornerShape(12.dp))
+                                    .background(if (liveActive) colors.primary else colors.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Sym(
+                                    "desktop_windows",
+                                    if (liveActive) colors.onPrimary else colors.onPrimaryContainer,
+                                    18.dp,
+                                    filled = true,
+                                )
+                            }
                             Text("Vdex", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
-                            StatusPill(label = if (liveActive) "Running" else "Idle", active = liveActive)
                         }
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -319,7 +975,7 @@ class VdexComposeActivity : ComponentActivity() {
                                 .clip(RoundedCornerShape(28.dp))
                                 .background(colors.surface),
                         ) {
-                            DetailPane(selected, liveActive, revision)
+                            DetailPane(selected, liveActive, liveFps, revision)
                         }
                     }
                 }
@@ -332,30 +988,16 @@ class VdexComposeActivity : ComponentActivity() {
         val c = MaterialTheme.colorScheme
         return when (id) {
             "desktop" -> c.primaryContainer to c.onPrimaryContainer
-            "permissions" -> c.tertiaryContainer to c.onTertiaryContainer
             "appearance" -> c.secondaryContainer to c.onSecondaryContainer
             "taskbar" -> c.primaryContainer to c.onPrimaryContainer
+            "input" -> c.tertiaryContainer to c.onTertiaryContainer
+            "permissions" -> c.tertiaryContainer to c.onTertiaryContainer
             else -> c.surfaceContainerHighest to c.onSurfaceVariant
         }
     }
 
     @Composable
-    private fun StatusPill(label: String, active: Boolean) {
-        val c = MaterialTheme.colorScheme
-        Row(
-            Modifier.clip(CircleShape)
-                .background(if (active) c.primaryContainer else c.surfaceContainerHighest)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (active) c.primary else c.onSurfaceVariant.copy(alpha = 0.5f)))
-            Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) c.onPrimaryContainer else c.onSurfaceVariant)
-        }
-    }
-
-    @Composable
-    private fun DetailPane(selected: String, liveActive: Boolean, revision: Int) {
+    private fun DetailPane(selected: String, liveActive: Boolean, liveFps: Int, revision: Int) {
         val colors = MaterialTheme.colorScheme
         AnimatedContent(
             targetState = selected,
@@ -364,14 +1006,15 @@ class VdexComposeActivity : ComponentActivity() {
         ) { page ->
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 val title = when (page) {
                     "desktop" -> "Desktop & display"
-                    "permissions" -> "Permissions & Shizuku"
                     "appearance" -> "Appearance & theme"
                     "taskbar" -> "Taskbar & Quick Settings"
-                    else -> "About Vdex"
+                    "input" -> "Input & gestures"
+                    "permissions" -> "Permissions & setup"
+                    else -> "Advanced & diagnostics"
                 }
                 Text(title, style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
                 statusMessage?.let { msg ->
@@ -387,80 +1030,131 @@ class VdexComposeActivity : ComponentActivity() {
                     }
                 }
                 when (page) {
-                    "desktop" -> DesktopPage(liveActive, revision)
-                    "permissions" -> PermissionsPage(revision)
+                    "desktop" -> DesktopPage(liveActive, liveFps, revision)
                     "appearance" -> AppearancePage(revision)
                     "taskbar" -> TaskbarPage(revision)
-                    else -> AboutPage()
+                    "input" -> InputPage(revision)
+                    "permissions" -> PermissionsPage(revision)
+                    else -> AdvancedPage(revision)
                 }
             }
         }
     }
 
     @Composable
-    private fun DesktopPage(liveActive: Boolean, @Suppress("UNUSED_PARAMETER") revision: Int) {
+    private fun DesktopPage(liveActive: Boolean, liveFps: Int, @Suppress("UNUSED_PARAMETER") revision: Int) {
         val colors = MaterialTheme.colorScheme
         val dm = resources.displayMetrics
         val nativeW = maxOf(dm.widthPixels, dm.heightPixels)
         val nativeH = minOf(dm.widthPixels, dm.heightPixels)
         val nativeDpi = dm.densityDpi
-        val prefs = remember { getSharedPreferences("vdex_compose_prefs", Context.MODE_PRIVATE) }
-        var presetIdx by remember { mutableIntStateOf(prefs.getInt("res_preset", 0)) }
+        val cPrefs = remember { composePrefs() }
+        val fPrefs = remember { flutterPrefs() }
+
+        var presetIdx by remember { mutableIntStateOf(cPrefs.getInt("res_preset", 0)) }
         val presets = remember(nativeW, nativeH, nativeDpi) {
             listOf(
                 Triple("Native (${nativeW}x${nativeH})", nativeW to nativeH, nativeDpi),
                 Triple("1920x1200 (16:10)", 1920 to 1200, 240),
                 Triple("1920x1080 (16:9)", 1920 to 1080, 240),
                 Triple("2560x1600 (HiDPI)", 2560 to 1600, 320),
+                Triple("1600x1000 (Compact)", 1600 to 1000, 213),
+                Triple("1280x800 (Performance)", 1280 to 800, 180),
             )
         }
         val currentPreset = presets[presetIdx.coerceIn(0, presets.lastIndex)]
+        var customDpi by remember { mutableIntStateOf(cPrefs.getInt("custom_dpi", currentPreset.third).coerceIn(140, 480)) }
         val wmMode = readWindowManager()
-        var keepAwake by remember { mutableStateOf(prefs.getBoolean("keep_awake", true)) }
-        var perfHud by remember { mutableStateOf(prefs.getBoolean("perf_hud", false)) }
+        var orientationMode by remember { mutableStateOf(fPrefs.getString("flutter.home_orientation_mode", "landscape") ?: "landscape") }
+        var secureDisplay by remember { mutableStateOf(fPrefs.getBoolean("flutter.secure_display", false)) }
+        var keepAwake by remember { mutableStateOf(fPrefs.getBoolean("flutter.keep_awake_during_session", true)) }
+        var perfHud by remember { mutableStateOf(fPrefs.getBoolean("flutter.performance_hud", false)) }
+        var magPercent by remember {
+            mutableIntStateOf(
+                (fPrefs.getLong("flutter.desktop_workspace_magnification_percent", 100L).toInt()).coerceIn(75, 150)
+            )
+        }
+        var magnifyWindows by remember { mutableStateOf(fPrefs.getBoolean("flutter.desktop_magnify_windows_with_display", true)) }
 
-        // Hero launch card
+        val heroBg by animateColorAsState(
+            targetValue = if (liveActive) colors.primaryContainer else colors.surfaceContainerHigh,
+            animationSpec = spring(
+                dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING,
+                stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS,
+            ),
+            label = "hero-bg",
+        )
+        val heroFg = if (liveActive) colors.onPrimaryContainer else colors.onSurface
+        val heroSub = if (liveActive) colors.onPrimaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant
+
+        // Expressive M3E Hero Launch Surface
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
-                .background(if (liveActive) colors.primaryContainer else colors.surfaceContainerHigh)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(30.dp))
+                .background(heroBg)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
-                    Modifier.size(48.dp).clip(CircleShape)
+                    Modifier.size(54.dp).clip(RoundedCornerShape(18.dp))
                         .background(if (liveActive) colors.primary else colors.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Sym("desktop_windows", if (liveActive) colors.onPrimary else colors.onPrimaryContainer, 24.dp, filled = true)
+                    Sym("desktop_windows", if (liveActive) colors.onPrimary else colors.onPrimaryContainer, 28.dp, filled = true)
                 }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        if (liveActive) "Vdex Desktop is active" else "Ready to start Vdex Desktop",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (liveActive) colors.onPrimaryContainer else colors.onSurface,
+                        if (liveActive) "Vdex Desktop is active" else "Vdex Desktop",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = heroFg,
                     )
+                    val modeLabel = when (wmMode) {
+                        WindowManagerSelection.DEXTOP_NATIVE -> "Book Native"
+                        WindowManagerSelection.SYSTEM -> "System DeX"
+                        else -> "Book (Virtual)"
+                    }
+                    val fpsSuffix = if (liveActive && liveFps > 0) " · ${liveFps} fps" else ""
                     Text(
-                        "${currentPreset.first} · ${currentPreset.third} dpi",
+                        "$modeLabel · ${currentPreset.second.first}x${currentPreset.second.second} @ ${customDpi} dpi$fpsSuffix",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (liveActive) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+                        color = heroSub,
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (liveActive) {
                     Button(
                         onClick = { stopDesktopSession() },
                         colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
+                        shape = RoundedCornerShape(20.dp),
                     ) {
+                        Sym("power_settings_new", colors.onError, 18.dp, filled = true)
+                        Spacer(Modifier.width(8.dp))
                         Text("Stop desktop")
                     }
                 } else {
                     Button(
-                        onClick = { startDesktopSession(currentPreset.second.first, currentPreset.second.second, currentPreset.third) },
+                        onClick = { startDesktopSession(currentPreset.second.first, currentPreset.second.second, customDpi) },
                         enabled = !startingSession,
+                        shape = RoundedCornerShape(20.dp),
                     ) {
-                        Text(if (startingSession) "Starting..." else "Start Vdex Desktop")
+                        Sym("play_arrow", colors.onPrimary, 18.dp, filled = true)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (startingSession) "Starting..." else "Start desktop")
+                    }
+                }
+                if (!hasAllCorePermissions()) {
+                    FilledTonalButton(
+                        onClick = { showSetupWizard = true },
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Sym("shield", colors.onSecondaryContainer, 16.dp, filled = true)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Setup permissions")
                     }
                 }
             }
@@ -506,7 +1200,7 @@ class VdexComposeActivity : ComponentActivity() {
             ),
         )
 
-        // Display Resolution & Session Options
+        // Display Resolution, DPI, Orientation & Session Options
         BookGroup(
             title = "Display & session",
             rows = listOf(
@@ -514,7 +1208,7 @@ class VdexComposeActivity : ComponentActivity() {
                     Column(
                         Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text("Display resolution", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                         presets.forEachIndexed { idx, (label, _, dpi) ->
@@ -524,7 +1218,8 @@ class VdexComposeActivity : ComponentActivity() {
                                     .background(if (picked) colors.primaryContainer else colors.surfaceContainerHighest.copy(alpha = 0.6f))
                                     .clickable {
                                         presetIdx = idx
-                                        prefs.edit().putInt("res_preset", idx).apply()
+                                        customDpi = dpi
+                                        cPrefs.edit().putInt("res_preset", idx).putInt("custom_dpi", dpi).apply()
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -536,13 +1231,104 @@ class VdexComposeActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    "${dpi} dpi",
+                                    "$dpi dpi",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (picked) colors.onPrimaryContainer else colors.onSurfaceVariant,
                                 )
                             }
                         }
                     }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Display density", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
+                            Text("$customDpi dpi", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                        }
+                        Slider(
+                            value = customDpi.toFloat(),
+                            onValueChange = { customDpi = it.roundToInt() },
+                            onValueChangeFinished = {
+                                cPrefs.edit().putInt("custom_dpi", customDpi).apply()
+                            },
+                            valueRange = 140f..480f,
+                        )
+                    }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Orientation", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        val options = listOf("auto" to "Auto", "landscape" to "Landscape", "portrait" to "Portrait")
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            options.forEachIndexed { idx, (key, label) ->
+                                SegmentedButton(
+                                    selected = orientationMode == key,
+                                    onClick = {
+                                        orientationMode = key
+                                        fPrefs.edit().putString("flutter.home_orientation_mode", key).apply()
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, options.size),
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Workspace magnification", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
+                            Text("$magPercent%", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                        }
+                        Slider(
+                            value = magPercent.toFloat(),
+                            onValueChange = { magPercent = (it / 5f).roundToInt() * 5 },
+                            onValueChangeFinished = {
+                                fPrefs.edit().putLong("flutter.desktop_workspace_magnification_percent", magPercent.toLong()).apply()
+                                MirrorService.displayScaleChanged()
+                            },
+                            valueRange = 75f..150f,
+                        )
+                    }
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Magnify windows with display",
+                        summary = "Scale app windows together with workspace magnification",
+                        symbol = "zoom_in",
+                        checked = magnifyWindows,
+                        onChange = {
+                            magnifyWindows = it
+                            fPrefs.edit().putBoolean("flutter.desktop_magnify_windows_with_display", it).apply()
+                            MirrorService.displayScaleChanged()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Secure display",
+                        summary = "Mark virtual displays secure for DRM and protected content",
+                        symbol = "shield",
+                        checked = secureDisplay,
+                        onChange = {
+                            secureDisplay = it
+                            fPrefs.edit().putBoolean("flutter.secure_display", it).apply()
+                        },
+                        shape = shape,
+                    )
                 },
                 { shape ->
                     BookSwitchItem(
@@ -552,7 +1338,7 @@ class VdexComposeActivity : ComponentActivity() {
                         checked = keepAwake,
                         onChange = {
                             keepAwake = it
-                            prefs.edit().putBoolean("keep_awake", it).apply()
+                            fPrefs.edit().putBoolean("flutter.keep_awake_during_session", it).apply()
                             MirrorService.setKeepAwake(it)
                         },
                         shape = shape,
@@ -566,7 +1352,7 @@ class VdexComposeActivity : ComponentActivity() {
                         checked = perfHud,
                         onChange = {
                             perfHud = it
-                            prefs.edit().putBoolean("perf_hud", it).apply()
+                            fPrefs.edit().putBoolean("flutter.performance_hud", it).apply()
                             MirrorService.setPerformanceHud(it)
                         },
                         shape = shape,
@@ -577,79 +1363,12 @@ class VdexComposeActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun PermissionsPage(@Suppress("UNUSED_PARAMETER") revision: Int) {
-        val (binder, shizukuOk) = shizukuStatus()
-        val overlayOk = Settings.canDrawOverlays(this)
-        val notifOk = DextopNotificationListener.isConnected()
-
-        BookGroup(
-            title = "Required system access",
-            rows = listOf(
-                { shape ->
-                    BookListItem(
-                        title = "Shizuku service",
-                        summary = when {
-                            shizukuOk -> "Connected and authorized (non-root shell ready)"
-                            binder -> "Running — tap to grant permission"
-                            else -> "Not running — tap to open Shizuku"
-                        },
-                        symbol = "bolt",
-                        shape = shape,
-                        onClick = { requestShizukuPermission() },
-                    ) {
-                        StatusPill(if (shizukuOk) "Granted" else if (binder) "Grant" else "Offline", shizukuOk)
-                    }
-                },
-                { shape ->
-                    BookListItem(
-                        title = "Display over other apps",
-                        summary = if (overlayOk) "Allowed for dock, Dual Shade, and popups" else "Tap to allow overlay windows",
-                        symbol = "desktop_windows",
-                        shape = shape,
-                        onClick = {
-                            runCatching {
-                                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                            }
-                        },
-                    ) {
-                        StatusPill(if (overlayOk) "Allowed" else "Enable", overlayOk)
-                    }
-                },
-                { shape ->
-                    BookListItem(
-                        title = "Notification access",
-                        summary = if (notifOk) "Connected for Dual Shade notifications & media" else "Tap to enable notification listener",
-                        symbol = "notifications",
-                        shape = shape,
-                        onClick = {
-                            DextopNotificationListener.requestRebindIfNeeded(this)
-                            runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                        },
-                    ) {
-                        StatusPill(if (notifOk) "Connected" else "Enable", notifOk)
-                    }
-                },
-                { shape ->
-                    BookListItem(
-                        title = "Accessibility service",
-                        summary = "Optional input forwarding and hardware keyboard shortcuts",
-                        symbol = "accessibility_new",
-                        shape = shape,
-                        onClick = {
-                            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                        },
-                    ) {
-                        Sym("chevron_right", MaterialTheme.colorScheme.onSurfaceVariant, 20.dp)
-                    }
-                },
-            ),
-        )
-    }
-
-    @Composable
     private fun AppearancePage(@Suppress("UNUSED_PARAMETER") revision: Int) {
         val colors = MaterialTheme.colorScheme
+        val fPrefs = remember { flutterPrefs() }
         var plasma by remember(revision) { mutableStateOf(PlasmaSettings.load(this)) }
+        var opaquePanels by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.opaque_dex_panels", true)) }
+        var gamingNoAnim by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.GAMING_DISABLE_ANIMATIONS, false)) }
 
         fun savePlasma(next: PlasmaSettings) {
             plasma = next
@@ -659,7 +1378,7 @@ class VdexComposeActivity : ComponentActivity() {
         }
 
         BookGroup(
-            title = "Color & theme",
+            title = "Color & visual quality",
             rows = listOf(
                 { shape ->
                     Column(
@@ -687,12 +1406,74 @@ class VdexComposeActivity : ComponentActivity() {
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Text("Performance profile", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        val modes = listOf(
+                            PlasmaPerformanceMode.EYECANDY to "Eye candy",
+                            PlasmaPerformanceMode.NORMAL to "Normal",
+                            PlasmaPerformanceMode.PERFORMANCE to "Performance",
+                        )
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            modes.forEachIndexed { idx, (mode, label) ->
+                                SegmentedButton(
+                                    selected = plasma.performanceMode == mode,
+                                    onClick = { savePlasma(plasma.copy(performanceMode = mode)) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
+                                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
+                        }
+                    }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Desktop wallpaper", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        val wallpapers = listOf("plasma" to "Plasma", "midnight" to "Midnight", "ocean" to "Ocean", "forest" to "Forest", "amoled" to "AMOLED")
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            wallpapers.forEachIndexed { idx, (key, label) ->
+                                SegmentedButton(
+                                    selected = plasma.wallpaper == key,
+                                    onClick = { savePlasma(plasma.copy(wallpaper = key)) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, wallpapers.size),
+                                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
+                        }
+                    }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Virtual desktops", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
+                            Text("${plasma.virtualDesktops}", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                        }
+                        Slider(
+                            value = plasma.virtualDesktops.toFloat(),
+                            onValueChange = { savePlasma(plasma.copy(virtualDesktops = it.roundToInt().coerceIn(1, 6))) },
+                            valueRange = 1f..6f,
+                            steps = 4,
+                        )
+                    }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Text("Animation speed", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                         val speeds = listOf(0f to "Off", 0.5f to "Fast", 1f to "Normal")
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             speeds.forEachIndexed { idx, (spd, label) ->
                                 SegmentedButton(
-                                    selected = kotlin.math.abs(plasma.animationSpeed - spd) < 0.1f,
+                                    selected = abs(plasma.animationSpeed - spd) < 0.1f,
                                     onClick = { savePlasma(plasma.copy(animationSpeed = spd)) },
                                     shape = SegmentedButtonDefaults.itemShape(idx, speeds.size),
                                     label = { Text(label) },
@@ -701,19 +1482,75 @@ class VdexComposeActivity : ComponentActivity() {
                         }
                     }
                 },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Window shadows",
+                        summary = "Render elevation shadows around desktop windows",
+                        symbol = "layers",
+                        checked = plasma.windowShadows,
+                        onChange = { savePlasma(plasma.copy(windowShadows = it)) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Opaque DeX panels",
+                        summary = "Disable translucent panel backgrounds for extra GPU headroom",
+                        symbol = "contrast",
+                        checked = opaquePanels,
+                        onChange = {
+                            opaquePanels = it
+                            fPrefs.edit().putBoolean("flutter.opaque_dex_panels", it).apply()
+                            MirrorService.refreshSdexOverlays()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Disable animations in games",
+                        summary = "Pause shell animations while a fullscreen game is focused",
+                        symbol = "sports_esports",
+                        checked = gamingNoAnim,
+                        onChange = {
+                            gamingNoAnim = it
+                            BookStore.setFlag(this, BookStore.GAMING_DISABLE_ANIMATIONS, it)
+                            MirrorService.reloadPlasmaSettings()
+                        },
+                        shape = shape,
+                    )
+                },
             ),
         )
     }
 
     @Composable
     private fun TaskbarPage(@Suppress("UNUSED_PARAMETER") revision: Int) {
+        val colors = MaterialTheme.colorScheme
+        val fPrefs = remember { flutterPrefs() }
+        var plasma by remember(revision) { mutableStateOf(PlasmaSettings.load(this)) }
         var alwaysShow by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.ALWAYS_SHOW_TASKBAR, true)) }
-        var floating by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.DOCK_FLOATING, true)) }
+        var floating by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.DOCK_FLOATING, false)) }
+        var alignment by remember(revision) { mutableStateOf(BookStore.string(this, BookStore.TASKBAR_ALIGNMENT, "center")) }
         var compact by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.TASKBAR_COMPACT, false)) }
         var showLabels by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.TASKBAR_SHOW_LABELS, false)) }
+        var showPinned by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.TASKBAR_SHOW_PINNED, true)) }
+        var showTopBar by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.SHOW_TOP_BAR, true)) }
+        var desktopIcons by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.DESKTOP_ICONS, true)) }
+        var liveActivity by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.LIVE_ACTIVITY, true)) }
+        var clockDate by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.CLOCK_SHOW_DATE, true)) }
+        var clockSeconds by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.CLOCK_SHOW_SECONDS, false)) }
+        var floatingMenuBtn by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.floating_menu_button", false)) }
 
         fun setFlag(key: String, value: Boolean) {
             BookStore.setFlag(this, key, value)
+            MirrorService.reloadPlasmaSettings()
+            refreshTick++
+        }
+
+        fun savePlasma(next: PlasmaSettings) {
+            plasma = next
+            next.save(this)
             MirrorService.reloadPlasmaSettings()
             refreshTick++
         }
@@ -724,7 +1561,7 @@ class VdexComposeActivity : ComponentActivity() {
                 { shape ->
                     BookSwitchItem(
                         title = "Always show taskbar",
-                        summary = "Keep the dock visible even when windows maximize",
+                        summary = "Keep the taskbar visible even when windows maximize",
                         symbol = "dock_to_bottom",
                         checked = alwaysShow,
                         onChange = { alwaysShow = it; setFlag(BookStore.ALWAYS_SHOW_TASKBAR, it) },
@@ -733,8 +1570,8 @@ class VdexComposeActivity : ComponentActivity() {
                 },
                 { shape ->
                     BookSwitchItem(
-                        title = "Floating pill dock",
-                        summary = "Detached Material 3 Expressive capsule dock",
+                        title = "Floating capsule dock",
+                        summary = "Detached pill dock instead of full-width edge taskbar",
                         symbol = "palette",
                         checked = floating,
                         onChange = { floating = it; setFlag(BookStore.DOCK_FLOATING, it) },
@@ -742,9 +1579,33 @@ class VdexComposeActivity : ComponentActivity() {
                     )
                 },
                 { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Taskbar alignment", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        val aligns = listOf("left" to "Left", "center" to "Center", "right" to "Right")
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            aligns.forEachIndexed { idx, (key, label) ->
+                                SegmentedButton(
+                                    selected = alignment == key,
+                                    onClick = {
+                                        alignment = key
+                                        BookStore.setString(this@VdexComposeActivity, BookStore.TASKBAR_ALIGNMENT, key)
+                                        MirrorService.reloadPlasmaSettings()
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, aligns.size),
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                },
+                { shape ->
                     BookSwitchItem(
                         title = "Compact taskbar",
-                        summary = "Use tighter icon spacing and smaller dock height",
+                        summary = "Use tighter icon spacing and smaller taskbar height",
                         symbol = "tune",
                         checked = compact,
                         onChange = { compact = it; setFlag(BookStore.TASKBAR_COMPACT, it) },
@@ -761,15 +1622,509 @@ class VdexComposeActivity : ComponentActivity() {
                         shape = shape,
                     )
                 },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Show pinned apps",
+                        summary = "Keep favorite apps pinned on the taskbar",
+                        symbol = "push_pin",
+                        checked = showPinned,
+                        onChange = { showPinned = it; setFlag(BookStore.TASKBAR_SHOW_PINNED, it) },
+                        shape = shape,
+                    )
+                },
+            ),
+        )
+
+        BookGroup(
+            title = "Status bar, clock & desktop",
+            rows = listOf(
+                { shape ->
+                    BookSwitchItem(
+                        title = "Show top status bar",
+                        summary = "Display top clock, live media pill, and system indicators",
+                        symbol = "desktop_windows",
+                        checked = showTopBar,
+                        onChange = { showTopBar = it; setFlag(BookStore.SHOW_TOP_BAR, it) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Desktop icons",
+                        summary = "Show pinned shortcuts and widgets on the wallpaper",
+                        symbol = "apps",
+                        checked = desktopIcons,
+                        onChange = { desktopIcons = it; setFlag(BookStore.DESKTOP_ICONS, it) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Live media activity",
+                        summary = "Show active media playback pill in the bar",
+                        symbol = "music_note",
+                        checked = liveActivity,
+                        onChange = { liveActivity = it; setFlag(BookStore.LIVE_ACTIVITY, it) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Battery percentage",
+                        summary = "Show charge percentage next to the horizontal battery icon",
+                        symbol = "battery_full",
+                        checked = plasma.trayBatteryPercent,
+                        onChange = { savePlasma(plasma.copy(trayBatteryPercent = it)) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Show date in clock",
+                        summary = "Display weekday and date alongside time",
+                        symbol = "calendar_today",
+                        checked = clockDate,
+                        onChange = { clockDate = it; setFlag(BookStore.CLOCK_SHOW_DATE, it) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Show seconds in clock",
+                        summary = "Update clock display every second",
+                        symbol = "schedule",
+                        checked = clockSeconds,
+                        onChange = { clockSeconds = it; setFlag(BookStore.CLOCK_SHOW_SECONDS, it) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Top-left hot corner",
+                        summary = "Move cursor to top-left corner to open window overview",
+                        symbol = "dashboard",
+                        checked = plasma.hotCorner,
+                        onChange = { savePlasma(plasma.copy(hotCorner = it)) },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Floating menu button",
+                        summary = "Keep a quick floating desktop control button on screen",
+                        symbol = "radio_button_checked",
+                        checked = floatingMenuBtn,
+                        onChange = {
+                            floatingMenuBtn = it
+                            fPrefs.edit().putBoolean("flutter.floating_menu_button", it).apply()
+                            MirrorService.refreshSdexOverlays()
+                        },
+                        shape = shape,
+                    )
+                },
             ),
         )
     }
 
     @Composable
-    private fun AboutPage() {
+    private fun InputPage(@Suppress("UNUSED_PARAMETER") revision: Int) {
+        val colors = MaterialTheme.colorScheme
+        val fPrefs = remember { flutterPrefs() }
+        var naturalScroll by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.virtual_mouse_natural_scroll", true)) }
+        var pointerHaptics by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.pointer_haptics_enabled", true)) }
+        var hapticsStrength by remember(revision) { mutableIntStateOf(fPrefs.getLong("flutter.pointer_haptics_strength", 70L).toInt().coerceIn(0, 100)) }
+        var penDirect by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.pen_direct_input", true)) }
+        var focusFollowsMouse by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.FOCUS_FOLLOWS_MOUSE, false)) }
+        var doubleClickTitlebar by remember(revision) { mutableStateOf(BookStore.flag(this, BookStore.DOUBLE_CLICK_TITLEBAR, true)) }
+        var twoFinger by remember(revision) { mutableStateOf(fPrefs.getString("flutter.gesture_two_finger", "right_click") ?: "right_click") }
+        var threeFinger by remember(revision) { mutableStateOf(fPrefs.getString("flutter.gesture_three_finger", "menu") ?: "menu") }
+        var longPress by remember(revision) { mutableStateOf(fPrefs.getString("flutter.gesture_long_press", "drag") ?: "drag") }
+        var gamepad by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.experimental_gamepad", false)) }
+        var kbHaptics by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.laptop_keyboard_haptics_enabled", true)) }
+
+        BookGroup(
+            title = "Pointer, stylus & windows",
+            rows = listOf(
+                { shape ->
+                    BookSwitchItem(
+                        title = "Natural scrolling",
+                        summary = "Content follows finger direction on trackpad and touch",
+                        symbol = "swipe",
+                        checked = naturalScroll,
+                        onChange = {
+                            naturalScroll = it
+                            fPrefs.edit().putBoolean("flutter.virtual_mouse_natural_scroll", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Pointer haptics",
+                        summary = "Subtle haptic feedback on trackpad clicks and snaps",
+                        symbol = "vibration",
+                        checked = pointerHaptics,
+                        onChange = {
+                            pointerHaptics = it
+                            fPrefs.edit().putBoolean("flutter.pointer_haptics_enabled", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Haptic strength", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
+                            Text("$hapticsStrength%", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                        }
+                        Slider(
+                            value = hapticsStrength.toFloat(),
+                            onValueChange = { hapticsStrength = it.roundToInt() },
+                            onValueChangeFinished = {
+                                fPrefs.edit().putLong("flutter.pointer_haptics_strength", hapticsStrength.toLong()).apply()
+                            },
+                            valueRange = 0f..100f,
+                            enabled = pointerHaptics,
+                        )
+                    }
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Stylus direct input",
+                        summary = "Pass S Pen / stylus strokes straight to desktop apps",
+                        symbol = "edit",
+                        checked = penDirect,
+                        onChange = {
+                            penDirect = it
+                            fPrefs.edit().putBoolean("flutter.pen_direct_input", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Focus follows mouse",
+                        summary = "Raise window focus automatically on pointer hover",
+                        symbol = "mouse",
+                        checked = focusFollowsMouse,
+                        onChange = {
+                            focusFollowsMouse = it
+                            BookStore.setFlag(this, BookStore.FOCUS_FOLLOWS_MOUSE, it)
+                            MirrorService.reloadPlasmaSettings()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Double-click titlebar to maximize",
+                        summary = "Toggle maximize/restore on window titlebar double-click",
+                        symbol = "open_in_full",
+                        checked = doubleClickTitlebar,
+                        onChange = {
+                            doubleClickTitlebar = it
+                            BookStore.setFlag(this, BookStore.DOUBLE_CLICK_TITLEBAR, it)
+                            MirrorService.reloadPlasmaSettings()
+                        },
+                        shape = shape,
+                    )
+                },
+            ),
+        )
+
+        BookGroup(
+            title = "Touchpad gestures & peripherals",
+            rows = listOf(
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Two-finger tap", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        val opts = listOf("right_click" to "Right click", "scroll" to "Scroll", "none" to "Off")
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            opts.forEachIndexed { idx, (key, label) ->
+                                SegmentedButton(
+                                    selected = twoFinger == key,
+                                    onClick = {
+                                        twoFinger = key
+                                        fPrefs.edit().putString("flutter.gesture_two_finger", key).apply()
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, opts.size),
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Three-finger gesture", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        val opts = listOf("menu" to "App menu", "overview" to "Overview", "back" to "Back", "none" to "Off")
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            opts.forEachIndexed { idx, (key, label) ->
+                                SegmentedButton(
+                                    selected = threeFinger == key,
+                                    onClick = {
+                                        threeFinger = key
+                                        fPrefs.edit().putString("flutter.gesture_three_finger", key).apply()
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, opts.size),
+                                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
+                        }
+                    }
+                },
+                { shape ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Long-press gesture", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        val opts = listOf("drag" to "Drag", "right_click" to "Right click", "none" to "Off")
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            opts.forEachIndexed { idx, (key, label) ->
+                                SegmentedButton(
+                                    selected = longPress == key,
+                                    onClick = {
+                                        longPress = key
+                                        fPrefs.edit().putString("flutter.gesture_long_press", key).apply()
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, opts.size),
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Experimental gamepad forwarding",
+                        summary = "Forward controller inputs to active virtual display apps",
+                        symbol = "sports_esports",
+                        checked = gamepad,
+                        onChange = {
+                            gamepad = it
+                            fPrefs.edit().putBoolean("flutter.experimental_gamepad", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Laptop keyboard haptics",
+                        summary = "Vibrate on key presses in foldable laptop overlay mode",
+                        symbol = "keyboard",
+                        checked = kbHaptics,
+                        onChange = {
+                            kbHaptics = it
+                            fPrefs.edit().putBoolean("flutter.laptop_keyboard_haptics_enabled", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+            ),
+        )
+    }
+
+    @Composable
+    private fun PermissionsPage(@Suppress("UNUSED_PARAMETER") revision: Int) {
+        val (binder, shizukuOk) = shizukuStatus()
+        val secureOk = hasSecureSettingsPermission()
+        val a11yOk = isAccessibilityServiceEnabled()
+        val overlayOk = Settings.canDrawOverlays(this)
+        val notifOk = DextopNotificationListener.isConnected()
+
+        BookGroup(
+            title = "Required system access",
+            rows = listOf(
+                { shape ->
+                    SetupStepRow(
+                        title = "Shizuku service",
+                        summary = when {
+                            shizukuOk -> "Connected and authorized (non-root shell ready)"
+                            binder -> "Running — tap to grant permission"
+                            else -> "Not running — tap to open Shizuku"
+                        },
+                        symbol = "bolt",
+                        done = shizukuOk,
+                        actionLabel = if (binder) "Grant" else "Open",
+                        shape = shape,
+                        onClick = { requestShizukuPermission() },
+                    )
+                },
+                { shape ->
+                    SetupStepRow(
+                        title = "Secure settings (WRITE_SECURE_SETTINGS)",
+                        summary = if (secureOk) "Granted — required for launching desktop modes" else "Tap to auto-grant via Shizuku",
+                        symbol = "shield",
+                        done = secureOk,
+                        actionLabel = "Grant",
+                        shape = shape,
+                        onClick = { grantSecureSettingsAsync() },
+                    )
+                },
+                { shape ->
+                    SetupStepRow(
+                        title = "Display over other apps",
+                        summary = if (overlayOk) "Allowed for dock, Dual Shade, and popups" else "Tap to allow overlay windows",
+                        symbol = "desktop_windows",
+                        done = overlayOk,
+                        actionLabel = "Allow",
+                        shape = shape,
+                        onClick = {
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                            }
+                        },
+                    )
+                },
+                { shape ->
+                    SetupStepRow(
+                        title = "Notification access",
+                        summary = if (notifOk) "Connected for Dual Shade notifications & media" else "Tap to enable via Shizuku or settings",
+                        symbol = "notifications",
+                        done = notifOk,
+                        actionLabel = "Enable",
+                        shape = shape,
+                        onClick = { grantNotificationAccessAsync() },
+                    )
+                },
+                { shape ->
+                    SetupStepRow(
+                        title = "Accessibility service",
+                        summary = if (a11yOk) "Enabled for hardware keyboard shortcuts & input" else "Tap to open Android Accessibility settings",
+                        symbol = "accessibility_new",
+                        done = a11yOk,
+                        actionLabel = "Open",
+                        shape = shape,
+                        onClick = {
+                            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        },
+                    )
+                },
+            ),
+        )
+
+        OutlinedButton(
+            onClick = { showSetupWizard = true },
+            shape = RoundedCornerShape(18.dp),
+        ) {
+            Text("Run first-time setup wizard")
+        }
+    }
+
+    @Composable
+    private fun AdvancedPage(@Suppress("UNUSED_PARAMETER") revision: Int) {
+        val fPrefs = remember { flutterPrefs() }
+        var foldableAuto by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.foldable_auto", true)) }
+        var foldableLaptop by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.foldable_laptop_mode", false)) }
+        var forceLaptop by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.experimental_force_laptop_mode", false)) }
+        var samsungDesktop by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.experimental_samsung_desktop_settings", false)) }
+
         val dm = resources.displayMetrics
         val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
         val version = pkgInfo?.versionName ?: "dev"
+
+        BookGroup(
+            title = "Foldables & experimental",
+            rows = listOf(
+                { shape ->
+                    BookSwitchItem(
+                        title = "Foldable auto-profile",
+                        summary = "Automatically adapt desktop layout when folding/unfolding",
+                        symbol = "devices_fold",
+                        checked = foldableAuto,
+                        onChange = {
+                            foldableAuto = it
+                            fPrefs.edit().putBoolean("flutter.foldable_auto", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Foldable laptop mode",
+                        summary = "Show virtual keyboard & trackpad on the lower half",
+                        symbol = "laptop",
+                        checked = foldableLaptop,
+                        onChange = {
+                            foldableLaptop = it
+                            fPrefs.edit().putBoolean("flutter.foldable_laptop_mode", it).apply()
+                            MirrorService.updateLaptopModeEnabled(it)
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Force laptop mode",
+                        summary = "Allow laptop overlay mode even on non-foldable devices",
+                        symbol = "science",
+                        checked = forceLaptop,
+                        onChange = {
+                            forceLaptop = it
+                            fPrefs.edit().putBoolean("flutter.experimental_force_laptop_mode", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+                { shape ->
+                    BookSwitchItem(
+                        title = "Samsung desktop settings",
+                        summary = "Enable experimental Samsung DeX integration options",
+                        symbol = "settings",
+                        checked = samsungDesktop,
+                        onChange = {
+                            samsungDesktop = it
+                            fPrefs.edit().putBoolean("flutter.experimental_samsung_desktop_settings", it).apply()
+                        },
+                        shape = shape,
+                    )
+                },
+            ),
+        )
+
+        BookGroup(
+            title = "Recovery & external display",
+            rows = listOf(
+                { shape ->
+                    BookListItem(
+                        title = "Restore phone navigation",
+                        summary = "Reset Android navigation bar and system gestures if stuck",
+                        symbol = "refresh",
+                        shape = shape,
+                        onClick = {
+                            MirrorService.restorePhoneNavigation(this)
+                            statusMessage = "Phone navigation restored."
+                        },
+                    ) {}
+                },
+                { shape ->
+                    BookListItem(
+                        title = "Wireless display settings",
+                        summary = "Open Android Cast / Smart View settings",
+                        symbol = "cast",
+                        shape = shape,
+                        onClick = {
+                            runCatching { startActivity(Intent(Settings.ACTION_CAST_SETTINGS)) }
+                                .onFailure { statusMessage = "Wireless display settings not available on this device." }
+                        },
+                    ) {}
+                },
+            ),
+        )
 
         BookGroup(
             title = "Device & build",
@@ -785,13 +2140,5 @@ class VdexComposeActivity : ComponentActivity() {
                 },
             ),
         )
-
-        OutlinedButton(
-            onClick = {
-                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            },
-        ) {
-            Text("Open legacy Flutter interface")
-        }
     }
 }

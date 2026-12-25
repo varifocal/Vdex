@@ -24,6 +24,8 @@ import android.graphics.BitmapFactory
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
+import androidx.compose.ui.graphics.toArgb
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.ColorDrawable
@@ -292,20 +294,41 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             val enabled = services.any {
                 ComponentName.unflattenFromString(it)?.flattenToString() == component
             }
-            if (BuildConfig.DISTRIBUTION_CHANNEL == "github") {
+            val hasWriteSecure = context.checkSelfPermission(
+                android.Manifest.permission.WRITE_SECURE_SETTINGS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (BuildConfig.DISTRIBUTION_CHANNEL == "github" && hasWriteSecure) {
                 pendingStartResult?.invoke(Result.failure(IllegalStateException(moe.n4tsu.dextop.localText("uiADextopStartIsAlreadyInProgress"))))
                 pendingStartResult = completion
                 pending = Config(width, height, density, secure, effectiveDecorations, autoOnly, forceFreeform)
                 pendingAutoSurface = autoSurface?.takeIf { autoOnly }
                 services.add(component)
-                if (instance == null && enabled) {
-                    val withoutDextop = services.filterNot { it == component }
-                    Settings.Secure.putString(
-                        context.contentResolver,
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                        withoutDextop.joinToString(":")
-                    )
-                    Handler(Looper.getMainLooper()).postDelayed({
+                val wrote = runCatching {
+                    if (instance == null && enabled) {
+                        val withoutDextop = services.filterNot { it == component }
+                        Settings.Secure.putString(
+                            context.contentResolver,
+                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                            withoutDextop.joinToString(":")
+                        )
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            runCatching {
+                                Settings.Secure.putString(
+                                    context.contentResolver,
+                                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                                    services.joinToString(":")
+                                )
+                                Settings.Secure.putInt(
+                                    context.contentResolver,
+                                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                                    1
+                                )
+                            }.onFailure { err ->
+                                pendingStartResult?.invoke(Result.failure(err))
+                                pendingStartResult = null
+                            }
+                        }, 180L)
+                    } else {
                         Settings.Secure.putString(
                             context.contentResolver,
                             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
@@ -316,19 +339,15 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                             Settings.Secure.ACCESSIBILITY_ENABLED,
                             1
                         )
-                    }, 180L)
-                } else {
-                    Settings.Secure.putString(
-                        context.contentResolver,
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                        services.joinToString(":")
-                    )
-                    Settings.Secure.putInt(
-                        context.contentResolver,
-                        Settings.Secure.ACCESSIBILITY_ENABLED,
-                        1
-                    )
-                    instance?.start(pending!!)
+                        instance?.start(pending!!)
+                    }
+                }
+                if (wrote.isFailure) {
+                    val err = wrote.exceptionOrNull()!!
+                    pendingStartResult = null
+                    pending = null
+                    pendingAutoSurface = null
+                    completion(Result.failure(err))
                 }
                 return
             }
@@ -7996,19 +8015,44 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         return targetWidth >= targetHeight
     }
 
+
+    private data class PlasmaMenuPalette(
+        val surfaceContainer: Int,
+        val surfaceContainerHigh: Int,
+        val outlineHairline: Int,
+        val onSurface: Int,
+        val onSurfaceVariant: Int,
+        val primaryContainer: Int,
+        val onPrimaryContainer: Int,
+        val errorContainer: Int,
+        val onErrorContainer: Int,
+    )
+
+    private fun plasmaMenuPalette(): PlasmaMenuPalette {
+        val settings = moe.n4tsu.dextop.plasma.PlasmaSettings.load(this)
+        val dark = moe.n4tsu.dextop.plasma.BookTheme.dark(this, settings)
+        val scheme = moe.n4tsu.dextop.plasma.BookTheme.scheme(this, dark)
+        return PlasmaMenuPalette(
+            surfaceContainer = scheme.surfaceContainer.toArgb(),
+            surfaceContainerHigh = scheme.surfaceContainerHigh.toArgb(),
+            outlineHairline = scheme.outlineVariant.copy(alpha = 0.45f).toArgb(),
+            onSurface = scheme.onSurface.toArgb(),
+            onSurfaceVariant = scheme.onSurfaceVariant.toArgb(),
+            primaryContainer = scheme.primaryContainer.toArgb(),
+            onPrimaryContainer = scheme.onPrimaryContainer.toArgb(),
+            errorContainer = scheme.errorContainer.toArgb(),
+            onErrorContainer = scheme.onErrorContainer.toArgb(),
+        )
+    }
+
     private fun buildMenu(): LinearLayout {
-        val surfaceBg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { getColor(android.R.color.system_neutral1_900) }.getOrDefault(Color.rgb(29, 27, 32))
-        } else Color.rgb(29, 27, 32)
-        val borderColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { getColor(android.R.color.system_neutral2_600) }.getOrDefault(Color.rgb(73, 69, 79))
-        } else Color.rgb(73, 69, 79)
+        val p = plasmaMenuPalette()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = GradientDrawable().apply {
-                setColor(surfaceBg)
+                setColor(p.surfaceContainer)
                 cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), borderColor)
+                setStroke(dp(1), p.outlineHairline)
             }
             elevation = 0f
             visibility = View.GONE
@@ -10773,32 +10817,41 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         action: String? = null,
         actionTag: String? = null,
         onAction: (() -> Unit)? = null
-    ): View =
-        LinearLayout(this).apply {
+    ): View {
+        val p = plasmaMenuPalette()
+        return LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
             addView(TextView(this@MirrorService).apply {
                 text = title
-                textSize = 22f
-                setTextColor(Color.rgb(230, 225, 229))
+                textSize = 21f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(p.onSurface)
                 gravity = Gravity.CENTER_VERTICAL
-            }, LinearLayout.LayoutParams(0, dp(54), 1f))
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
             if (action != null) addView(
                 TextView(this@MirrorService).apply {
                     text = action
-                    textSize = if (actionTag == "workspace_toggle") 28f else 14f
+                    textSize = if (actionTag == "workspace_toggle") 22f else 13.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     gravity = Gravity.CENTER
-                    setTextColor(Color.rgb(208, 188, 255))
+                    setTextColor(p.onPrimaryContainer)
+                    background = GradientDrawable().apply {
+                        setColor(p.primaryContainer)
+                        cornerRadius = dp(16).toFloat()
+                    }
                     tag = actionTag
                     if (actionTag == "workspace_toggle") {
                         contentDescription = NativeStrings.text("nativeExpandWorkspace")
                     }
                     setOnClickListener { onAction?.invoke() }
                 }, LinearLayout.LayoutParams(
-                    if (actionTag == "workspace_toggle") dp(52) else dp(64),
-                    dp(52)
+                    if (actionTag == "workspace_toggle") dp(42) else dp(64),
+                    dp(40)
                 )
             )
         }
+    }
 
     private fun animateMenuResize(panel: LinearLayout) {
         if (!panel.isLaidOut) return
@@ -10819,18 +10872,24 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         label: String,
         destructive: Boolean = false,
         action: () -> Unit
-    ): TextView =
-        TextView(this).apply {
+    ): TextView {
+        val p = plasmaMenuPalette()
+        val fg = if (destructive) p.onErrorContainer else p.onSurface
+        val bg = if (destructive) p.errorContainer else p.surfaceContainerHigh
+        return TextView(this).apply {
             text = label
-            textSize = 15f
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(16), 0)
             setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+            compoundDrawableTintList = ColorStateList.valueOf(fg)
             compoundDrawablePadding = dp(14)
-            setTextColor(if (destructive) Color.rgb(255, 180, 171) else Color.rgb(230, 225, 229))
+            setTextColor(fg)
             background = GradientDrawable().apply {
-                setColor(if (destructive) Color.rgb(73, 37, 35) else Color.rgb(50, 47, 55))
-                cornerRadius = dp(16).toFloat()
+                setColor(bg)
+                setStroke(dp(1), p.outlineHairline)
+                cornerRadius = dp(18).toFloat()
             }
             isClickable = true
             isFocusable = true
@@ -10841,19 +10900,24 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 }.start()
             }
         }.also { it.layoutParams = LinearLayout.LayoutParams(-1, dp(50)).apply { bottomMargin = dp(8) } }
+    }
 
-    private fun choiceButton(label: String, selected: Boolean, action: () -> Unit): TextView =
-        TextView(this).apply {
+    private fun choiceButton(label: String, selected: Boolean, action: () -> Unit): TextView {
+        val p = plasmaMenuPalette()
+        return TextView(this).apply {
             text = label
             textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
-            setTextColor(if (selected) Color.rgb(45, 38, 52) else Color.rgb(230, 225, 229))
+            setTextColor(if (selected) p.onPrimaryContainer else p.onSurface)
             background = GradientDrawable().apply {
-                setColor(if (selected) Color.rgb(232, 222, 248) else Color.rgb(50, 47, 55))
-                cornerRadius = dp(14).toFloat()
+                setColor(if (selected) p.primaryContainer else p.surfaceContainerHigh)
+                if (!selected) setStroke(dp(1), p.outlineHairline)
+                cornerRadius = dp(18).toFloat()
             }
             setOnClickListener { action() }
         }
+    }
 
     private fun numberField(value: String, label: String): EditText = EditText(this).apply {
         setText(value)
@@ -10867,12 +10931,13 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         setSelectAllOnFocus(false)
         textSize = 14f
         gravity = Gravity.CENTER
-        setTextColor(Color.rgb(230, 225, 229))
-        setHintTextColor(Color.rgb(147, 143, 153))
+        val p = plasmaMenuPalette()
+        setTextColor(p.onSurface)
+        setHintTextColor(p.onSurfaceVariant)
         background = GradientDrawable().apply {
-            setColor(Color.rgb(50, 47, 55))
-            setStroke(dp(1), Color.rgb(147, 143, 153))
-            cornerRadius = dp(14).toFloat()
+            setColor(p.surfaceContainerHigh)
+            setStroke(dp(1), p.outlineHairline)
+            cornerRadius = dp(16).toFloat()
         }
         isFocusableInTouchMode = true
         setOnFocusChangeListener { view, hasFocus ->

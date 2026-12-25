@@ -99,6 +99,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -232,6 +233,10 @@ internal class BookUi(
     var launcherQuery by mutableStateOf("")
     /** The panel open now (quick, notifications, clock, media), to light its status-bar button. */
     var openPanel by mutableStateOf<String?>(null)
+    private var panelAttachedSpan by mutableStateOf<Pair<Float, Float>?>(null)
+    private var hoverPreviewAttachedSpan by mutableStateOf<Pair<Float, Float>?>(null)
+    private var volumeOsdAttachedSpan by mutableStateOf<Pair<Float, Float>?>(null)
+    private var toastAttachedSpan by mutableStateOf<Pair<Float, Float>?>(null)
     private var dnd by mutableStateOf(false)
     private var alwaysShowTaskbar by mutableStateOf(BookStore.flag(context, BookStore.ALWAYS_SHOW_TASKBAR, true))
     private var desktopIcons by mutableStateOf(BookStore.flag(context, BookStore.DESKTOP_ICONS, true))
@@ -923,8 +928,14 @@ internal class BookUi(
 
     /** Side/top margin for popups while keeping the bottom edge flush with the taskbar. */
     @Composable
-    private fun DockAttached(content: @Composable () -> Unit) =
-        Box(Modifier.padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = PANEL_SHADOW, bottom = 0.dp)) { content() }
+    private fun DockAttached(content: @Composable () -> Unit) {
+        DisposableEffect(Unit) {
+            onDispose { panelAttachedSpan = null }
+        }
+        CompositionLocalProvider(LocalAttachedSpanReporter provides { span -> panelAttachedSpan = span }) {
+            Box(Modifier.padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = PANEL_SHADOW, bottom = 0.dp)) { content() }
+        }
+    }
 
     val panelShadowPx: Int get() = (PANEL_SHADOW.value * density).toInt()
 
@@ -1161,15 +1172,13 @@ internal class BookUi(
             RoundedCornerShape(22.dp)
         }
 
+        val t = entrance.value
         Row(
-            modifier = Modifier.graphicsLayer {
-                val t = entrance.value
-                alpha = t
-                if (attachedTop) {
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
-                    scaleX = 0.96f + 0.04f * t
-                    scaleY = 0.78f + 0.22f * t
-                } else {
+            modifier = if (attachedTop) {
+                Modifier.borderGrowReveal(progress = t, fromBottom = false)
+            } else {
+                Modifier.graphicsLayer {
+                    alpha = t
                     val s = 0.94f + 0.06f * t
                     scaleX = s
                     scaleY = s
@@ -1311,6 +1320,13 @@ internal class BookUi(
             }
             val activeDockH = (if (taskbarCompact) DOCK_COMPACT else DOCK) + (if (dockFloating) 10.dp else 0.dp)
             hoverPreview?.let { (entry, anchor, previews) ->
+                val previewEntrance = remember(entry.packageName) { Animatable(0f) }
+                LaunchedEffect(entry.packageName) {
+                    previewEntrance.animateTo(1f, tween(200, easing = AospEasings.EmphasizedDecelerate))
+                }
+                DisposableEffect(entry.packageName) {
+                    onDispose { hoverPreviewAttachedSpan = null }
+                }
                 var cardWidthPx by remember(entry.packageName, previews.size) { mutableIntStateOf(0) }
                 val screenW = with(px) { context.resources.displayMetrics.widthPixels }
                 val leftPx = (anchor.centerX() - cardWidthPx / 2f).roundToInt()
@@ -1320,7 +1336,11 @@ internal class BookUi(
                         .align(Alignment.BottomStart)
                         .padding(bottom = activeDockH)
                         .offset { IntOffset(leftPx, 0) }
+                        .borderGrowReveal(progress = previewEntrance.value, fromBottom = true)
                         .onGloballyPositioned { cardWidthPx = it.size.width }
+                        .onScreen { rect ->
+                            if (!rect.isEmpty) hoverPreviewAttachedSpan = rect.left to rect.right
+                        }
                         .dockAttachedBorder(22.dp, colors.outlineVariant.copy(alpha = 0.45f))
                         .pointerButtons(onHover = { inside ->
                             hoverPreviewOverCard = inside
@@ -1441,9 +1461,16 @@ internal class BookUi(
                     spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
                     label = "aosp-vol-osd",
                 )
+                DisposableEffect(Unit) {
+                    onDispose { volumeOsdAttachedSpan = null }
+                }
                 // Taskbar-attached AOSP Volume OSD growing continuously from the taskbar top edge
                 Surface(
-                    modifier = Modifier.dockAttachedBorder(24.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .onScreen { rect ->
+                            if (!rect.isEmpty) volumeOsdAttachedSpan = rect.left to rect.right
+                        }
+                        .dockAttachedBorder(24.dp, colors.outlineVariant.copy(alpha = 0.45f)),
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                     color = colors.surfaceContainer,
                     tonalElevation = 4.dp,
@@ -1745,21 +1772,30 @@ internal class BookUi(
             val showToast = (toast != null || clip != null) && openPanel != "quick" && openPanel != "notifications"
             AnimatedVisibility(
                 visible = showToast,
-                enter = fadeIn(spring(dampingRatio = 1.0f, stiffness = 1400f)) +
-                    slideInVertically(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS)) { it / 2 } +
-                    scaleIn(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS), initialScale = 0.92f),
-                exit = fadeOut(tween(180)) +
-                    slideOutVertically(tween(200)) { it / 3 } +
-                    scaleOut(tween(180), targetScale = 0.95f),
+                enter = fadeIn(tween(140)) +
+                    androidx.compose.animation.expandVertically(
+                        expandFrom = Alignment.Bottom,
+                        animationSpec = tween(230, easing = AospEasings.EmphasizedDecelerate),
+                    ),
+                exit = fadeOut(tween(130)) +
+                    androidx.compose.animation.shrinkVertically(
+                        shrinkTowards = Alignment.Bottom,
+                        animationSpec = tween(170, easing = AospEasings.EmphasizedAccelerate),
+                    ),
             ) {
+                DisposableEffect(Unit) {
+                    onDispose { toastAttachedSpan = null }
+                }
+                val toastShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
                 if (clip != null) {
                     Row(
                         modifier = Modifier
-                            .padding(end = 16.dp, bottom = 8.dp)
+                            .padding(end = 16.dp, bottom = 0.dp)
                             .widthIn(min = 210.dp, max = 340.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(colors.surfaceContainerHigh)
-                            .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                            .clip(toastShape)
+                            .background(colors.surfaceContainer)
+                            .onScreen { rect -> if (!rect.isEmpty) toastAttachedSpan = rect.left to rect.right }
+                            .dockAttachedBorder(24.dp, colors.outlineVariant.copy(alpha = 0.45f))
                             .clickable {
                                 handler.removeCallbacks(hideClipboardToast)
                                 clipboardToast = null
@@ -1796,11 +1832,12 @@ internal class BookUi(
                 } else toast?.let { item ->
                     Row(
                         modifier = Modifier
-                            .padding(end = 16.dp, bottom = 8.dp)
+                            .padding(end = 16.dp, bottom = 0.dp)
                             .widthIn(min = 240.dp, max = 360.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(colors.surfaceContainerHigh)
-                            .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                            .clip(toastShape)
+                            .background(colors.surfaceContainer)
+                            .onScreen { rect -> if (!rect.isEmpty) toastAttachedSpan = rect.left to rect.right }
+                            .dockAttachedBorder(24.dp, colors.outlineVariant.copy(alpha = 0.45f))
                             .clickable {
                                 handler.removeCallbacks(hideToast)
                                 toastNotification = null
@@ -1870,11 +1907,53 @@ internal class BookUi(
             contentAlignment = contentAlign,
         ) {
             if (hairlineAlpha > 0.01f) {
-                HorizontalDivider(
-                    Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                    thickness = 1.dp,
-                    color = colors.outlineVariant.copy(alpha = hairlineAlpha),
-                )
+                var dockLeftPx by remember { mutableFloatStateOf(0f) }
+                val activeGaps = buildList {
+                    if (openPanel != null) panelAttachedSpan?.let { add(it) }
+                    if (launcherOpen && !launcherBounds.isEmpty) add(launcherBounds.left to launcherBounds.right)
+                    if (hoverPreview != null) hoverPreviewAttachedSpan?.let { add(it) }
+                    if (volume != null) volumeOsdAttachedSpan?.let { add(it) }
+                    if (showToast) toastAttachedSpan?.let { add(it) }
+                }
+                val hairlineColor = colors.outlineVariant.copy(alpha = hairlineAlpha)
+                androidx.compose.foundation.Canvas(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .onScreen { dockLeftPx = it.left },
+                ) {
+                    val strokeW = 1.dp.toPx()
+                    val y = strokeW / 2f
+                    val inset = strokeW * 0.5f
+                    val intervals = activeGaps
+                        .map { (l, r) ->
+                            (l - dockLeftPx + inset).coerceIn(0f, size.width) to
+                                (r - dockLeftPx - inset).coerceIn(0f, size.width)
+                        }
+                        .filter { (l, r) -> r > l + 1f }
+                        .sortedBy { it.first }
+                    var cursor = 0f
+                    for ((gapStart, gapEnd) in intervals) {
+                        if (gapStart > cursor) {
+                            drawLine(
+                                color = hairlineColor,
+                                start = androidx.compose.ui.geometry.Offset(cursor, y),
+                                end = androidx.compose.ui.geometry.Offset(gapStart, y),
+                                strokeWidth = strokeW,
+                            )
+                        }
+                        cursor = maxOf(cursor, gapEnd)
+                    }
+                    if (cursor < size.width) {
+                        drawLine(
+                            color = hairlineColor,
+                            start = androidx.compose.ui.geometry.Offset(cursor, y),
+                            end = androidx.compose.ui.geometry.Offset(size.width, y),
+                            strokeWidth = strokeW,
+                        )
+                    }
+                }
             }
             Row(
                 Modifier.padding(start = 20.dp, end = 14.dp),
@@ -2216,9 +2295,16 @@ internal class BookUi(
             else minOf(540.dp, availableWidth * .86f)
         val launcherWidth by animateDpAsState(targetWidth,
             MaterialTheme.motionScheme.defaultSpatialSpec(), label = "launcher-width")
+        val launcherEntrance = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            launcherEntrance.animateTo(1f, tween(270, easing = AospEasings.EmphasizedDecelerate))
+        }
+        val launcherT = launcherEntrance.value
+        val launcherContentAlpha = ((launcherT - 0.14f) / 0.86f).coerceIn(0f, 1f)
         Box(Modifier.padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = PANEL_SHADOW, bottom = 0.dp).alpha(fade)) {
             Surface(
                 modifier = Modifier.width(launcherWidth.coerceAtLeast(0.dp)).height((launcherHeightDp.dp - PANEL_SHADOW).coerceAtLeast(0.dp))
+                    .borderGrowReveal(progress = launcherT, fromBottom = true)
                     .dockAttachedBorder(28.dp, colors.outlineVariant.copy(alpha = 0.45f))
                     .blockPointer()
                     .onScreen { launcherBounds = it },
@@ -2227,7 +2313,7 @@ internal class BookUi(
                 tonalElevation = 4.dp,
                 shadowElevation = 0.dp,
             ) {
-                Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().graphicsLayer { alpha = launcherContentAlpha }) {
                     // Top Search + Expand Bar
                     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

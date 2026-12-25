@@ -81,7 +81,9 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
@@ -121,22 +123,25 @@ import java.util.Date
  * Taskbar-attached panel surface: flat bottom edge flush with the taskbar, open-bottom continuous
  * outline, and bottom-anchored upward expansion so the menu grows directly out of the taskbar.
  */
+/** Reports the screen-space horizontal [left, right] span of a taskbar-attached panel to Dock(). */
+internal val LocalAttachedSpanReporter = compositionLocalOf<((Pair<Float, Float>) -> Unit)?> { null }
+
 @Composable
 internal fun BookPanelSurface(width: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        entrance.animateTo(1f, tween(230, easing = AospEasings.EmphasizedDecelerate))
+        entrance.animateTo(1f, tween(250, easing = AospEasings.EmphasizedDecelerate))
     }
+    val reportSpan = LocalAttachedSpanReporter.current
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val t = entrance.value
+    val contentAlpha = ((t - 0.12f) / 0.88f).coerceIn(0f, 1f)
     Surface(
         modifier
             .width(width)
-            .graphicsLayer {
-                val t = entrance.value
-                alpha = t
-                transformOrigin = TransformOrigin(0.5f, 1f)
-                scaleX = 0.96f + 0.04f * t
-                scaleY = 0.80f + 0.20f * t
+            .borderGrowReveal(progress = t, fromBottom = true)
+            .onScreen { rect ->
+                if (!rect.isEmpty) reportSpan?.invoke(rect.left to rect.right)
             }
             .dockAttachedBorder(28.dp, borderColor)
             .blockPointer(),
@@ -144,7 +149,11 @@ internal fun BookPanelSurface(width: Dp, modifier: Modifier = Modifier, content:
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 4.dp,
         shadowElevation = 0.dp,
-    ) { content() }
+    ) {
+        Box(Modifier.graphicsLayer { alpha = contentAlpha }) {
+            content()
+        }
+    }
 }
 
 /** Network state and the Wi-Fi list, shared by the quick settings and the Settings app. */
