@@ -646,9 +646,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                 val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
                                 val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
                                 val charging = plugged != 0 || status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL
-                                val pct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else power?.level ?: 0
+                                val levelFrac = if (level >= 0) (level.toFloat() / scale.toFloat()).coerceIn(0f, 1f) else power?.level ?: 0f
                                 power?.let { cur ->
-                                    power = cur.copy(level = pct, charging = charging)
+                                    power = cur.copy(level = levelFrac, charging = charging)
                                 }
                             } else {
                                 val pluggedNow = action == Intent.ACTION_POWER_CONNECTED
