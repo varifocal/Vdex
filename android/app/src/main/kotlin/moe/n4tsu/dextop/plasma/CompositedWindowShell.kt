@@ -963,19 +963,18 @@ internal abstract class CompositedWindowShell(
         windowsLayer.addView(window.view, params)
         window.view.x = (frame.left - grip).toFloat()
         window.view.y = (frame.top - grip).toFloat()
-        // GPU transform app-open animation (no .withLayer() offscreen FBO copy on TextureView).
-        val openDur = settings.duration(if (book) 190L else 150L)
+        // Windows 11 DWM-style in-place open: crisp centered 0.95 -> 1.0 scale + fade (150ms).
+        val openDur = settings.duration(150L)
         if (openDur > 0L && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            val liftPx = dp(18).toFloat()
+            window.view.pivotX = (frame.width() + grip * 2) / 2f
+            window.view.pivotY = (frame.height() + grip * 2) / 2f
             window.view.alpha = 0f
-            window.view.scaleX = 0.93f
-            window.view.scaleY = 0.93f
-            window.view.y = (frame.top - grip).toFloat() + liftPx
+            window.view.scaleX = 0.95f
+            window.view.scaleY = 0.95f
             window.view.animate()
                 .alpha(1f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .y((frame.top - grip).toFloat())
                 .setDuration(openDur)
                 .setInterpolator(AospMotion.VIEW_EMPHASIZED_DECELERATE)
                 .start()
@@ -1248,12 +1247,28 @@ internal abstract class CompositedWindowShell(
             autoUi?.updateTasks()
             if (workspace.primary==null) autoUi?.showHome()
         }
-        if (activeId == window.id) activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
-        window.view.animate().alpha(0f).scaleX(if (book) .92f else .85f).scaleY(if (book) .92f else .85f)
-            .setDuration(settings.duration(if (book) 160L else PlasmaTheme.LONG_MS))
-            .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_ACCELERATE else PlasmaTheme.inCubic)
-            .withEndAction { removeWindowView(window) }
-            .start()
+        if (activeId == window.id) {
+            val nextTop = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }
+            activeId = nextTop?.id ?: -1
+            windows.forEach { it.view.refreshElevation(it.id == activeId) }
+            if (nextTop != null) {
+                applyWindowZOrder()
+                focusWindowDisplay(nextTop)
+            }
+        }
+        val closeDur = settings.duration(130L)
+        if (closeDur <= 0L || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            removeWindowView(window)
+        } else {
+            window.view.pivotX = window.view.width / 2f
+            window.view.pivotY = window.view.height / 2f
+            window.view.animate().cancel()
+            window.view.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f)
+                .setDuration(closeDur)
+                .setInterpolator(AospMotion.VIEW_EMPHASIZED_ACCELERATE)
+                .withEndAction { removeWindowView(window) }
+                .start()
+        }
         updatePanelFloat()
         invalidateDesktopPanel()
     }
@@ -2288,7 +2303,7 @@ internal abstract class CompositedWindowShell(
         frameAnimators.remove(window.id)?.cancel()
         val view = window.view
         view.animate().cancel()
-        val duration = settings.duration(if (book) 220L else PlasmaTheme.LONG_MS)
+        val duration = settings.duration(170L)
         if (duration <= 0L || from.isEmpty || to.isEmpty || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
             view.scaleX = 1f
             view.scaleY = 1f
@@ -2673,40 +2688,52 @@ internal abstract class CompositedWindowShell(
             if (window.minimized) {
                 view.visibility = View.GONE
                 view.alpha = 0f
+                view.scaleX = 1f
+                view.scaleY = 1f
+                view.x = (window.frame.left - grip).toFloat()
+                view.y = (window.frame.top - grip).toFloat()
                 suspendHiddenDisplay(window)
             }
         }
         minimizeEndRunnables.remove(window.id)?.let(handler::removeCallbacks)
-        val dur = settings.duration(if (book) 180L else PlasmaTheme.LONG_MS)
+        // Windows 11 DWM-style minimize: fast 160ms short glide toward taskbar + 0.78 scale + fade.
+        val dur = settings.duration(160L)
         if (dur <= 0L || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
             finishMinimize()
         } else {
             val (targetX, targetY) = minimizeAnchor(window)
-            view.pivotX = 0f
-            view.pivotY = 0f
-            val scale = MINIMIZED_SCALE
+            val baseX = (window.frame.left - grip).toFloat()
+            val baseY = (window.frame.top - grip).toFloat()
+            val driftX = ((targetX - (baseX + view.width / 2f)) * 0.22f).coerceIn(-dp(140).toFloat(), dp(140).toFloat())
+            val driftY = ((targetY - (baseY + view.height / 2f)) * 0.22f).coerceIn(dp(24).toFloat(), dp(96).toFloat())
+            view.pivotX = view.width / 2f
+            view.pivotY = view.height / 2f
             val failsafe = Runnable {
                 minimizeEndRunnables.remove(window.id)
                 finishMinimize()
             }
             minimizeEndRunnables[window.id] = failsafe
             view.animate()
-                .x(targetX - view.width * scale / 2f)
-                .y(targetY - view.height * scale / 2f)
-                .scaleX(scale).scaleY(scale).alpha(0f)
+                .x(baseX + driftX)
+                .y(baseY + driftY)
+                .scaleX(0.78f).scaleY(0.78f).alpha(0f)
                 .setDuration(dur)
-                .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_ACCELERATE else PlasmaTheme.inOutCubic)
+                .setInterpolator(AospMotion.VIEW_EMPHASIZED_ACCELERATE)
                 .withEndAction {
                     minimizeEndRunnables.remove(window.id)?.let(handler::removeCallbacks)
                     finishMinimize()
                 }
                 .start()
-            // Failsafe in case the animation is cancelled before withEndAction fires.
-            handler.postDelayed(failsafe, dur + 50L)
+            handler.postDelayed(failsafe, dur + 40L)
         }
         if (activeId == window.id) {
-            activeId = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }?.id ?: -1
+            val nextTop = windows.filter { isShown(it) }.maxByOrNull { it.lastActivated }
+            activeId = nextTop?.id ?: -1
             windows.forEach { it.view.refreshElevation(it.id == activeId) }
+            if (nextTop != null) {
+                applyWindowZOrder()
+                focusWindowDisplay(nextTop)
+            }
         }
         updatePanelFloat(force = true)
         invalidateDesktopPanel()
@@ -2747,41 +2774,65 @@ internal abstract class CompositedWindowShell(
 
     private fun restoreFromMinimize(window: V2Window) {
         minimizeEndRunnables.remove(window.id)?.let(handler::removeCallbacks)
+        bookFrameAnimators.remove(window.id)?.cancel()
+        frameAnimators.remove(window.id)?.cancel()
         window.minimized = false
-        focusedInputDisplayId = -1
-        resumeVisibleDisplay(window)
+        occludedDisplayWindows.remove(window.id)
+        peeking = false
         if (!window.onAllDesktops && window.desktop != currentDesktop) switchDesktop(window.desktop)
+        // Unconditionally promote to top of Z-order, elevate, reattach display surface, and focus.
+        activeId = window.id
+        focusedInputDisplayId = -1
+        window.lastActivated = SystemClock.uptimeMillis()
+        resumeVisibleDisplay(window)
         val view = window.view
         view.animate().cancel()
-        // It grows out of its taskbar icon, wherever the icon is now.
-        val (fromX, fromY) = minimizeAnchor(window)
-        view.pivotX = 0f
-        view.pivotY = 0f
-        if (view.visibility != View.VISIBLE || view.alpha == 0f) {
-            view.scaleX = MINIMIZED_SCALE
-            view.scaleY = MINIMIZED_SCALE
-            view.x = fromX - view.width * MINIMIZED_SCALE / 2f
-            view.y = fromY - view.height * MINIMIZED_SCALE / 2f
-            view.alpha = 0f
-        }
+        val targetX = (window.frame.left - grip).toFloat()
+        val targetY = (window.frame.top - grip).toFloat()
         view.visibility = View.VISIBLE
+        applyWindowZOrder()
         view.bringToFront()
-        val dur = settings.duration(if (book) 210L else PlasmaTheme.LONG_MS)
+        windows.forEach { it.view.refreshElevation(it.id == activeId) }
+        cancelHeldKeyRepeat()
+        focusWindowDisplay(window)
+        // Windows 11 DWM-style restore: crisp 170ms upward glide + 0.88 -> 1.0 scale + fade.
+        val dur = settings.duration(170L)
         if (dur <= 0L || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            view.x = (window.frame.left - grip).toFloat()
-            view.y = (window.frame.top - grip).toFloat()
+            view.x = targetX
+            view.y = targetY
             view.scaleX = 1f
             view.scaleY = 1f
             view.alpha = 1f
         } else {
+            val (anchorX, _) = minimizeAnchor(window)
+            val driftX = ((anchorX - (targetX + view.width / 2f)) * 0.16f).coerceIn(-dp(96).toFloat(), dp(96).toFloat())
+            view.pivotX = view.width / 2f
+            view.pivotY = view.height / 2f
+            view.x = targetX + driftX
+            view.y = targetY + dp(36).toFloat()
+            view.scaleX = 0.88f
+            view.scaleY = 0.88f
+            view.alpha = 0f
             view.animate()
-                .x((window.frame.left - grip).toFloat()).y((window.frame.top - grip).toFloat())
+                .x(targetX).y(targetY)
                 .scaleX(1f).scaleY(1f).alpha(1f)
                 .setDuration(dur)
-                .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_DECELERATE else PlasmaTheme.outCubic)
+                .setInterpolator(AospMotion.VIEW_EMPHASIZED_DECELERATE)
+                .withEndAction {
+                    if (!window.minimized && !window.closing) {
+                        view.x = targetX
+                        view.y = targetY
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.alpha = 1f
+                        updateOccludedDisplays()
+                    }
+                }
                 .start()
         }
-        activate(window)
+        updatePanelFloat()
+        invalidateDesktopPanel()
+        if (autoMode) { layoutAutoWorkspace(); autoUi?.updateTasks() }
     }
 
     override fun close(window: V2Window) {

@@ -2231,7 +2231,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (cls.contains("Usb", ignoreCase = true) || pkg.contains("usb", ignoreCase = true)) return true
         if (pkg == "com.android.permissioncontroller" ||
             pkg == "com.google.android.permissioncontroller" ||
-            pkg == "com.samsung.android.permissioncontroller"
+            pkg == "com.samsung.android.permissioncontroller" ||
+            pkg == "com.samsung.android.app.smartcapture" ||
+            pkg == "com.sec.android.app.smartcapture" ||
+            pkg == "com.samsung.android.packageinstaller"
         ) return true
         if (pkg == SYSTEM_UI_PACKAGE) {
             return cls.contains("Permission", ignoreCase = true) ||
@@ -2245,9 +2248,80 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             return cls.contains("Dialog", ignoreCase = true) ||
                 cls.contains("Permission", ignoreCase = true) ||
                 cls.contains("Confirm", ignoreCase = true) ||
-                cls.contains("Install", ignoreCase = true)
+                cls.contains("Install", ignoreCase = true) ||
+                cls.contains("Chooser", ignoreCase = true) ||
+                cls.contains("Resolver", ignoreCase = true)
         }
         return false
+    }
+
+    @Volatile private var lastDisplayZeroRedirectAt = 0L
+    @Volatile private var lastDisplayZeroRedirectPkg = ""
+
+    private fun shouldRedirectDisplayZeroWindow(pkg: String, cls: String): Boolean {
+        if (pkg.isBlank() || pkg == packageName) return false
+        if (pkg == "com.sec.android.app.launcher" || pkg == "com.android.launcher3" || pkg == "com.google.android.apps.nexuslauncher") return false
+        if (pkg.contains("inputmethod", ignoreCase = true) || pkg.contains("honeyboard", ignoreCase = true) || pkg.contains("gboard", ignoreCase = true)) return false
+        if (cls.contains("Keyguard", ignoreCase = true) || cls.contains("Recents", ignoreCase = true)) return false
+        if (pkg == SYSTEM_UI_PACKAGE) {
+            return cls.contains("MediaProjection", ignoreCase = true) ||
+                cls.contains("ScreenRecord", ignoreCase = true) ||
+                cls.contains("Permission", ignoreCase = true) ||
+                cls.contains("Dialog", ignoreCase = true) ||
+                cls.contains("Biometric", ignoreCase = true) ||
+                cls.contains("Credential", ignoreCase = true) ||
+                cls.contains("Usb", ignoreCase = true)
+        }
+        return true
+    }
+
+    /**
+     * Moves any task or system prompt that opened on Android Display 0 straight onto our active
+     * Vdex display (with a brief retry for newly-created Activity tasks). Falls back to
+     * temporarily hiding the overlay only if it is a non-Activity system window with no task.
+     */
+    private fun pullDisplayZeroTaskToVdex(pkg: String, windowClass: String, isSysDialog: Boolean) {
+        val destDisplay = targetDisplayId
+        if (!active || destDisplay <= 0 || autoOnlySession || suspendedForLockScreen || pausedForAndroid) return
+        val now = SystemClock.uptimeMillis()
+        if (pkg == lastDisplayZeroRedirectPkg && now - lastDisplayZeroRedirectAt < 250L) return
+        lastDisplayZeroRedirectPkg = pkg
+        lastDisplayZeroRedirectAt = now
+        plasmaCommandExecutor.execute {
+            val bridge = moe.n4tsu.dextop.plasma.TaskBridge(::privilegedService, logTag)
+            fun tryMove(): Boolean = runCatching {
+                val d0Tasks = bridge.tasks(Display.DEFAULT_DISPLAY)
+                val candidate = d0Tasks.firstOrNull {
+                    it.packageName == pkg &&
+                        it.activityType != moe.n4tsu.dextop.plasma.TaskBridge.ACTIVITY_TYPE_HOME
+                }
+                if (candidate != null && bridge.moveTaskToDisplay(candidate, destDisplay)) {
+                    bridge.focusDisplay(destDisplay)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            var moved = tryMove()
+            if (!moved && isSysDialog) {
+                runCatching { Thread.sleep(180L) }
+                moved = tryMove()
+            }
+            serviceMainHandler.post {
+                if (!active) return@post
+                if (moved) {
+                    Log.i(logTag, "Pulled display 0 task/prompt $pkg/$windowClass onto Vdex display=$destDisplay")
+                    plasmaShell?.onWindowsChanged()
+                } else if (isSysDialog && !suspendedForLockScreen && !hiddenForSystemDialog && !pausedForAndroid) {
+                    hiddenForSystemDialog = true
+                    serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
+                    MainActivity.notifySystemPromptActive(true, windowClass.substringAfterLast('.'))
+                    setHostOverlaysHiddenForLockScreen(true)
+                    showSystemDialogBanner()
+                    Log.i(logTag, "Temporarily hiding desktop overlay for non-movable display 0 prompt: $pkg/$windowClass")
+                }
+            }
+        }
     }
     private var screenLifecycleGeneration = 0
     private var keyguardLockObservedSinceScreenOff = false
@@ -2524,18 +2598,12 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val windowClass = event.className?.toString().orEmpty()
             val pkg = event.packageName?.toString().orEmpty()
-            if (isSystemPermissionDialog(pkg, windowClass)) {
-                // Only yield back to Android if the dialog is actually on Android's default display (0).
-                // If it is already shown on the Vdex Book desktop virtual display (displayId > 0), stay in Vdex.
-                val onAndroidDisplay = event.displayId == Display.DEFAULT_DISPLAY
-                if (onAndroidDisplay && !suspendedForLockScreen && !hiddenForSystemDialog && !pausedForAndroid) {
-                    hiddenForSystemDialog = true
-                    serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
-                    MainActivity.notifySystemPromptActive(true, windowClass.substringAfterLast('.'))
-                    setHostOverlaysHiddenForLockScreen(true)
-                    showSystemDialogBanner()
-                    Log.i(logTag, "Temporarily hiding desktop overlay for Android display 0 system dialog: $pkg/$windowClass")
-                }
+            val isSysDialog = isSystemPermissionDialog(pkg, windowClass)
+            val onAndroidDisplay = event.displayId == Display.DEFAULT_DISPLAY
+            if (onAndroidDisplay && targetDisplayId > 0 && !suspendedForLockScreen && !pausedForAndroid && !autoOnlySession &&
+                (isSysDialog || shouldRedirectDisplayZeroWindow(pkg, windowClass))
+            ) {
+                pullDisplayZeroTaskToVdex(pkg, windowClass, isSysDialog)
             } else if (hiddenForSystemDialog &&
                 pkg.isNotEmpty() &&
                 pkg != packageName &&

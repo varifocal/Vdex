@@ -42,6 +42,7 @@ internal object QuickSettingsLayout {
         "battery_saver",
         "stay_awake",
         "screenshot",
+        "screen_record",
         "calculator",
         "lock",
     )
@@ -60,6 +61,7 @@ internal object QuickSettingsLayout {
         QsTileSpec("dark_mode", 2),
         QsTileSpec("mic", 1),
         QsTileSpec("camera", 1),
+        QsTileSpec("screen_record", 1),
     )
 
     fun categoryOf(id: String): QsCategory = when (id) {
@@ -170,7 +172,8 @@ internal object QuickSettingsLayout {
             "cast", "smartview", "allsharecast" -> QsTileSpec("cast", 1)
             "mictoggle", "mic" -> QsTileSpec("mic", 1)
             "cameratoggle", "camera" -> QsTileSpec("camera", 1)
-            "screenrecord", "screenshot" -> QsTileSpec("screenshot", 1)
+            "screenrecord", "screenrecorder", "screen_record" -> QsTileSpec("screen_record", 1)
+            "screenshot" -> QsTileSpec("screenshot", 1)
             else -> null
         }
     }

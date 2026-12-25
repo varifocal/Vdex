@@ -314,6 +314,10 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private var stayAwake by mutableStateOf(false)
     private var textFeedback by mutableStateOf<Pair<String, String>?>(null)
     private var showPowerMenu by mutableStateOf(false)
+    private var screenRecording by mutableStateOf(PlasmaSystemControls.isScreenRecording())
+    private val screenRecordSync: () -> Unit = {
+        main.post { screenRecording = PlasmaSystemControls.isScreenRecording() }
+    }
     private val clearFeedbackRunnable = Runnable { textFeedback = null }
     private var oemTiles by mutableStateOf<List<PlasmaSystemControls.OemQsTile>>(emptyList())
     private var oemTileStates by mutableStateOf<Map<String, Boolean>>(emptyMap())
@@ -332,6 +336,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private val wifi = WifiState(host)
 
     init {
+        PlasmaSystemControls.addScreenRecordListener(screenRecordSync)
         // Pre-warm Quick Settings state and OEM tiles at shell startup so opening QS is instant.
         loadQuickSettings("main", showSkeleton = false)
     }
@@ -597,6 +602,19 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 host.background {
                     Thread.sleep(160)
                     host.controls.takeScreenshot()
+                }
+            })
+            put("screen_record", QsTileData(
+                symbol = if (screenRecording) "radio_button_checked" else "videocam",
+                title = "Screen record",
+                subtitle = if (screenRecording) "Recording" else "Start",
+                on = screenRecording,
+            ) {
+                val stopping = PlasmaSystemControls.isScreenRecording()
+                host.closePanel()
+                host.background {
+                    if (!stopping) Thread.sleep(200)
+                    host.controls.toggleScreenRecord()
                 }
             })
             put("lock", QsTileData("lock", "Lock screen", "Sleep", false) {

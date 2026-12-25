@@ -357,6 +357,8 @@ internal class BookUi(
             val am = context.getSystemService(AudioManager::class.java)
             am?.registerAudioRecordingCallback(audioRecordingCallback, handler)
             micInUse = am?.activeRecordingConfigurations?.any { Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !it.isClientSilenced } == true
+            PlasmaSystemControls.addScreenRecordListener(screenRecordListener)
+            screenRecording = PlasmaSystemControls.isScreenRecording()
         }
         handler.post(poll)
         refresh()
@@ -413,6 +415,7 @@ internal class BookUi(
         runCatching { context.getSystemService(ClipboardManager::class.java)?.removePrimaryClipChangedListener(clipboardListener) }
         runCatching { context.getSystemService(CameraManager::class.java)?.unregisterAvailabilityCallback(cameraAvailabilityCallback) }
         runCatching { context.getSystemService(AudioManager::class.java)?.unregisterAudioRecordingCallback(audioRecordingCallback) }
+        PlasmaSystemControls.removeScreenRecordListener(screenRecordListener)
         activeCameras.clear()
         cameraInUse = false
         micInUse = false
@@ -484,6 +487,10 @@ internal class BookUi(
     private val activeCameras = mutableSetOf<String>()
     private var cameraInUse by mutableStateOf(false)
     private var micInUse by mutableStateOf(false)
+    private var screenRecording by mutableStateOf(PlasmaSystemControls.isScreenRecording())
+    private val screenRecordListener: () -> Unit = {
+        handler.post { screenRecording = PlasmaSystemControls.isScreenRecording() }
+    }
     private val cameraAvailabilityCallback = object : CameraManager.AvailabilityCallback() {
         override fun onCameraUnavailable(cameraId: String) {
             handler.post {
@@ -1940,6 +1947,27 @@ internal class BookUi(
                 }
             }
             Spacer(Modifier.weight(1f))
+            if (screenRecording) {
+                val recTick = rememberNow(everyMs = 1_000L)
+                val elapsedSec = remember(recTick, screenRecording) {
+                    val start = PlasmaSystemControls.screenRecordingStartedAtMs()
+                    if (start > 0L) ((android.os.SystemClock.elapsedRealtime() - start) / 1000L).coerceAtLeast(0L) else 0L
+                }
+                val recLabel = remember(elapsedSec) {
+                    String.format(Locale.US, "%d:%02d", elapsedSec / 60L, elapsedSec % 60L)
+                }
+                Row(
+                    Modifier.padding(end = 6.dp).height(24.dp).clip(CircleShape)
+                        .background(Color(0xFFD93025))
+                        .clickable { host.background { host.controls.stopScreenRecord() } }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White))
+                    Text("REC $recLabel", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                }
+            }
             val media = BookLive.media
             AnimatedVisibility(liveActivity && media != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                 Row(
@@ -2268,6 +2296,20 @@ internal class BookUi(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (screenRecording) {
+                    Row(
+                        Modifier.fillMaxHeight().padding(vertical = 6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFD93025))
+                            .clickable { host.background { host.controls.stopScreenRecord() } }
+                            .padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White))
+                        Text("REC", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                    }
+                }
                 DockSystemTray(Modifier.fillMaxHeight())
                 val privacyActive = cameraInUse || micInUse
                 if (taskbarShowDesktopBtn || privacyActive) {

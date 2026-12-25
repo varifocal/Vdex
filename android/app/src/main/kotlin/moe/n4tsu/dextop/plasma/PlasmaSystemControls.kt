@@ -688,6 +688,58 @@ internal class PlasmaSystemControls(
     fun lockScreen(): Boolean =
         run("input", "keyevent", "KEYCODE_SLEEP") != null
 
+    fun isScreenRecording(): Boolean = Companion.isScreenRecording()
+
+    fun screenRecordingStartedAtMs(): Long = Companion.screenRecordingStartedAtMs()
+
+    /** Starts recording the active Vdex display via Shizuku screenrecord into Movies/Vdex Recordings. */
+    fun startScreenRecord(): Boolean {
+        if (Companion.isScreenRecording()) return true
+        val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val dir = "/sdcard/Movies/Vdex Recordings"
+        val path = "$dir/Vdex_$ts.mp4"
+        val cmd = "mkdir -p '$dir' && " +
+            "nohup screenrecord --bit-rate 16000000 --time-limit 0 '$path' >/dev/null 2>&1 & " +
+            "pid=\$!; sleep 0.35; " +
+            "if kill -0 \$pid 2>/dev/null; then echo \$pid; else " +
+            "nohup screenrecord --bit-rate 16000000 --time-limit 180 '$path' >/dev/null 2>&1 & " +
+            "pid=\$!; sleep 0.35; kill -0 \$pid 2>/dev/null && echo \$pid; fi"
+        val pidStr = run("sh", "-c", cmd)?.trim()?.lineSequence()?.lastOrNull()?.trim().orEmpty()
+        val pid = pidStr.toIntOrNull() ?: -1
+        if (pid <= 0) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    android.widget.Toast.makeText(context, "Screen recording unavailable (check Shizuku)", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            return false
+        }
+        Companion.setRecordingState(pid, path, android.os.SystemClock.elapsedRealtime())
+        return true
+    }
+
+    /** Sends SIGINT to screenrecord so the MP4 header finalizes cleanly, then scans it into Gallery. */
+    fun stopScreenRecord(): String? {
+        val (pid, path) = Companion.clearRecordingState()
+        if (pid > 0) {
+            run("sh", "-c", "kill -INT $pid 2>/dev/null; i=0; while kill -0 $pid 2>/dev/null && [ \$i -lt 25 ]; do sleep 0.1; i=\$((i+1)); done; kill -TERM $pid 2>/dev/null || true")
+        }
+        if (!path.isNullOrBlank()) {
+            runCatching {
+                android.media.MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf("video/mp4"), null)
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    android.widget.Toast.makeText(context, "Saved screen recording", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        return path
+    }
+
+    fun toggleScreenRecord(): Boolean =
+        if (isScreenRecording()) stopScreenRecord() != null else startScreenRecord()
+
     @Volatile private var torchEnabledState = false
 
     private val hasTorchCamera: Boolean by lazy {
@@ -923,4 +975,39 @@ internal class PlasmaSystemControls(
     private fun readSetting(table: String, key: String): String =
         run("settings", "get", table, key)?.trim().orEmpty()
     // endregion
+
+    companion object {
+        @Volatile private var activeRecordingPid: Int = -1
+        @Volatile private var activeRecordingPath: String? = null
+        @Volatile private var activeRecordingStartedAtMs: Long = 0L
+        private val screenRecordListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+        fun isScreenRecording(): Boolean = activeRecordingPid > 0
+        fun screenRecordingStartedAtMs(): Long = activeRecordingStartedAtMs
+
+        fun addScreenRecordListener(listener: () -> Unit) {
+            if (!screenRecordListeners.contains(listener)) screenRecordListeners.add(listener)
+        }
+
+        fun removeScreenRecordListener(listener: () -> Unit) {
+            screenRecordListeners.remove(listener)
+        }
+
+        private fun setRecordingState(pid: Int, path: String, startedAtMs: Long) {
+            activeRecordingPid = pid
+            activeRecordingPath = path
+            activeRecordingStartedAtMs = startedAtMs
+            screenRecordListeners.forEach { runCatching { it() } }
+        }
+
+        private fun clearRecordingState(): Pair<Int, String?> {
+            val pid = activeRecordingPid
+            val path = activeRecordingPath
+            activeRecordingPid = -1
+            activeRecordingPath = null
+            activeRecordingStartedAtMs = 0L
+            screenRecordListeners.forEach { runCatching { it() } }
+            return pid to path
+        }
+    }
 }
