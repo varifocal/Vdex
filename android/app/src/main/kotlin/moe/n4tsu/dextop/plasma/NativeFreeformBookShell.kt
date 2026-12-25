@@ -373,6 +373,10 @@ internal class NativeFreeformBookShell(
             stepNativeSwitcher(reverse = event.isShiftPressed)
             return true
         }
+        if (event.keyCode == KeyEvent.KEYCODE_SYSRQ || (meta && event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_S)) {
+            if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { systemControls.takeScreenshot(displayId) } } }
+            return true
+        }
         if (meta && !alt && event.keyCode == KeyEvent.KEYCODE_TAB) {
             if (!wmExecutor.isShutdown) runCatching { wmExecutor.execute { runCatching { bridge.focusDisplay(displayId) } } }
             return true

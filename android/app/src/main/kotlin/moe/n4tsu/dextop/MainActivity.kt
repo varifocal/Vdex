@@ -26,6 +26,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -580,13 +585,21 @@ open class MainActivity : ComponentActivity() {
     }
 
     private fun resumeDesktopSession() {
-        if (systemPromptActive) {
-            MirrorService.restoreFromSystemDialog()
-            systemPromptActive = false
-            statusMessage = "Returned to Vdex Desktop."
-        } else if (MirrorService.isActive()) {
-            val (w, h, dpi) = currentResolutionConfig()
-            startDesktopSession(w, h, dpi)
+        when {
+            MirrorService.isPausedForAndroid() -> {
+                MirrorService.resumeFromTemporaryAndroid()
+                systemPromptActive = false
+                statusMessage = "Returned to Vdex Desktop."
+            }
+            systemPromptActive -> {
+                MirrorService.restoreFromSystemDialog()
+                systemPromptActive = false
+                statusMessage = "Returned to Vdex Desktop."
+            }
+            MirrorService.isActive() -> {
+                val (w, h, dpi) = currentResolutionConfig()
+                startDesktopSession(w, h, dpi)
+            }
         }
     }
 
@@ -1082,6 +1095,24 @@ open class MainActivity : ComponentActivity() {
     // region Main AOSP Settings & Vdex Home Shell
 
     @Composable
+    @Composable
+    private fun VdexAppLogo(size: Dp, modifier: Modifier = Modifier) {
+        val bmp = remember {
+            runCatching {
+                packageManager.getApplicationIcon(applicationInfo).toBitmap(128, 128).asImageBitmap()
+            }.getOrNull()
+        }
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "Vdex",
+                modifier = modifier.size(size).clip(RoundedCornerShape(size * 0.28f)),
+            )
+        } else {
+            Sym("desktop_windows", MaterialTheme.colorScheme.primary, size)
+        }
+    }
+
     private fun VdexAospSettingsRoot(initialTab: String, revision: Int) {
         val colors = MaterialTheme.colorScheme
         var selected by remember { mutableStateOf(if (initialTab == "desktop") "vdex" else initialTab) }
@@ -1106,7 +1137,7 @@ open class MainActivity : ComponentActivity() {
 
         val categories = remember {
             listOf(
-                SettingsCategory("vdex", "Vdex", "Session, workspaces, launch apps", "desktop_windows"),
+                SettingsCategory("vdex", "Vdex", "Session, display mode, shortcuts", "desktop_windows"),
                 SettingsCategory("display", "Display", "Resolution, DPI, orientation, scale", "monitor"),
                 SettingsCategory("appearance", "Appearance & theme", "Theme, wallpaper, performance", "palette"),
                 SettingsCategory("taskbar", "Taskbar & Quick Settings", "Dock layout, clock, top bar", "dock_to_bottom"),
@@ -1140,18 +1171,7 @@ open class MainActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Box(
-                                    Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
-                                        .background(if (liveActive) colors.primary else colors.primaryContainer),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Sym(
-                                        "desktop_windows",
-                                        if (liveActive) colors.onPrimary else colors.onPrimaryContainer,
-                                        20.dp,
-                                        filled = true,
-                                    )
-                                }
+                                VdexAppLogo(36.dp)
                                 Text("Vdex", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
                             }
                             SearchPill(search, { search = it }, "Search settings")
@@ -1165,6 +1185,7 @@ open class MainActivity : ComponentActivity() {
                                         selected = selected == cat.id,
                                         badgeContainer = bg,
                                         badgeContent = fg,
+                                        leadingIcon = if (cat.id == "vdex") ({ VdexAppLogo(36.dp) }) else null,
                                         onClick = { selected = cat.id },
                                     )
                                 }
@@ -1186,18 +1207,7 @@ open class MainActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                Modifier.size(34.dp).clip(RoundedCornerShape(12.dp))
-                                    .background(if (liveActive) colors.primary else colors.primaryContainer),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Sym(
-                                    "desktop_windows",
-                                    if (liveActive) colors.onPrimary else colors.onPrimaryContainer,
-                                    18.dp,
-                                    filled = true,
-                                )
-                            }
+                            VdexAppLogo(34.dp)
                             Text("Vdex", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
                         }
                         LazyRow(
@@ -1214,7 +1224,7 @@ open class MainActivity : ComponentActivity() {
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Sym(cat.symbol, if (active) colors.onPrimaryContainer else colors.onSurfaceVariant, 18.dp, filled = active)
+                                        if (cat.id == "vdex") VdexAppLogo(20.dp) else Sym(cat.symbol, if (active) colors.onPrimaryContainer else colors.onSurfaceVariant, 18.dp, filled = active)
                                         if (active) {
                                             Text(cat.title, style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer)
                                         }
@@ -1343,11 +1353,12 @@ open class MainActivity : ComponentActivity() {
             "$modeLabel · ${w}x${h} @ ${dpi} dpi$fpsSuffix"
         }
 
+        @OptIn(ExperimentalLayoutApi::class)
         @Composable
         fun SessionActions() {
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!hasAllCorePermissions()) {
                     FilledTonalButton(onClick = { showSetupWizard = true }, shape = RoundedCornerShape(20.dp)) {
@@ -1416,7 +1427,7 @@ open class MainActivity : ComponentActivity() {
                             .background(if (liveActive) colors.primary else colors.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Sym("desktop_windows", if (liveActive) colors.onPrimary else colors.onPrimaryContainer, 28.dp, filled = true)
+                        VdexAppLogo(38.dp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(stateTitle, style = MaterialTheme.typography.titleLarge, color = heroFg)
@@ -1438,7 +1449,7 @@ open class MainActivity : ComponentActivity() {
                                 .background(if (liveActive) colors.primary else colors.primaryContainer),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Sym("desktop_windows", if (liveActive) colors.onPrimary else colors.onPrimaryContainer, 28.dp, filled = true)
+                            VdexAppLogo(38.dp)
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(stateTitle, style = MaterialTheme.typography.titleLarge, color = heroFg)
@@ -1671,7 +1682,10 @@ open class MainActivity : ComponentActivity() {
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Display resolution", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Sym("desktop_windows", colors.primary, 20.dp, filled = true)
+                            Text("Display resolution", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        }
                         presets.forEachIndexed { idx, (label, _, dpi) ->
                             val picked = idx == presetIdx
                             Row(
@@ -1684,7 +1698,14 @@ open class MainActivity : ComponentActivity() {
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                Sym(
+                                    if (picked) "check_circle" else "desktop_windows",
+                                    if (picked) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                    18.dp,
+                                    filled = picked,
+                                )
                                 Text(
                                     label,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -1706,7 +1727,8 @@ open class MainActivity : ComponentActivity() {
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Sym("tune", colors.primary, 20.dp)
                             Text("Display density", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
                             Text("$customDpi dpi", style = MaterialTheme.typography.labelMedium, color = colors.primary)
                         }
@@ -1724,7 +1746,10 @@ open class MainActivity : ComponentActivity() {
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Orientation", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Sym("screen_rotation", colors.primary, 20.dp)
+                            Text("Orientation", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                        }
                         val options = listOf("auto" to "Auto", "landscape" to "Landscape", "portrait" to "Portrait")
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             options.forEachIndexed { idx, (key, label) ->
@@ -1747,7 +1772,8 @@ open class MainActivity : ComponentActivity() {
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Sym("search", colors.primary, 20.dp)
                             Text("Workspace magnification", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
                             Text("$magPercent%", style = MaterialTheme.typography.labelMedium, color = colors.primary)
                         }

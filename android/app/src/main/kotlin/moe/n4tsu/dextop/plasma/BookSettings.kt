@@ -100,6 +100,7 @@ internal fun NavCard(
     selected: Boolean,
     badgeContainer: Color? = null,
     badgeContent: Color? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -124,9 +125,15 @@ internal fun NavCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(Modifier.size(42.dp).clip(CircleShape).background(bgBadge),
-            contentAlignment = Alignment.Center) {
-            Sym(symbol, fgBadge, 22.dp, filled = selected)
+        if (leadingIcon != null) {
+            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                leadingIcon()
+            }
+        } else {
+            Box(Modifier.size(42.dp).clip(CircleShape).background(bgBadge),
+                contentAlignment = Alignment.Center) {
+                Sym(symbol, fgBadge, 22.dp, filled = selected)
+            }
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)

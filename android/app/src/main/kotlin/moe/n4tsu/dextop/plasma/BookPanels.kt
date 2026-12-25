@@ -124,15 +124,22 @@ import java.util.Date
  * outline, and bottom-anchored upward expansion so the menu grows directly out of the taskbar.
  */
 @Composable
-internal fun BookPanelSurface(width: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun BookPanelSurface(
+    width: Dp,
+    modifier: Modifier = Modifier,
+    floating: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         entrance.animateTo(1f, tween(210, easing = AospEasings.EmphasizedDecelerate))
     }
+    val shape = if (floating) RoundedCornerShape(28.dp)
+    else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
     Box(modifier.width(width).slideFromBehind(progress = { entrance.value }, fromBottom = true)) {
         Surface(
             Modifier.fillMaxWidth().blockPointer(),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+            shape = shape,
             color = MaterialTheme.colorScheme.surfaceContainer,
             tonalElevation = 4.dp,
             shadowElevation = 0.dp,
@@ -515,16 +522,32 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     host.openSystemSettings(Intent(Settings.ACTION_CAST_SETTINGS))
                 },
             ))
-            put("dnd", QsTileData("do_not_disturb_on", tr("uiDoNotDisturb"), if (dnd) tr("uiOn") else tr("uiOffb5dc78ef"), dnd) {
-                val next = !dnd
-                dnd = next
-                toggle { host.controls.setDoNotDisturb(next) }
-            })
-            put("battery_saver", QsTileData("battery_saver", tr("uiBatterySaver"), if (power?.batterySaver == true) tr("uiOn") else tr("uiOffb5dc78ef"), power?.batterySaver == true) {
-                val next = power?.batterySaver != true
-                power = power?.copy(batterySaver = next)
-                toggle { host.controls.setBatterySaver(next) }
-            })
+            put("dnd", QsTileData(
+                symbol = "do_not_disturb_on",
+                title = tr("uiDoNotDisturb"),
+                subtitle = if (dnd) tr("uiOn") else tr("uiOffb5dc78ef"),
+                on = dnd,
+                dualTarget = true,
+                onIcon = {
+                    val next = !dnd
+                    dnd = next
+                    toggle { host.controls.setDoNotDisturb(next) }
+                },
+                onClick = { page = "dnd" },
+            ))
+            put("battery_saver", QsTileData(
+                symbol = "battery_saver",
+                title = tr("uiBatterySaver"),
+                subtitle = if (power?.batterySaver == true) tr("uiOn") else tr("uiOffb5dc78ef"),
+                on = power?.batterySaver == true,
+                dualTarget = true,
+                onIcon = {
+                    val next = power?.batterySaver != true
+                    power = power?.copy(batterySaver = next)
+                    toggle { host.controls.setBatterySaver(next) }
+                },
+                onClick = { page = "battery" },
+            ))
             put("airplane", QsTileData("airplanemode_active", tr("uiAirplaneMode"), if (n?.airplaneMode == true) tr("uiOn") else tr("uiOffb5dc78ef"), n?.airplaneMode == true) {
                 val next = n?.airplaneMode != true
                 toggle { host.controls.setAirplaneMode(next) }
@@ -587,18 +610,41 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             put("notifications", QsTileData("edit_notifications", tr("uiNotificationSettings"), "Settings", false) {
                 host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
             })
-            put("location", QsTileData("location_on", "Location", if (locationOn) tr("uiOn") else tr("uiOffb5dc78ef"), locationOn) {
-                val next = !locationOn
-                locationOn = next
-                toggle { host.controls.setLocationEnabled(next) }
-            })
+            put("location", QsTileData(
+                symbol = "location_on",
+                title = "Location",
+                subtitle = if (locationOn) tr("uiOn") else tr("uiOffb5dc78ef"),
+                on = locationOn,
+                dualTarget = true,
+                onIcon = {
+                    val next = !locationOn
+                    locationOn = next
+                    toggle { host.controls.setLocationEnabled(next) }
+                },
+                onClick = { page = "privacy" },
+            ))
             put("hotspot", QsTileData("wifi_tethering", "Hotspot", "Settings", false) {
                 host.closePanel()
                 host.openSystemSettings(Intent("android.settings.TETHER_SETTINGS"))
             })
-            put("display", QsTileData("desktop_windows", tr("uiDisplaySettings"), "Settings", false) {
-                host.closePanel(); host.openSystemSettings(Intent(Settings.ACTION_DISPLAY_SETTINGS))
-            })
+            put("display", QsTileData(
+                symbol = "desktop_windows",
+                title = tr("uiDisplaySettings"),
+                subtitle = "Brightness & modes",
+                on = nightLight || extraDim,
+                dualTarget = true,
+                onIcon = { page = "display" },
+                onClick = { page = "display" },
+            ))
+            put("phone_qs", QsTileData(
+                symbol = "widgets",
+                title = "Phone tiles",
+                subtitle = if (oemTiles.isNotEmpty()) "${oemTiles.size} detected" else "System tiles",
+                on = oemTileStates.values.any { it },
+                dualTarget = true,
+                onIcon = { page = "oem" },
+                onClick = { page = "oem" },
+            ))
             oemTiles.forEach { oem ->
                 val isOn = oemTileStates[oem.id] == true
                 put(oem.id, QsTileData(
@@ -738,7 +784,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             AospMotion.spatialExpressive(),
             label = "qs-panel-width",
         )
-        BookPanelSurface(panelWidth.coerceAtLeast(360.dp)) {
+        BookPanelSurface(panelWidth.coerceAtLeast(360.dp), floating = host.settings().floatingPanel) {
             AnimatedContent(
                 page,
                 transitionSpec = { AospMotion.subPageTransition() },
@@ -748,6 +794,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     "internet" -> InternetPage()
                     "bluetooth" -> BluetoothPage()
                     "sound" -> SoundPage()
+                    "display" -> DisplayQsPage()
+                    "battery" -> BatteryQsPage()
+                    "dnd" -> DndQsPage()
+                    "privacy" -> PrivacyQsPage()
+                    "oem" -> OemTilesQsPage()
                     "edit" -> EditTilesPage()
                     "power" -> PowerMenuPage()
                     else -> MainPage(notifications)
@@ -2593,6 +2644,293 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         }
     }
 
+    @Composable
+    private fun DisplayQsPage() {
+        val colors = MaterialTheme.colorScheme
+        val settings = host.settings()
+        val dark = settings.colorScheme != "light"
+        val p = power
+        Column(
+            Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHeader(tr("uiDisplaySettings"), "Brightness, night light & rotation", Intent(Settings.ACTION_DISPLAY_SETTINGS))
+            if (p != null) {
+                BookSlider(
+                    value = p.brightness,
+                    icon = "brightness_high",
+                    label = "Brightness",
+                    onChange = { v ->
+                        lastBrightnessApplyAt = android.os.SystemClock.uptimeMillis()
+                        power = p.copy(brightness = v)
+                        host.background { host.controls.setBrightness(v) }
+                    },
+                )
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh)
+                        .clickable { toggle { host.controls.setAutoBrightness(!p.autoBrightness) } }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Sym("brightness_auto", colors.onSurfaceVariant, 22.dp)
+                    Text("Adaptive brightness", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
+                    Switch(checked = p.autoBrightness, onCheckedChange = { toggle { host.controls.setAutoBrightness(it) } })
+                }
+            }
+            val toggles = listOf(
+                Triple("nightlight", tr("uiNightLight"), nightLight) to { v: Boolean -> nightLight = v; toggle { host.controls.setNightLight(v) } },
+                Triple("brightness_low", "Extra dim", extraDim) to { v: Boolean -> extraDim = v; toggle { host.controls.setExtraDim(v) } },
+                Triple("dark_mode", "Dark theme", dark) to { v: Boolean ->
+                    host.applySettings(settings.copy(colorScheme = if (v) "dark" else "light"))
+                    host.background { host.controls.setSystemDarkMode(v) }
+                },
+                Triple("screen_rotation", "Auto-rotate", autoRotate) to { v: Boolean -> autoRotate = v; toggle { host.controls.setAutoRotate(v) } },
+                Triple("visibility", "Stay awake", stayAwake) to { v: Boolean -> stayAwake = v; toggle { host.controls.setStayAwake(v) } },
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                toggles.forEachIndexed { idx, (meta, onToggle) ->
+                    val (sym, title, checked) = meta
+                    val shape = RoundedCornerShape(
+                        topStart = if (idx == 0) 20.dp else 4.dp,
+                        topEnd = if (idx == 0) 20.dp else 4.dp,
+                        bottomStart = if (idx == toggles.lastIndex) 20.dp else 4.dp,
+                        bottomEnd = if (idx == toggles.lastIndex) 20.dp else 4.dp,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .clickable { onToggle(!checked) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Sym(sym, if (checked) colors.primary else colors.onSurfaceVariant, 22.dp, filled = checked)
+                        Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
+                        Switch(checked = checked, onCheckedChange = onToggle)
+                    }
+                }
+            }
+            BookListItem("Display settings", "System display preferences", "settings", RoundedCornerShape(20.dp)) {
+                host.closePanel()
+                host.openSystemSettings(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+            }
+        }
+    }
+
+    @Composable
+    private fun BatteryQsPage() {
+        val colors = MaterialTheme.colorScheme
+        val p = power
+        val pct = ((p?.level ?: 0f) * 100f).toInt().coerceIn(0, 100)
+        val saverOn = p?.batterySaver == true
+        Column(
+            Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHeader("Battery", if (p?.charging == true) "$pct% · Charging" else "$pct%", Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                    .background(if (p?.charging == true) colors.primaryContainer else colors.surfaceContainerHigh)
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Sym(
+                    if (p?.charging == true) "battery_charging_full" else "battery_full",
+                    if (p?.charging == true) colors.onPrimaryContainer else colors.primary,
+                    32.dp,
+                    filled = true,
+                )
+                Column(Modifier.weight(1f)) {
+                    Text("$pct%", style = MaterialTheme.typography.headlineMedium, color = if (p?.charging == true) colors.onPrimaryContainer else colors.onSurface)
+                    val detail = buildList {
+                        add(if (p?.charging == true) "Charging" else "On battery")
+                        p?.temperatureCelsius?.let { add(String.format(java.util.Locale.US, "%.1f°C", it)) }
+                    }.joinToString(" · ")
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = if (p?.charging == true) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainerHigh)
+                    .clickable {
+                        val next = !saverOn
+                        power = power?.copy(batterySaver = next)
+                        toggle { host.controls.setBatterySaver(next) }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Sym("battery_saver", if (saverOn) colors.primary else colors.onSurfaceVariant, 22.dp, filled = saverOn)
+                Column(Modifier.weight(1f)) {
+                    Text(tr("uiBatterySaver"), style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                    Text("Reduce background activity & visual effects", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                Switch(checked = saverOn, onCheckedChange = {
+                    power = power?.copy(batterySaver = it)
+                    toggle { host.controls.setBatterySaver(it) }
+                })
+            }
+            BookListItem("Battery settings", "Usage & power management", "settings", RoundedCornerShape(20.dp)) {
+                host.closePanel()
+                host.openSystemSettings(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+            }
+        }
+    }
+
+    @Composable
+    private fun DndQsPage() {
+        val colors = MaterialTheme.colorScheme
+        Column(
+            Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHeader(tr("uiDoNotDisturb"), if (dnd) "Silencing interruptions" else "Off", Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(if (dnd) colors.primaryContainer else colors.surfaceContainerHigh)
+                    .clickable {
+                        val next = !dnd
+                        dnd = next
+                        toggle { host.controls.setDoNotDisturb(next) }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Sym("do_not_disturb_on", if (dnd) colors.onPrimaryContainer else colors.onSurfaceVariant, 24.dp, filled = dnd)
+                Column(Modifier.weight(1f)) {
+                    Text(tr("uiDoNotDisturb"), style = MaterialTheme.typography.titleMedium, color = if (dnd) colors.onPrimaryContainer else colors.onSurface)
+                    Text(if (dnd) "Only priority interruptions allowed" else "All notifications enabled", style = MaterialTheme.typography.bodySmall, color = if (dnd) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant)
+                }
+                Switch(checked = dnd, onCheckedChange = {
+                    dnd = it
+                    toggle { host.controls.setDoNotDisturb(it) }
+                })
+            }
+            BookListItem("People, apps & alarms", "Configure priority exceptions", "tune", RoundedCornerShape(20.dp)) {
+                host.closePanel()
+                host.openSystemSettings(Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS))
+            }
+            BookListItem(tr("uiNotificationSettings"), "App notification controls", "edit_notifications", RoundedCornerShape(20.dp)) {
+                host.closePanel()
+                host.openSystemSettings(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
+            }
+        }
+    }
+
+    @Composable
+    private fun PrivacyQsPage() {
+        val colors = MaterialTheme.colorScheme
+        Column(
+            Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHeader("Location & privacy", "Sensors and access controls", Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            val items = listOf(
+                Triple("location_on", "Location", locationOn) to { v: Boolean -> locationOn = v; toggle { host.controls.setLocationEnabled(v) } },
+                Triple(if (micBlocked) "mic_off" else "mic", tr("uiMicrophoneAccess"), !micBlocked) to { v: Boolean -> micBlocked = !v; toggle { host.controls.setSensorBlocked("microphone", !v) } },
+                Triple(if (cameraBlocked) "videocam_off" else "videocam", tr("uiCameraAccess"), !cameraBlocked) to { v: Boolean -> cameraBlocked = !v; toggle { host.controls.setSensorBlocked("camera", !v) } },
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items.forEachIndexed { idx, (meta, onToggle) ->
+                    val (sym, title, allowed) = meta
+                    val shape = RoundedCornerShape(
+                        topStart = if (idx == 0) 20.dp else 4.dp,
+                        topEnd = if (idx == 0) 20.dp else 4.dp,
+                        bottomStart = if (idx == items.lastIndex) 20.dp else 4.dp,
+                        bottomEnd = if (idx == items.lastIndex) 20.dp else 4.dp,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
+                            .clickable { onToggle(!allowed) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Sym(sym, if (allowed) colors.primary else colors.onSurfaceVariant, 22.dp, filled = allowed)
+                        Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
+                        Switch(checked = allowed, onCheckedChange = onToggle)
+                    }
+                }
+            }
+            BookListItem("Location settings", "App permissions & accuracy", "location_on", RoundedCornerShape(20.dp)) {
+                host.closePanel()
+                host.openSystemSettings(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            }
+            BookListItem("Privacy settings", "Dashboard & sensor permissions", "shield", RoundedCornerShape(20.dp)) {
+                host.closePanel()
+                host.openSystemSettings(Intent(Settings.ACTION_PRIVACY_SETTINGS))
+            }
+        }
+    }
+
+    @Composable
+    private fun OemTilesQsPage() {
+        val colors = MaterialTheme.colorScheme
+        LaunchedEffect(Unit) { loadQuickSettings("oem") }
+        val activeOem = oemTiles.filter { it.inActivePanel }
+        val otherOem = oemTiles.filter { !it.inActivePanel }
+        Column(
+            Modifier.heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PageHeader("Phone Quick Settings", "${oemTiles.size} device tiles detected", Intent(Settings.ACTION_SETTINGS))
+            if (oemTiles.isEmpty()) {
+                BookListItem("No device-specific tiles found", "Open system settings", "settings", RoundedCornerShape(20.dp)) {
+                    host.closePanel()
+                    host.openSystemSettings(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+            @Composable
+            fun OemGroup(heading: String, list: List<PlasmaSystemControls.OemQsTile>) {
+                if (list.isEmpty()) return
+                Text(heading, style = MaterialTheme.typography.labelLarge, color = colors.primary, modifier = Modifier.padding(start = 6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    list.forEachIndexed { idx, oem ->
+                        val isOn = oemTileStates[oem.id] == true
+                        val shape = RoundedCornerShape(
+                            topStart = if (idx == 0) 20.dp else 4.dp,
+                            topEnd = if (idx == 0) 20.dp else 4.dp,
+                            bottomStart = if (idx == list.lastIndex) 20.dp else 4.dp,
+                            bottomEnd = if (idx == list.lastIndex) 20.dp else 4.dp,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().clip(shape)
+                                .background(if (isOn) colors.primaryContainer else colors.surfaceContainerHigh)
+                                .clickable {
+                                    oemTileStates = oemTileStates + (oem.id to !isOn)
+                                    toggle { host.controls.clickOemTile(oem.component) }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                Modifier.size(36.dp).clip(CircleShape)
+                                    .background(if (isOn) colors.primary else colors.surfaceContainerHighest),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Sym(oem.symbol, if (isOn) colors.onPrimary else colors.onSurfaceVariant, 19.dp, filled = isOn)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(oem.label, style = MaterialTheme.typography.titleSmall, color = if (isOn) colors.onPrimaryContainer else colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (isOn) "Active · Tap to toggle" else "Tap to toggle", style = MaterialTheme.typography.bodySmall, color = if (isOn) colors.onPrimaryContainer.copy(alpha = 0.8f) else colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            BookIconButton("settings", {
+                                val intent = host.controls.resolveOemTileSettingsIntent(oem.component, oem.label)
+                                host.closePanel()
+                                host.openSystemSettings(intent)
+                            }, tint = if (isOn) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            OemGroup("In phone QS panel", activeOem)
+            OemGroup("Other installed device tiles", otherOem)
+        }
+    }
+
     private fun openSound() {
         page = "sound"
         val seq = ++qsLoadSeq
@@ -2655,7 +2993,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val listenerConnected = DextopNotificationListener.isConnected()
         val activeItems = remember(items) { items.filter { !it.isSilent } }
         val silentItems = remember(items) { items.filter { it.isSilent } }
-        BookPanelSurface(420.dp) {
+        BookPanelSurface(420.dp, floating = host.settings().floatingPanel) {
             Column(Modifier.padding(16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (dnd) tr("uiSilent") else tr("uiNotifications"), style = MaterialTheme.typography.titleMedium,
@@ -3046,7 +3384,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     @Composable
     fun CalendarPanel() {
         val colors = MaterialTheme.colorScheme
-        BookPanelSurface(380.dp) {
+        BookPanelSurface(380.dp, floating = host.settings().floatingPanel) {
             Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.clip(CircleShape).clickable { pickingMonth = !pickingMonth }.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3093,7 +3431,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     fun MediaPanel() {
         val colors = MaterialTheme.colorScheme
         val media = BookLive.media
-        BookPanelSurface(400.dp) {
+        BookPanelSurface(400.dp, floating = host.settings().floatingPanel) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (media != null) {
                     QsLiveMediaCard(media, allowCollapse = false)
@@ -3140,7 +3478,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         var floatState by remember(floating) { mutableStateOf(floating) }
         var compactState by remember(compact) { mutableStateOf(compact) }
         var labelsState by remember(showLabels) { mutableStateOf(showLabels) }
-        BookPanelSurface(310.dp) {
+        BookPanelSurface(310.dp, floating = host.settings().floatingPanel) {
             Column(Modifier.padding(vertical = 10.dp)) {
                 Text(
                     "Taskbar",

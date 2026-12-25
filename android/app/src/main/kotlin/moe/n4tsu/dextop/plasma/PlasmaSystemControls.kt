@@ -611,8 +611,26 @@ internal class PlasmaSystemControls(
     fun setSensorBlocked(sensor: String, blocked: Boolean) =
         run("cmd", "sensor_privacy", if (blocked) "enable" else "disable", "0", sensor) != null
 
-    fun takeScreenshot(): Boolean =
-        run("input", "keyevent", "KEYCODE_SYSRQ") != null
+    fun takeScreenshot(displayId: Int = -1): Boolean {
+        if (displayId > 0) {
+            val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            val dir = "/sdcard/Pictures/Screenshots"
+            val path = "$dir/Vdex_$ts.png"
+            val ok = run("sh", "-c", "mkdir -p '$dir' && screencap -d $displayId -p '$path'") != null
+            if (ok) {
+                runCatching {
+                    android.media.MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf("image/png"), null)
+                }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching {
+                        android.widget.Toast.makeText(context, "Saved Vdex screenshot", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return true
+            }
+        }
+        return run("input", "keyevent", "KEYCODE_SYSRQ") != null
+    }
 
     fun lockScreen(): Boolean =
         run("input", "keyevent", "KEYCODE_SLEEP") != null
@@ -800,6 +818,53 @@ internal class PlasmaSystemControls(
             "mctileservice" in c || "inputshare" in c -> readSetting("system", "multi_control_enabled") == "1"
             else -> false
         }
+    }
+
+    /** Resolves the exact Android / OEM Settings Intent for a discovered phone QS tile. */
+    fun resolveOemTileSettingsIntent(component: String, label: String): Intent {
+        val raw = component.removePrefix("custom(").removeSuffix(")")
+        val pkg = raw.substringBefore('/', "")
+        val pm = context.packageManager
+        // 1. Official AOSP TileService preferences contract (ACTION_QS_TILE_PREFERENCES)
+        if (pkg.isNotBlank()) {
+            val prefIntent = Intent("android.service.quicksettings.action.QS_TILE_PREFERENCES").apply {
+                setPackage(pkg)
+                val comp = android.content.ComponentName.unflattenFromString(raw)
+                if (comp != null) putExtra(Intent.EXTRA_COMPONENT_NAME, comp)
+            }
+            val resolved = runCatching { pm.resolveActivity(prefIntent, 0) }.getOrNull()
+            if (resolved != null) return prefIntent
+        }
+        // 2. Device / Samsung One UI & AOSP known OEM tile -> exact Settings page
+        val lower = "$raw $label".lowercase()
+        val mappedAction = when {
+            "dolby" in lower || "sound" in lower || "audio" in lower -> Settings.ACTION_SOUND_SETTINGS
+            "eye" in lower || "bluelight" in lower || "night" in lower -> "android.settings.NIGHT_DISPLAY_SETTINGS"
+            "extradim" in lower || "reduce_bright" in lower || "caption" in lower -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "power" in lower || "battery" in lower -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "dex" in lower || "desktop" in lower || "display" in lower || "screen" in lower -> Settings.ACTION_DISPLAY_SETTINGS
+            "cast" in lower || "smartview" in lower || "mirror" in lower -> Settings.ACTION_CAST_SETTINGS
+            "share" in lower || "nearby" in lower || "quickshare" in lower || "multi_control" in lower -> Settings.ACTION_WIRELESS_SETTINGS
+            "wifi" in lower || "wfc" in lower -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" in lower -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "location" in lower || "gps" in lower -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "secure" in lower || "knox" in lower || "privacy" in lower || "lock" in lower -> Settings.ACTION_SECURITY_SETTINGS
+            "dnd" in lower || "routine" in lower || "mode" in lower -> Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS
+            "nfc" in lower -> Settings.ACTION_NFC_SETTINGS
+            "vpn" in lower -> Settings.ACTION_VPN_SETTINGS
+            "hotspot" in lower || "tether" in lower -> "android.settings.TETHER_SETTINGS"
+            else -> null
+        }
+        if (mappedAction != null) {
+            val intent = Intent(mappedAction)
+            if (runCatching { pm.resolveActivity(intent, 0) }.getOrNull() != null) return intent
+        }
+        // 3. Owning package launcher or app details fallback
+        if (pkg.isNotBlank()) {
+            runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()?.let { return it }
+            return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$pkg"))
+        }
+        return Intent(Settings.ACTION_SETTINGS)
     }
 
     private fun readSetting(table: String, key: String): String =

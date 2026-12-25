@@ -1136,25 +1136,17 @@ internal class BookUi(
             }
         }
 
-        // Align adjacent submenu top directly at the hovered button's top, and round any corner
-        // that does not physically touch the parent menu (zero floating 90-degree corners).
-        val subTopPx = activeSubmenuItem?.let { itemTopsPx[it] }?.coerceAtLeast(0) ?: 0
-        val innerTopTouches = parentHeightPx > 0 && subTopPx in 0 until parentHeightPx
-        val innerBottomTouches = parentHeightPx > 0 && subHeightPx > 0 && (subTopPx + subHeightPx) <= parentHeightPx
-        val innerTopRadius = if (innerTopTouches) 0.dp else 18.dp
-        val innerBottomRadius = if (innerBottomTouches) 0.dp else 18.dp
-        val subShape = RoundedCornerShape(
-            topStart = if (openSubmenuLeft) 18.dp else innerTopRadius,
-            bottomStart = if (openSubmenuLeft) 18.dp else innerBottomRadius,
-            topEnd = if (openSubmenuLeft) innerTopRadius else 18.dp,
-            bottomEnd = if (openSubmenuLeft) innerBottomRadius else 18.dp,
-        )
+        // Align child submenu top to hovered button using layout padding (never clips bottom items)
+        // and round all 4 corners unconditionally.
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val subTopDp = with(density) { (activeSubmenuItem?.let { itemTopsPx[it] }?.coerceAtLeast(0) ?: 0).toDp() }
+        val subShape = RoundedCornerShape(18.dp)
 
         @Composable
         fun SideSubmenu() {
             AnimatedVisibility(
                 visible = activeSubmenuItem != null,
-                modifier = Modifier.offset { IntOffset(0, subTopPx) },
+                modifier = Modifier.padding(top = subTopDp),
                 enter = fadeIn(tween(140)) + androidx.compose.animation.expandHorizontally(
                     expandFrom = if (openSubmenuLeft) Alignment.End else Alignment.Start,
                     animationSpec = tween(200, easing = AospEasings.EmphasizedDecelerate),
@@ -1195,6 +1187,7 @@ internal class BookUi(
                     scaleY = s
                 }
             },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.Top,
         ) {
             if (openSubmenuLeft) SideSubmenu()
@@ -2239,7 +2232,7 @@ internal class BookUi(
                         .height((launcherHeightDp.dp - PANEL_SHADOW).coerceAtLeast(0.dp))
                         .blockPointer()
                         .onScreen { launcherBounds = it },
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    shape = if (floatingPanel) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                     color = colors.surfaceContainer,
                     tonalElevation = 4.dp,
                     shadowElevation = 0.dp,

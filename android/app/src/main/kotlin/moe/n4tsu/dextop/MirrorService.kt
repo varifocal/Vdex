@@ -212,6 +212,12 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             instance?.restoreFromSystemDialogNow()
         }
 
+        fun isPausedForAndroid(): Boolean = instance?.pausedForAndroid == true
+
+        fun resumeFromTemporaryAndroid() {
+            instance?.resumeFromTemporaryAndroidNow()
+        }
+
         internal fun toggleGameMouseMode(): Boolean = instance?.toggleGameMouseModeInternal() ?: false
 
         internal fun refreshSdexOverlays() {
@@ -2221,9 +2227,27 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun isSystemPermissionDialog(pkg: String, cls: String): Boolean {
-        // Non-USB system prompts stay on the VdexBook desktop; only USB prompts bounce back to Android.
-        return cls.contains("Usb", ignoreCase = true) ||
-            pkg.contains("usb", ignoreCase = true)
+        if (pkg.isEmpty() && cls.isEmpty()) return false
+        if (cls.contains("Usb", ignoreCase = true) || pkg.contains("usb", ignoreCase = true)) return true
+        if (pkg == "com.android.permissioncontroller" ||
+            pkg == "com.google.android.permissioncontroller" ||
+            pkg == "com.samsung.android.permissioncontroller"
+        ) return true
+        if (pkg == SYSTEM_UI_PACKAGE) {
+            return cls.contains("Permission", ignoreCase = true) ||
+                cls.contains("MediaProjection", ignoreCase = true) ||
+                cls.contains("Usb", ignoreCase = true) ||
+                cls.contains("Dialog", ignoreCase = true) ||
+                cls.contains("Biometric", ignoreCase = true) ||
+                cls.contains("Credential", ignoreCase = true)
+        }
+        if (pkg == "android" || pkg == "com.android.vpndialogs" || pkg == "com.android.packageinstaller" || pkg == "com.google.android.packageinstaller") {
+            return cls.contains("Dialog", ignoreCase = true) ||
+                cls.contains("Permission", ignoreCase = true) ||
+                cls.contains("Confirm", ignoreCase = true) ||
+                cls.contains("Install", ignoreCase = true)
+        }
+        return false
     }
     private var screenLifecycleGeneration = 0
     private var keyguardLockObservedSinceScreenOff = false
@@ -2501,13 +2525,16 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             val windowClass = event.className?.toString().orEmpty()
             val pkg = event.packageName?.toString().orEmpty()
             if (isSystemPermissionDialog(pkg, windowClass)) {
-                if (!suspendedForLockScreen && !hiddenForSystemDialog) {
+                // Only yield back to Android if the dialog is actually on Android's default display (0).
+                // If it is already shown on the Vdex Book desktop virtual display (displayId > 0), stay in Vdex.
+                val onAndroidDisplay = event.displayId == Display.DEFAULT_DISPLAY
+                if (onAndroidDisplay && !suspendedForLockScreen && !hiddenForSystemDialog && !pausedForAndroid) {
                     hiddenForSystemDialog = true
                     serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
                     MainActivity.notifySystemPromptActive(true, windowClass.substringAfterLast('.'))
                     setHostOverlaysHiddenForLockScreen(true)
                     showSystemDialogBanner()
-                    Log.i(logTag, "Temporarily hiding desktop overlay for system dialog: $pkg/$windowClass")
+                    Log.i(logTag, "Temporarily hiding desktop overlay for Android display 0 system dialog: $pkg/$windowClass")
                 }
             } else if (hiddenForSystemDialog &&
                 pkg.isNotEmpty() &&
@@ -3114,7 +3141,37 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         )
     }
 
+    private var hardwarePowerDown = false
+    private var hardwareVolDownDown = false
+
+    private fun captureMainVirtualDisplayScreenshot() {
+        val disp = targetDisplayId
+        if (disp <= 0) {
+            dispatchDisplayKeyCode(KeyEvent.KEYCODE_SYSRQ)
+            return
+        }
+        Thread {
+            val controls = moe.n4tsu.dextop.plasma.PlasmaSystemControls(this) { cmd ->
+                val res = privileged.execute(*cmd)
+                if (res.ok) res.stdout else null
+            }
+            controls.takeScreenshot(disp)
+        }.start()
+    }
+
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_POWER) {
+            hardwarePowerDown = event.action == KeyEvent.ACTION_DOWN
+        } else if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            hardwareVolDownDown = event.action == KeyEvent.ACTION_DOWN
+        }
+        if (active && !pausedForAndroid && event.action == KeyEvent.ACTION_DOWN &&
+            ((hardwarePowerDown && event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) ||
+                (hardwareVolDownDown && event.keyCode == KeyEvent.KEYCODE_POWER))
+        ) {
+            captureMainVirtualDisplayScreenshot()
+            return true
+        }
         val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
@@ -8064,7 +8121,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             background = GradientDrawable().apply {
                 setColor(p.surfaceContainer)
                 cornerRadius = dp(28).toFloat()
-                setStroke(dp(1), p.outlineHairline)
             }
             elevation = 0f
             visibility = View.GONE
@@ -8824,13 +8880,14 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }.also { it.layoutParams = LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(8) } }
 
     private fun controlCenterTrack(): LayerDrawable {
+        val p = plasmaMenuPalette()
         val background = GradientDrawable().apply {
-            setColor(Color.rgb(92, 90, 97))
-            cornerRadius = dp(16).toFloat()
+            setColor(p.surfaceContainerHigh)
+            cornerRadius = dp(24).toFloat()
         }
         val progress = ClipDrawable(GradientDrawable().apply {
-            setColor(Color.rgb(242, 240, 244))
-            cornerRadius = dp(16).toFloat()
+            setColor(p.primary)
+            cornerRadius = dp(24).toFloat()
         }, Gravity.START, ClipDrawable.HORIZONTAL)
         return LayerDrawable(arrayOf(background, progress)).apply {
             setId(0, android.R.id.background)
@@ -8897,89 +8954,87 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }
     }
 
+    private var pausedReturnBanner: View? = null
+
+    private fun showPausedReturnBanner() {
+        if (pausedReturnBanner != null) return
+        val wm = windowManager ?: return
+        val p = plasmaMenuPalette()
+        val pill = TextView(this).apply {
+            text = "Vdex running in background · Tap to return"
+            setTextColor(p.onPrimaryContainer)
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(18), dp(9), dp(18), dp(9))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(99).toFloat()
+                setColor(p.primaryContainer)
+            }
+            setOnClickListener { resumeFromTemporaryAndroidNow() }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(18)
+            title = "VdexPausedReturnBanner"
+        }
+        runCatching {
+            wm.addView(pill, lp)
+            pausedReturnBanner = pill
+        }
+    }
+
+    private fun hidePausedReturnBanner() {
+        pausedReturnBanner?.let { v -> runCatching { windowManager?.removeView(v) } }
+        pausedReturnBanner = null
+    }
+
+    fun resumeFromTemporaryAndroidNow() {
+        serviceMainHandler.post {
+            if (!pausedForAndroid) return@post
+            pausedForAndroid = false
+            hidePausedReturnBanner()
+            setPhoneNavigationDisabled(true)
+            setHostOverlaysHiddenForLockScreen(false)
+            MainActivity.notifySystemPromptActive(false)
+            Log.i(logTag, "resumed live Vdex session from temporary Android return")
+        }
+    }
+
     private fun temporarilyReturnToAndroid() {
-        val pausedWorkspace = captureCurrentWorkspace()
+        if (!active) return
+        // Close the 3-finger menu without tearing down the live virtual display or Plasma shell.
+        menu?.visibility = View.GONE
+        menuScrim?.visibility = View.GONE
         pausedForAndroid = true
-        active = false
-        stopHostDisplayMonitor()
-        stopPlasmaShell(restoreWindows = false)
-        sessionJournal.paused()
-        getSharedPreferences("dextop_cleanup_state", MODE_PRIVATE).edit()
-            .putBoolean("cleanup_pending", true)
-            .putBoolean("paused_by_user", true)
-            .putLong("paused_at", System.currentTimeMillis())
-            .apply {
-                if (pausedWorkspace == null) remove("paused_workspace")
-                else putString("paused_workspace", pausedWorkspace.toString())
-            }
-            .commit()
         overlayLayoutEditing = false
-        suspendedForLockScreen = false
-        suspendedConfig = null
-        screenLifecycleGeneration += 1
-        unlockResumeScheduled = false
-        unlockCandidateSince = 0L
         setPhoneNavigationDisabled(false)
-        releasePhoneRotation(clearSnapshot = true)
-        // Detach the accessibility host first. Surface destruction normally
-        // releases the VirtualDisplay immediately, which makes One UI try to
-        // unregister gesture-exclusion listeners from an already removed
-        // display. That WindowManager exception leaves Back and Circle to
-        // Search broken until SystemUI is restarted.
-        detachHostWindow()
-        serviceMainHandler.postDelayed({
-            val autoSessionActive = AndroidAutoMirrorActivity.isAutoSessionActive()
-            val coverSessionActive = coverDisplayController.state().desktopActive
+        releasePhoneRotation(clearSnapshot = false)
+        MainActivity.restoreOrientation()
+        setHostOverlaysHiddenForLockScreen(true)
+        MainActivity.notifySystemPromptActive(true, "Returned to Android (session running)")
+        showPausedReturnBanner()
+        runCatching {
+            val home = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(0)
+            startActivity(home, options.toBundle())
+        }.onFailure {
             runCatching {
-                if (autoSessionActive || coverSessionActive) {
-                    DisplayEnvironmentSettings(this).activateTopologyForOverlays(
-                        AndroidAutoMirrorActivity.autoOverlayDisplayIds() +
-                            coverDisplayController.ownedDisplayIds()
-                    )
-                } else {
-                    DisplayEnvironmentSettings(this).restoreTopology()
-                }
-            }.onFailure { Log.e(logTag, "topology restoration failed", it) }
-            releaseMirror()
-            releasePhoneOwnedDisplay("temporary_android_return")
-            clearOverlayDisplayRequestTwice("temporary_android_return")
-            targetDisplayId = -1
-            sessionJournal.restoreWallpaperDimensions()
-            if (!autoSessionActive && !coverSessionActive) desktopModeConfigurator.restore()
-            runCatching { internalRefreshRateController.restore() }
-                .onFailure { Log.e(logTag, "refresh-rate restoration failed", it) }
-            MainActivity.restoreOrientation()
-            runCatching {
-                val home = Intent(this, MainActivity::class.java)
-                    .addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    )
-                val options = ActivityOptions.makeBasic().setLaunchDisplayId(0)
-                startActivity(home, options.toBundle())
-            }.onFailure { Log.e(logTag, "unable to return to Dextop home", it) }
-            // Keep SessionJournal intact: the app shows its explicit recovery card.
-            // Leave the service alive while the delayed navigation restores run;
-            // some vendor SystemUI builds reapply the flags several seconds
-            // after the accessibility window is removed.
-            val detach = Runnable {
-                pauseDisableSelfRunnable = null
-                if (pausedForAndroid && !active && !stopping) {
-                    disableSelf()
-                } else {
-                    Log.i(
-                        logTag,
-                        "skipped stale pause detach active=$active " +
-                                "paused=$pausedForAndroid stopping=$stopping"
-                    )
-                }
+                val appHome = Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                startActivity(appHome, ActivityOptions.makeBasic().setLaunchDisplayId(0).toBundle())
             }
-            pauseDisableSelfRunnable?.let(pauseLifecycleHandler::removeCallbacks)
-            pauseDisableSelfRunnable = detach
-            pauseLifecycleHandler.postDelayed(detach, 4_500L)
-        }, 320)
-        Log.i(logTag, "session paused; returned to Dextop home for explicit recovery")
+        }
+        Log.i(logTag, "temporarily returned to Android; live Vdex session kept running")
     }
 
     private fun overlayButtonOrder(): MutableList<String> {
@@ -10833,14 +10888,20 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val p = plasmaMenuPalette()
         return LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
+            setPadding(0, dp(10), 0, dp(8))
+            if (title == "Vdex") {
+                addView(ImageView(this@MirrorService).apply {
+                    runCatching { setImageDrawable(packageManager.getApplicationIcon(applicationInfo)) }
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { rightMargin = dp(10) })
+            }
             addView(TextView(this@MirrorService).apply {
                 text = title
-                textSize = 21f
+                textSize = 20f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(p.onSurface)
                 gravity = Gravity.CENTER_VERTICAL
-            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            }, LinearLayout.LayoutParams(0, dp(46), 1f))
             if (action != null) addView(
                 TextView(this@MirrorService).apply {
                     text = action
@@ -10900,8 +10961,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             setTextColor(fg)
             background = GradientDrawable().apply {
                 setColor(bg)
-                setStroke(dp(1), p.outlineHairline)
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(26).toFloat()
             }
             isClickable = true
             isFocusable = true
@@ -10924,8 +10984,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             setTextColor(if (selected) p.onPrimaryContainer else p.onSurface)
             background = GradientDrawable().apply {
                 setColor(if (selected) p.primaryContainer else p.surfaceContainerHigh)
-                if (!selected) setStroke(dp(1), p.outlineHairline)
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(24).toFloat()
             }
             setOnClickListener { action() }
         }
@@ -12621,7 +12680,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     privilegedAccess.execute("input", "-d", targetDisplayId.toString(), "keyevent", "KEYCODE_BACK")
                 }
                 DesktopShortcutAction.SWITCH_IME -> dispatchDisplayKeyCode(KeyEvent.KEYCODE_LANGUAGE_SWITCH)
-                DesktopShortcutAction.SCREENSHOT -> dispatchDisplayKeyCode(KeyEvent.KEYCODE_SYSRQ)
+                DesktopShortcutAction.SCREENSHOT -> captureMainVirtualDisplayScreenshot()
                 DesktopShortcutAction.SNAP_LEFT -> snapFocusedWindow(0, 0, targetWidth / 2, targetHeight)
                 DesktopShortcutAction.SNAP_RIGHT -> snapFocusedWindow(targetWidth / 2, 0, targetWidth, targetHeight)
                 DesktopShortcutAction.MAXIMIZE_WINDOW -> snapFocusedWindow(0, 0, targetWidth, targetHeight)

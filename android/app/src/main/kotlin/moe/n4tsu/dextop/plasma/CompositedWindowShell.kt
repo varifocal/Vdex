@@ -4570,8 +4570,8 @@ internal abstract class CompositedWindowShell(
                     if (bookUi?.closeActiveBookWindow() != true) active?.let(::close)
                     true
                 }
-                code == KeyEvent.KEYCODE_SYSRQ -> {
-                    systemExecutor.execute { runCatching { systemControls.takeScreenshot() } }
+                code == KeyEvent.KEYCODE_SYSRQ || (meta && shift && code == KeyEvent.KEYCODE_S) -> {
+                    systemExecutor.execute { runCatching { systemControls.takeScreenshot(displayId) } }
                     true
                 }
                 meta && code == KeyEvent.KEYCODE_SPACE -> { showKRunner(); true }
