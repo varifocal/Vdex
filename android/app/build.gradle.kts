@@ -95,7 +95,11 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             all {
-                it.systemProperty("vdex.ui.audit", System.getProperty("vdex.ui.audit") ?: "false")
+                val uiAudit = System.getProperty("vdex.ui.audit") ?: "false"
+                it.systemProperty("vdex.ui.audit", uiAudit)
+                if (uiAudit == "true") {
+                    it.outputs.upToDateWhen { false }
+                }
             }
         }
     }
