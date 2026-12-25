@@ -636,7 +636,6 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         val visibleNotifs = remember(notifications, dismissedNotifKeys) {
             notifications.filter { it.key !in dismissedNotifKeys }
         }
-        var pressedCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
         Row(
             Modifier.fillMaxWidth().height(640.dp),
@@ -802,32 +801,20 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     pageRows.forEachIndexed { rowIdx, row ->
+                        val rowTiles = remember(row, tileCatalog) { row.mapNotNull { s -> tileCatalog[s.id]?.let { s to it } } }
+                        val bounceables = remember(rowTiles.size, rowIdx, pIdx) { List(rowTiles.size) { AospBounceableImpl() } }
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             var used = 0
-                            row.forEach { spec ->
-                                val data = tileCatalog[spec.id] ?: return@forEach
-                                val colIdx = used
+                            rowTiles.forEachIndexed { idx, (spec, data) ->
                                 used += spec.clampedSpan
-                                val p = pressedCell
-                                val isNeighbor = p != null && (p.first != rowIdx || p.second != colIdx) &&
-                                    kotlin.math.abs(rowIdx - p.first) <= 1 && kotlin.math.abs(colIdx - p.second) <= 2
-                                val nudgeX = if (isNeighbor && p != null) {
-                                    when {
-                                        colIdx < p.second -> -4.dp
-                                        colIdx > p.second -> 4.dp
-                                        else -> 0.dp
-                                    }
-                                } else 0.dp
-                                val nudgeY = if (isNeighbor && p != null) {
-                                    when {
-                                        rowIdx < p.first -> -3.dp
-                                        rowIdx > p.first -> 3.dp
-                                        else -> 0.dp
-                                    }
-                                } else 0.dp
+                                val bCur = bounceables[idx]
+                                val bPrev = bounceables.getOrNull(idx - 1)
+                                val bNext = bounceables.getOrNull(idx + 1)
+                                val onLastCol = used >= QuickSettingsLayout.COLUMNS
+                                val longPressAction: (() -> Unit)? = tileSettingsAction(spec.id)
                                 if (spec.clampedSpan >= 2) {
                                     BigTile(
                                         Modifier.weight(2f),
@@ -836,11 +823,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                         data.subtitle,
                                         data.on,
                                         dualTarget = data.dualTarget,
-                                        nudgeX = nudgeX,
-                                        nudgeY = nudgeY,
-                                        onPressChange = { down ->
-                                            pressedCell = if (down) rowIdx to colIdx else if (pressedCell == rowIdx to colIdx) null else pressedCell
-                                        },
+                                        bounceable = bCur,
+                                        previousBounceable = bPrev,
+                                        nextBounceable = bNext,
+                                        bounceEnd = !onLastCol,
+                                        onLongClick = longPressAction,
                                         onIcon = data.onIcon ?: data.onClick,
                                         onClick = data.onClick,
                                     )
@@ -848,11 +835,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                     SmallTile(
                                         Tile(data.symbol, data.title, data.on, data.onIcon ?: data.onClick),
                                         Modifier.weight(1f),
-                                        nudgeX = nudgeX,
-                                        nudgeY = nudgeY,
-                                        onPressChange = { down ->
-                                            pressedCell = if (down) rowIdx to colIdx else if (pressedCell == rowIdx to colIdx) null else pressedCell
-                                        },
+                                        bounceable = bCur,
+                                        previousBounceable = bPrev,
+                                        nextBounceable = bNext,
+                                        bounceEnd = !onLastCol,
+                                        onLongClick = longPressAction ?: data.onClick,
                                     )
                                 }
                             }
@@ -1631,6 +1618,21 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         }
     }
 
+    private fun tileSettingsAction(tileId: String): (() -> Unit)? {
+        val action = when (tileId) {
+            "internet", "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "bt", "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "dnd" -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
+            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "airplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            "night", "dark", "rotation" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound" -> Settings.ACTION_SOUND_SETTINGS
+            else -> null
+        } ?: return null
+        return { host.openSystemSettings(Intent(action)) }
+    }
+
     @Composable
     private fun BigTile(
         modifier: Modifier,
@@ -1639,37 +1641,17 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         subtitle: String,
         on: Boolean,
         dualTarget: Boolean = false,
-        nudgeX: Dp = 0.dp,
-        nudgeY: Dp = 0.dp,
-        onPressChange: (Boolean) -> Unit = {},
+        bounceable: AospBounceable? = null,
+        previousBounceable: AospBounceable? = null,
+        nextBounceable: AospBounceable? = null,
+        bounceEnd: Boolean = nextBounceable != null,
+        onLongClick: (() -> Unit)? = null,
         onIcon: () -> Unit,
         onClick: () -> Unit,
     ) {
         val colors = MaterialTheme.colorScheme
         var hovered by remember { mutableStateOf(false) }
         val interaction = remember { MutableInteractionSource() }
-        val pressed by interaction.collectIsPressedAsState()
-        var clickPulse by remember { mutableStateOf(false) }
-        LaunchedEffect(clickPulse) {
-            if (clickPulse) {
-                kotlinx.coroutines.delay(145L)
-                clickPulse = false
-            }
-        }
-        val activePress = pressed || clickPulse
-        LaunchedEffect(activePress) { onPressChange(activePress) }
-        val tileScale by animateFloatAsState(
-            if (activePress) 0.93f else 1f,
-            spring(dampingRatio = 0.55f, stiffness = 750f),
-            label = "big-tile-scale",
-        )
-        val tileCorner by animateDpAsState(
-            if (activePress) 14.dp else 24.dp,
-            spring(dampingRatio = 0.55f, stiffness = 750f),
-            label = "big-tile-corner",
-        )
-        val tx by animateDpAsState(nudgeX, spring(dampingRatio = 0.52f, stiffness = 700f), label = "big-tile-nx")
-        val ty by animateDpAsState(nudgeY, spring(dampingRatio = 0.52f, stiffness = 700f), label = "big-tile-ny")
         val iconBounce = remember { Animatable(1f) }
         var didInitBounce by remember { mutableStateOf(false) }
         LaunchedEffect(on) {
@@ -1680,10 +1662,16 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             iconBounce.snapTo(0.76f)
             iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
         }
-        val badgeCorner by animateDpAsState(
-            if (on) 14.dp else 24.dp,
+        // AOSP Android 17 QPR2 TileDefaults: inactive pill (28dp) -> active squircle (16dp).
+        val tileCorner by animateDpAsState(
+            if (on && !dualTarget) 16.dp else 28.dp,
             spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
-            label = "big-tile-badge-corner",
+            label = "aosp-big-tile-corner",
+        )
+        val badgeCorner by animateDpAsState(
+            if (on) 16.dp else 28.dp,
+            spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
+            label = "aosp-big-tile-badge-corner",
         )
         val tileBg by animateColorAsState(
             when {
@@ -1710,23 +1698,28 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         )
         val titleFg = if (!dualTarget && on) colors.onPrimary else colors.onSurface
         val subFg = if (!dualTarget && on) colors.onPrimary.copy(alpha = 0.8f) else colors.onSurfaceVariant
+        val bounceMod = if (bounceable != null) {
+            Modifier.aospBounceable(
+                bounceable = bounceable,
+                previousBounceable = previousBounceable,
+                nextBounceable = nextBounceable,
+                orientation = androidx.compose.foundation.gestures.Orientation.Horizontal,
+                bounceEnd = bounceEnd,
+                interactionSource = interaction.takeIf { !dualTarget },
+            )
+        } else {
+            Modifier
+        }
         Row(
             modifier
-                .graphicsLayer {
-                    scaleX = tileScale
-                    scaleY = tileScale
-                    translationX = tx.toPx()
-                    translationY = ty.toPx()
-                }
-                .height(56.dp).clip(RoundedCornerShape(tileCorner.coerceAtLeast(8.dp))).background(tileBg)
+                .then(bounceMod)
+                .height(58.dp).clip(RoundedCornerShape(tileCorner.coerceAtLeast(8.dp))).background(tileBg)
                 .pointerButtons(onHover = { hovered = it })
-                .clickable(
+                .combinedClickable(
                     interactionSource = interaction,
                     indication = androidx.compose.material3.ripple(bounded = true),
-                    onClick = {
-                        clickPulse = true
-                        onClick()
-                    },
+                    onClick = onClick,
+                    onLongClick = onLongClick,
                 )
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1734,7 +1727,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         ) {
             Box(
                 Modifier.size(44.dp).clip(RoundedCornerShape(badgeCorner.coerceAtLeast(0.dp))).background(badgeBg)
-                    .clickable(onClick = onIcon),
+                    .combinedClickable(onClick = onIcon, onLongClick = onLongClick),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(Modifier.graphicsLayer { scaleX = iconBounce.value; scaleY = iconBounce.value }) {
@@ -1754,30 +1747,15 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private fun SmallTile(
         tile: Tile,
         modifier: Modifier,
-        nudgeX: Dp = 0.dp,
-        nudgeY: Dp = 0.dp,
-        onPressChange: (Boolean) -> Unit = {},
+        bounceable: AospBounceable? = null,
+        previousBounceable: AospBounceable? = null,
+        nextBounceable: AospBounceable? = null,
+        bounceEnd: Boolean = nextBounceable != null,
+        onLongClick: (() -> Unit)? = null,
     ) {
         val colors = MaterialTheme.colorScheme
         var hovered by remember { mutableStateOf(false) }
         val interaction = remember { MutableInteractionSource() }
-        val pressed by interaction.collectIsPressedAsState()
-        var clickPulse by remember { mutableStateOf(false) }
-        LaunchedEffect(clickPulse) {
-            if (clickPulse) {
-                kotlinx.coroutines.delay(145L)
-                clickPulse = false
-            }
-        }
-        val activePress = pressed || clickPulse
-        LaunchedEffect(activePress) { onPressChange(activePress) }
-        val tileScale by animateFloatAsState(
-            if (activePress) 0.90f else 1f,
-            spring(dampingRatio = 0.55f, stiffness = 750f),
-            label = "qs-tile-scale",
-        )
-        val tx by animateDpAsState(nudgeX, spring(dampingRatio = 0.52f, stiffness = 700f), label = "qs-tile-nx")
-        val ty by animateDpAsState(nudgeY, spring(dampingRatio = 0.52f, stiffness = 700f), label = "qs-tile-ny")
         val iconBounce = remember { Animatable(1f) }
         var didInitBounce by remember { mutableStateOf(false) }
         LaunchedEffect(tile.on) {
@@ -1788,14 +1766,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             iconBounce.snapTo(0.74f)
             iconBounce.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 650f))
         }
+        // AOSP Android 17 QPR2 TileDefaults: circle/pill (28dp) -> active squircle (16dp).
         val corner by animateDpAsState(
-            when {
-                activePress -> 12.dp
-                tile.on -> 18.dp
-                else -> 32.dp
-            },
+            if (tile.on) 16.dp else 28.dp,
             spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS),
-            label = "qs-tile-corner",
+            label = "aosp-small-tile-corner",
         )
         val bg by animateColorAsState(
             if (tile.on) colors.primary else if (hovered) colors.surfaceContainerHighest else colors.surfaceContainerHigh,
@@ -1807,24 +1782,29 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             spring(dampingRatio = 1.0f, stiffness = 1600f),
             label = "qs-tile-fg",
         )
+        val bounceMod = if (bounceable != null) {
+            Modifier.aospBounceable(
+                bounceable = bounceable,
+                previousBounceable = previousBounceable,
+                nextBounceable = nextBounceable,
+                orientation = androidx.compose.foundation.gestures.Orientation.Horizontal,
+                bounceEnd = bounceEnd,
+                interactionSource = interaction,
+            )
+        } else {
+            Modifier
+        }
         Box(
             modifier
-                .graphicsLayer {
-                    scaleX = tileScale
-                    scaleY = tileScale
-                    translationX = tx.toPx()
-                    translationY = ty.toPx()
-                }
-                .height(56.dp).clip(RoundedCornerShape(corner.coerceAtLeast(8.dp)))
+                .then(bounceMod)
+                .height(58.dp).clip(RoundedCornerShape(corner.coerceAtLeast(8.dp)))
                 .background(bg)
                 .pointerButtons(onHover = { hovered = it })
-                .clickable(
+                .combinedClickable(
                     interactionSource = interaction,
                     indication = androidx.compose.material3.ripple(bounded = true),
-                    onClick = {
-                        clickPulse = true
-                        tile.action()
-                    },
+                    onClick = tile.action,
+                    onLongClick = onLongClick,
                 ),
             contentAlignment = Alignment.Center,
         ) {

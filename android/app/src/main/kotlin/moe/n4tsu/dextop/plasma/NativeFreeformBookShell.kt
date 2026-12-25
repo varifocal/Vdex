@@ -166,7 +166,21 @@ internal class NativeFreeformBookShell(
         val ui = BookUi(displayContext, this, this, this, this, displayId)
         bookUi = ui
 
-        val container = FrameLayout(displayContext).apply {
+        val container = object : FrameLayout(displayContext) {
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                if (dockHiddenForFullscreen && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    temporarilyRevealDock()
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+
+            override fun onHoverEvent(event: MotionEvent): Boolean {
+                if (dockHiddenForFullscreen && event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
+                    temporarilyRevealDock()
+                }
+                return super.onHoverEvent(event)
+            }
+        }.apply {
             clipChildren = false
             clipToPadding = false
         }
@@ -232,6 +246,20 @@ internal class NativeFreeformBookShell(
         wmExecutor.shutdownNow()
         systemExecutor.shutdownNow()
         host.log("Book Native (Freeform) stopped on display=$displayId")
+    }
+
+    private val rehideDockRunnable = Runnable {
+        if (!running || popupContainer != null) return@Runnable
+        scheduleTaskSync()
+    }
+
+    private fun temporarilyRevealDock() {
+        if (!dockHiddenForFullscreen) return
+        dockHiddenForFullscreen = false
+        bookUi?.setVisible(true)
+        updateDockOverlayBounds()
+        handler.removeCallbacks(rehideDockRunnable)
+        handler.postDelayed(rehideDockRunnable, 4_000L)
     }
 
     private fun updateDockOverlayBounds() {
@@ -920,11 +948,13 @@ internal class NativeFreeformBookShell(
         val view = ui.panelView(kind) ?: return
         val work = workArea()
         val popW = when (kind) {
+            "quick", "notifications", "internet", "power" -> dp(760)
             "clock" -> dp(340)
             "taskbar" -> dp(320)
-            else -> dp(400)
+            else -> dp(420)
         }.coerceAtMost(work.width() - dp(24))
         val popH = when (kind) {
+            "quick", "notifications", "internet", "power" -> dp(660)
             "clock" -> dp(380)
             "taskbar" -> dp(340)
             "media" -> dp(240)

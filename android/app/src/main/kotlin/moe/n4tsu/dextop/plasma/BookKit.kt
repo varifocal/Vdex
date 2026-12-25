@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -201,7 +202,19 @@ internal fun BookSlider(
     val colors = MaterialTheme.colorScheme
     var local by remember { mutableFloatStateOf(value) }
     var dragging by remember { mutableStateOf(false) }
-    val shown = (if (dragging) local else value).coerceIn(0f, 1f)
+    val rawShown = (if (dragging) local else value).coerceIn(0f, 1f)
+    // AOSP Android 17 QPR2 BrightnessSlider smooth value tracking & thumb/track dimensions.
+    val shown by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = rawShown,
+        animationSpec = if (dragging) androidx.compose.animation.core.snap()
+        else androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 700f),
+        label = "aosp-slider-value",
+    )
+    val handleW by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (dragging) 6.dp else 4.dp,
+        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.65f, stiffness = 800f),
+        label = "aosp-slider-thumb-w",
+    )
     var widthPx by remember { mutableFloatStateOf(1f) }
     val latestChange by androidx.compose.runtime.rememberUpdatedState(onChange)
     val latestCommit by androidx.compose.runtime.rememberUpdatedState(onCommit)
@@ -228,22 +241,48 @@ internal fun BookSlider(
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        val handleW = 4.dp
-        val gap = 4.dp
+        val gap = 6.dp
+        val trackH = 40.dp
         val usable = (maxWidth - handleW - gap * 2).coerceAtLeast(0.dp)
         val fillW = (usable * shown).coerceIn(0.dp, usable)
         val inactiveW = (usable - fillW).coerceAtLeast(0.dp)
+        val showIconInActive = inactiveW < 40.dp
+        val activeIconAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (showIconInActive) 1f else 0f,
+            animationSpec = if (showIconInActive) {
+                androidx.compose.animation.core.tween(durationMillis = 100, delayMillis = 33)
+            } else {
+                androidx.compose.animation.core.tween(durationMillis = 50)
+            },
+            label = "aosp-slider-active-icon-alpha",
+        )
+        val inactiveIconAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (showIconInActive) 0f else 1f,
+            animationSpec = if (!showIconInActive) {
+                androidx.compose.animation.core.tween(durationMillis = 100, delayMillis = 33)
+            } else {
+                androidx.compose.animation.core.tween(durationMillis = 50)
+            },
+            label = "aosp-slider-inactive-icon-alpha",
+        )
         Row(
-            Modifier.fillMaxWidth().height(44.dp),
+            Modifier.fillMaxWidth().height(52.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             if (fillW > 1.dp) {
                 Box(
-                    Modifier.width(fillW).height(44.dp)
-                        .clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp, topEnd = 6.dp, bottomEnd = 6.dp))
+                    Modifier.width(fillW).height(trackH)
+                        .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 2.dp, bottomEnd = 2.dp))
                         .background(colors.primary),
-                )
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    if (activeIconAlpha > 0.01f && fillW >= 34.dp) {
+                        Box(Modifier.padding(end = 10.dp).alpha(activeIconAlpha)) {
+                            Sym(symbol, colors.onPrimary, 20.dp, filled = true)
+                        }
+                    }
+                }
             }
             Box(
                 Modifier.width(handleW).height(52.dp)
@@ -252,15 +291,18 @@ internal fun BookSlider(
             )
             if (inactiveW > 1.dp) {
                 Box(
-                    Modifier.width(inactiveW).height(44.dp)
-                        .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 16.dp, bottomEnd = 16.dp))
+                    Modifier.width(inactiveW).height(trackH)
+                        .clip(RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 12.dp, bottomEnd = 12.dp))
                         .background(colors.surfaceContainerHighest),
-                )
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    if (inactiveIconAlpha > 0.01f && inactiveW >= 34.dp) {
+                        Box(Modifier.padding(end = 10.dp).alpha(inactiveIconAlpha)) {
+                            Sym(symbol, colors.onSurfaceVariant, 20.dp, filled = true)
+                        }
+                    }
+                }
             }
-        }
-        val iconCovered = shown > 0.86f
-        Box(Modifier.fillMaxWidth().padding(end = 14.dp), contentAlignment = Alignment.CenterEnd) {
-            Sym(symbol, if (iconCovered) colors.onPrimary else colors.onSurfaceVariant, 20.dp, filled = true)
         }
     }
 }
