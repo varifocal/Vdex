@@ -127,7 +127,7 @@ class BookUiAuditScreenshotTest {
     @Test
     fun renderQsSplitDark() {
         BookLive.media = PlasmaSystemControls.MediaInfo(
-            title = "Starboy", artist = "The Weeknd", playing = false,
+            title = "Starboy", artist = "The Weeknd", playing = true,
             packageName = "com.spotify.music", positionMs = 74_000L, durationMs = 230_000L, outputName = "Tab A9+ Speakers",
         )
         val panels = BookPanels(context, fakeHost())
@@ -139,7 +139,7 @@ class BookUiAuditScreenshotTest {
     @Test
     fun renderQsSplitLight() {
         BookLive.media = PlasmaSystemControls.MediaInfo(
-            title = "Starboy", artist = "The Weeknd", playing = false,
+            title = "Starboy", artist = "The Weeknd", playing = true,
             packageName = "com.spotify.music", positionMs = 74_000L, durationMs = 230_000L, outputName = "Tab A9+ Speakers",
         )
         val panels = BookPanels(context, fakeHost())
@@ -177,7 +177,7 @@ class BookUiAuditScreenshotTest {
     @Test
     fun renderMediaDark() {
         BookLive.media = PlasmaSystemControls.MediaInfo(
-            title = "Blinding Lights", artist = "The Weeknd", playing = false,
+            title = "Blinding Lights", artist = "The Weeknd", playing = true,
             packageName = "com.spotify.music", positionMs = 90_000L, durationMs = 200_000L,
         )
         val panels = BookPanels(context, fakeHost())

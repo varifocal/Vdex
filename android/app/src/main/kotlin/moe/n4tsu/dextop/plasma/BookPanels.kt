@@ -1287,31 +1287,51 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         Modifier.fillMaxWidth().fillMaxHeight()
                             .verticalScroll(rememberScrollState())
                             .animateContentSize(AospMotion.spatialExpressive()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (ongoingItems.isNotEmpty()) {
-                            Text(
-                                "Ongoing · ${ongoingItems.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 6.dp, top = 2.dp),
-                            )
-                            ongoingItems.forEach { item ->
-                                androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    "Ongoing · ${ongoingItems.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp, bottom = 3.dp),
+                                )
+                                ongoingItems.forEachIndexed { idx, item ->
+                                    val topR = if (idx == 0) 24.dp else 6.dp
+                                    val botR = if (idx == ongoingItems.lastIndex) 24.dp else 6.dp
+                                    androidx.compose.runtime.key(item.key) {
+                                        NotificationCard(item, topCorner = topR, bottomCorner = botR)
+                                    }
+                                }
                             }
                         }
-                        activeItems.forEach { item ->
-                            androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                        if (activeItems.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                activeItems.forEachIndexed { idx, item ->
+                                    val topR = if (idx == 0) 24.dp else 6.dp
+                                    val botR = if (idx == activeItems.lastIndex) 24.dp else 6.dp
+                                    androidx.compose.runtime.key(item.key) {
+                                        NotificationCard(item, topCorner = topR, bottomCorner = botR)
+                                    }
+                                }
+                            }
                         }
                         if (silentItems.isNotEmpty()) {
-                            Text(
-                                "${tr("uiSilent")} · ${silentItems.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 6.dp, top = 4.dp),
-                            )
-                            silentItems.forEach { item ->
-                                androidx.compose.runtime.key(item.key) { NotificationCard(item) }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    "${tr("uiSilent")} · ${silentItems.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 3.dp),
+                                )
+                                silentItems.forEachIndexed { idx, item ->
+                                    val topR = if (idx == 0) 24.dp else 6.dp
+                                    val botR = if (idx == silentItems.lastIndex) 24.dp else 6.dp
+                                    androidx.compose.runtime.key(item.key) {
+                                        NotificationCard(item, topCorner = topR, bottomCorner = botR)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1367,19 +1387,35 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         }
     }
 
+    private fun formatMediaTime(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return "%d:%02d".format(mins, secs)
+    }
+
     @Composable
-    private fun QsLiveMediaCard(media: PlasmaSystemControls.MediaInfo) {
+    private fun QsLiveMediaCard(
+        media: PlasmaSystemControls.MediaInfo,
+        allowCollapse: Boolean = true,
+    ) {
         val colors = MaterialTheme.colorScheme
         val art = BookLive.mediaArt
         val appIcon = BookLive.mediaIcon
         val outputLabel = media.outputName ?: output ?: "This device"
         var mediaExpanded by remember { mutableStateOf(true) }
+        val expandedNow = if (allowCollapse) mediaExpanded else true
         val cardHeight by animateDpAsState(
-            if (mediaExpanded) 132.dp else 74.dp,
+            if (expandedNow) 152.dp else 76.dp,
             AospMotion.spatialExpressive(),
             label = "media-card-h",
         )
-        val progress = if (media.durationMs > 0L) (media.positionMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f) else 0.35f
+        val progress = if (media.durationMs > 0L) {
+            (media.positionMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0.35f
+        }
+        // AOSP MediaControlPanel morph: circle (26dp) when paused -> rounded square (16dp) when playing
         val playCorner by animateDpAsState(
             if (media.playing) 16.dp else 26.dp,
             AospMotion.spatialFast(),
@@ -1387,7 +1423,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
         )
 
         Box(
-            Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)).clip(RoundedCornerShape(24.dp))
+            Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(68.dp)).clip(RoundedCornerShape(26.dp))
                 .background(colors.surfaceContainerHigh)
                 .clickable(enabled = media.packageName.isNotEmpty()) {
                     host.closePanel()
@@ -1399,12 +1435,23 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     remember(art) { art.asImageBitmap() },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)),
+                    modifier = Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(68.dp)),
                 )
                 Box(
-                    Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)).background(
+                    Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(68.dp)).background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0x88000000), Color(0xCC000000)),
+                            colors = listOf(Color(0x66000000), Color(0xBB000000), Color(0xDD000000)),
+                        ),
+                    ),
+                )
+            } else {
+                Box(
+                    Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(68.dp)).background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                colors.primaryContainer.copy(alpha = 0.42f),
+                                colors.surfaceContainerHigh,
+                            ),
                         ),
                     ),
                 )
@@ -1413,37 +1460,50 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             val fgSub = if (art != null) Color.White.copy(alpha = 0.78f) else colors.onSurfaceVariant
 
             Column(
-                Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(64.dp)).padding(12.dp),
+                Modifier.fillMaxWidth().height(cardHeight.coerceAtLeast(68.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Top row: app icon + output switcher chip
+                // Top row: app icon + output switcher chip + optional collapse button
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(26.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(26.dp).clip(CircleShape)
+                            .background(if (art != null) Color.White.copy(alpha = 0.16f) else colors.surfaceContainerHighest),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         if (appIcon != null) DrawableIcon(appIcon, 18.dp) else Sym("music_note", fg, 16.dp)
                     }
                     Spacer(Modifier.weight(1f))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(
-                            Modifier.clip(CircleShape).background(colors.primaryContainer.copy(alpha = 0.92f))
+                            Modifier.clip(CircleShape).background(colors.primaryContainer.copy(alpha = 0.94f))
                                 .clickable { openSound() }
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Sym("speaker", colors.onPrimaryContainer, 14.dp)
-                            Text(outputLabel, style = MaterialTheme.typography.labelSmall, color = colors.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Sym("speaker", colors.onPrimaryContainer, 14.dp, filled = true)
+                            Text(
+                                outputLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Box(
-                            Modifier.size(26.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
-                                .clickable { mediaExpanded = !mediaExpanded },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Sym(if (mediaExpanded) "expand_less" else "expand_more", fg, 16.dp)
+                        if (allowCollapse) {
+                            Box(
+                                Modifier.size(26.dp).clip(CircleShape)
+                                    .background(if (art != null) Color.White.copy(alpha = 0.16f) else colors.surfaceContainerHighest)
+                                    .clickable { mediaExpanded = !mediaExpanded },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Sym(if (expandedNow) "expand_less" else "expand_more", fg, 16.dp)
+                            }
                         }
                     }
                 }
 
-                // Middle row: track title/artist + expressive play/pause pill
+                // Middle row: track title/artist + morphing AOSP play/pause button
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1456,126 +1516,63 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         }
                     }
                     Box(
-                        Modifier.size(width = 52.dp, height = 42.dp).clip(RoundedCornerShape(playCorner.coerceAtLeast(0.dp)))
-                            .background(colors.primaryContainer)
+                        Modifier.size(width = 50.dp, height = 46.dp)
+                            .clip(RoundedCornerShape(playCorner.coerceAtLeast(8.dp)))
+                            .background(if (media.playing) colors.primary else colors.primaryContainer)
                             .clickable { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) } },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Sym(if (media.playing) "pause" else "play_arrow", colors.onPrimaryContainer, 24.dp, filled = true)
+                        Sym(
+                            if (media.playing) "pause" else "play_arrow",
+                            if (media.playing) colors.onPrimary else colors.onPrimaryContainer,
+                            24.dp,
+                            filled = true,
+                        )
                     }
                 }
 
-                // Bottom row: prev + wavy seek bar + next + open app (contracts smoothly in compact mode)
+                // Bottom row: prev + AOSP animated SquigglyProgress + timestamps + next + open app
                 AnimatedVisibility(
-                    visible = mediaExpanded,
+                    visible = expandedNow,
                     enter = fadeIn(tween(160, easing = AospEasings.EmphasizedDecelerate)),
                     exit = fadeOut(tween(100, easing = AospEasings.EmphasizedAccelerate)),
                 ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BookIconButton("skip_previous", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) } }, size = 32.dp, tint = fg)
-                    SquigglyProgressBar(
-                        progress = progress,
-                        playing = media.playing,
-                        activeColor = fg,
-                        inactiveColor = fg.copy(alpha = 0.28f),
-                        onSeek = { frac ->
-                            if (media.durationMs > 0L) {
-                                host.background { host.controls.seekMedia((media.durationMs * frac).toLong()) }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BookIconButton("skip_previous", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) } }, size = 32.dp, tint = fg)
+                            AospSquigglyProgressBar(
+                                progress = progress,
+                                playing = media.playing,
+                                activeColor = fg,
+                                inactiveColor = fg.copy(alpha = 0.30f),
+                                onSeek = { frac ->
+                                    if (media.durationMs > 0L) {
+                                        host.background { host.controls.seekMedia((media.durationMs * frac).toLong()) }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(24.dp),
+                            )
+                            BookIconButton("skip_next", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) } }, size = 32.dp, tint = fg)
+                            if (media.packageName.isNotEmpty()) {
+                                BookIconButton("open_in_new", { host.closePanel(); host.launch(media.packageName) }, size = 28.dp, tint = fgSub)
                             }
-                        },
-                        modifier = Modifier.weight(1f).height(24.dp),
-                    )
-                    BookIconButton("skip_next", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) } }, size = 32.dp, tint = fg)
-                    if (media.packageName.isNotEmpty()) {
-                        BookIconButton("open_in_new", { host.closePanel(); host.launch(media.packageName) }, size = 30.dp, tint = fgSub)
-                    }
-                }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun SquigglyProgressBar(
-        progress: Float,
-        playing: Boolean,
-        activeColor: Color,
-        inactiveColor: Color,
-        onSeek: (Float) -> Unit,
-        modifier: Modifier = Modifier,
-    ) {
-        val phase = 0f
-        var widthPx by remember { mutableFloatStateOf(1f) }
-        val latestSeek by androidx.compose.runtime.rememberUpdatedState(onSeek)
-        val path = remember { Path() }
-
-        Canvas(
-            modifier.onGloballyPositioned { widthPx = it.size.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        down.consume()
-                        latestSeek((down.position.x / widthPx).coerceIn(0f, 1f))
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            change.consume()
-                            latestSeek((change.position.x / widthPx).coerceIn(0f, 1f))
+                        }
+                        if (media.durationMs > 0L) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 38.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(formatMediaTime(media.positionMs), style = MaterialTheme.typography.labelSmall, color = fgSub)
+                                Text(formatMediaTime(media.durationMs), style = MaterialTheme.typography.labelSmall, color = fgSub)
+                            }
                         }
                     }
-                },
-        ) {
-            val midY = size.height / 2f
-            if (size.width <= 12f || size.height <= 4f) return@Canvas
-            val maxThumb = (size.width - 4f).coerceAtLeast(4f)
-            val thumbX = (size.width * progress.coerceIn(0f, 1f)).coerceIn(4f, maxThumb)
-            // Inactive straight track
-            drawLine(
-                color = inactiveColor,
-                start = Offset(thumbX + 6f, midY),
-                end = Offset(size.width, midY),
-                strokeWidth = 3.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-            // Active wavy (when playing) or flat (when paused) track
-            val activeEnd = (thumbX - 6f).coerceAtLeast(0f)
-            if (activeEnd > 2f) {
-                if (playing) {
-                    path.reset()
-                    val amp = 2.6.dp.toPx()
-                    val waveLen = 16.dp.toPx()
-                    val step = 3f
-                    var x = 0f
-                    path.moveTo(0f, midY + amp * kotlin.math.sin(phase).toFloat())
-                    while (x <= activeEnd) {
-                        val y = midY + amp * kotlin.math.sin((x / waveLen) * 2.0 * kotlin.math.PI + phase).toFloat()
-                        path.lineTo(x, y)
-                        x += step
-                    }
-                    drawPath(path, color = activeColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-                } else {
-                    drawLine(
-                        color = activeColor,
-                        start = Offset(0f, midY),
-                        end = Offset(activeEnd, midY),
-                        strokeWidth = 3.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
                 }
             }
-            // Vertical pill thumb
-            drawLine(
-                color = activeColor,
-                start = Offset(thumbX, midY - 7.dp.toPx()),
-                end = Offset(thumbX, midY + 7.dp.toPx()),
-                strokeWidth = 3.5.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
         }
     }
 
@@ -2214,6 +2211,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (dualTarget) {
+                Sym("chevron_right", subFg, 18.dp)
+            }
         }
     }
 
@@ -2551,7 +2551,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
 
     @Composable
-    private fun NotificationCard(item: DextopNotification) {
+    private fun NotificationCard(
+        item: DextopNotification,
+        topCorner: Dp = 24.dp,
+        bottomCorner: Dp = 24.dp,
+    ) {
         val colors = MaterialTheme.colorScheme
         val open = item.key in expanded
         val clearing = item.key in clearingNotifKeys
@@ -2580,10 +2584,15 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             AospMotion.spatialFast(),
             label = "notif-chevron",
         )
-        val cardCorner by animateDpAsState(
-            if (open) 18.dp else 24.dp,
+        val animTop by animateDpAsState(
+            if (open) 20.dp else topCorner,
             AospMotion.spatialFast(),
-            label = "notif-corner",
+            label = "notif-top-corner",
+        )
+        val animBot by animateDpAsState(
+            if (open) 20.dp else bottomCorner,
+            AospMotion.spatialFast(),
+            label = "notif-bot-corner",
         )
         val swipeOffset = remember(item.key) { Animatable(0f) }
         val swipeScope = rememberCoroutineScope()
@@ -2597,7 +2606,14 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     scaleX = dissolveScale
                     scaleY = dissolveScale
                 }
-                .clip(RoundedCornerShape(cardCorner.coerceAtLeast(12.dp)))
+                .clip(
+                    RoundedCornerShape(
+                        topStart = animTop.coerceAtLeast(4.dp),
+                        topEnd = animTop.coerceAtLeast(4.dp),
+                        bottomStart = animBot.coerceAtLeast(4.dp),
+                        bottomEnd = animBot.coerceAtLeast(4.dp),
+                    ),
+                )
                 .background(cardBg)
                 .animateContentSize(AospMotion.spatialExpressive())
                 .then(
@@ -2905,41 +2921,32 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     }
     // endregion
 
-    // region media (the live activity's panel)
+    // region media (the live activity's panel — full AOSP MediaControlPanel with SquigglyProgress)
     @Composable
     fun MediaPanel() {
         val colors = MaterialTheme.colorScheme
         val media = BookLive.media
-        BookPanelSurface(380.dp) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Box(Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(colors.primaryContainer), contentAlignment = Alignment.Center) {
-                        val art = BookLive.mediaArt
-                        val icon = BookLive.mediaIcon
-                        when {
-                            art != null -> androidx.compose.foundation.Image(remember(art) { art.asImageBitmap() }, null, Modifier.size(64.dp),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                            icon != null -> DrawableIcon(icon, 44.dp)
-                            else -> Sym("music_note", colors.onPrimaryContainer, 32.dp)
+        BookPanelSurface(400.dp) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (media != null) {
+                    QsLiveMediaCard(media, allowCollapse = false)
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                            .background(colors.surfaceContainerHigh).padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).background(colors.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Sym("music_note", colors.onSurfaceVariant, 24.dp)
                         }
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(media?.title ?: tr("uiNothingPlaying"), style = MaterialTheme.typography.titleMedium,
-                            color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        media?.artist?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1) }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    BookIconButton("skip_previous", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS) } }, size = 52.dp, tint = colors.onSurface)
-                    BookIconButton(if (media?.playing == true) "pause" else "play_arrow",
-                        { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) } }, size = 64.dp, selected = true)
-                    BookIconButton("skip_next", { host.background { host.controls.mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) } }, size = 52.dp, tint = colors.onSurface)
-                }
-                if (media != null && media.packageName.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().clip(CircleShape).background(colors.surfaceContainerHighest)
-                        .clickable { host.closePanel(); host.launch(media.packageName) }.padding(12.dp),
-                        horizontalArrangement = Arrangement.Center) {
-                        Text(tr("uiOpenApp"), style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                        Column(Modifier.weight(1f)) {
+                            Text(tr("uiNothingPlaying"), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                            Text("Start playing media to control it here", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        }
                     }
                 }
             }

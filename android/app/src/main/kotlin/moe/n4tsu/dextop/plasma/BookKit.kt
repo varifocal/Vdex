@@ -206,8 +206,6 @@ internal fun AospHorizontalBattery(
 }
 
 /**
- * Draws a continuous hairline border along the left, top-left arc, top, top-right arc, and right
- * edges ONLY, leaving the bottom edge open so ta/**
  * Pure GPU RenderThread slide-from-behind reveal: clips to bounds and translates on the GPU
  * from completely out of view behind the taskbar ([fromBottom] = true) or behind the titlebar
  * ([fromBottom] = false) into view with zero Compose relayout or recomposition overhead.
@@ -218,98 +216,6 @@ internal fun Modifier.slideFromBehind(
 ): Modifier = this.clipToBounds().graphicsLayer {
     val t = progress().coerceIn(0f, 1f)
     translationY = if (fromBottom) (1f - t) * size.height else -(1f - t) * size.height
-}
-
-h = bolt, color = Color.White)
-        }
-    }
-}
-
-/**
- * Draws a continuous hairline border along the left, top-left arc, top, top-right arc, and right
- * edges ONLY, leaving the bottom edge open so taskbar-attached menus merge into the taskbar.
- */
-
-/**
- * Morphing vertical border-growth reveal: clips and expands height from 0 -> full height directly
- * out of the attached taskbar edge ([fromBottom] = true) or titlebar edge ([fromBottom] = false)
- * so menus physically emerge from the bar outline instead of floating in.
- */
-internal fun Modifier.borderGrowReveal(
-    progress: Float,
-    fromBottom: Boolean = true,
-): Modifier = this.clipToBounds().layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints)
-    val t = progress.coerceIn(0f, 1f)
-    val visibleH = (placeable.height * t).roundToInt().coerceAtLeast(1)
-    layout(placeable.width, visibleH) {
-        val y = if (fromBottom) 0 else visibleH - placeable.height
-        placeable.placeRelative(0, y)
-    }
-}
-
-internal fun Modifier.dockAttachedBorder(
-    topCornerRadius: Dp,
-    borderColor: Color,
-    strokeWidth: Dp = 1.dp,
-): Modifier = this.drawWithContent {
-    drawContent()
-    val sw = strokeWidth.toPx()
-    val half = sw / 2f
-    val r = topCornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
-    val path = Path().apply {
-        moveTo(half, size.height)
-        lineTo(half, r + half)
-        arcTo(
-            rect = Rect(half, half, r * 2f - half, r * 2f - half),
-            startAngleDegrees = 180f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false,
-        )
-        lineTo(size.width - r - half, half)
-        arcTo(
-            rect = Rect(size.width - r * 2f + half, half, size.width - half, r * 2f - half),
-            startAngleDegrees = 270f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false,
-        )
-        lineTo(size.width - half, size.height)
-    }
-    drawPath(path = path, color = borderColor, style = Stroke(width = sw))
-}
-
-/**
- * Draws a continuous hairline border along the left, bottom-left arc, bottom, bottom-right arc,
- * and right edges ONLY, leaving the top edge open so titlebar menus merge into the titlebar.
- */
-internal fun Modifier.titlebarAttachedBorder(
-    bottomCornerRadius: Dp,
-    borderColor: Color,
-    strokeWidth: Dp = 1.dp,
-): Modifier = this.drawWithContent {
-    drawContent()
-    val sw = strokeWidth.toPx()
-    val half = sw / 2f
-    val r = bottomCornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
-    val path = Path().apply {
-        moveTo(half, 0f)
-        lineTo(half, size.height - r - half)
-        arcTo(
-            rect = Rect(half, size.height - r * 2f + half, r * 2f - half, size.height - half),
-            startAngleDegrees = 180f,
-            sweepAngleDegrees = -90f,
-            forceMoveTo = false,
-        )
-        lineTo(size.width - r - half, size.height - half)
-        arcTo(
-            rect = Rect(size.width - r * 2f + half, size.height - r * 2f + half, size.width - half, size.height - half),
-            startAngleDegrees = 90f,
-            sweepAngleDegrees = -90f,
-            forceMoveTo = false,
-        )
-        lineTo(size.width - half, 0f)
-    }
-    drawPath(path = path, color = borderColor, style = Stroke(width = sw))
 }
 
 /**
@@ -565,9 +471,18 @@ internal fun BookSlider(
                         .background(colors.primary),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
-                    if (activeIconAlpha > 0.01f && fillW >= 34.dp) {
+                    if (activeIconAlpha > 0.01f && fillW >= 38.dp) {
                         Box(Modifier.padding(end = 10.dp).alpha(activeIconAlpha)) {
-                            Sym(symbol, colors.onPrimary, 20.dp, filled = true)
+                            if (dragging) {
+                                Text(
+                                    "${(shown * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onPrimary,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                Sym(symbol, colors.onPrimary, 20.dp, filled = true)
+                            }
                         }
                     }
                 }
@@ -584,9 +499,18 @@ internal fun BookSlider(
                         .background(colors.surfaceContainerHighest),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
-                    if (inactiveIconAlpha > 0.01f && inactiveW >= 34.dp) {
+                    if (inactiveIconAlpha > 0.01f && inactiveW >= 38.dp) {
                         Box(Modifier.padding(end = 10.dp).alpha(inactiveIconAlpha)) {
-                            Sym(symbol, colors.onSurfaceVariant, 20.dp, filled = true)
+                            if (dragging) {
+                                Text(
+                                    "${(shown * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                Sym(symbol, colors.onSurfaceVariant, 20.dp, filled = true)
+                            }
                         }
                     }
                 }
@@ -697,5 +621,178 @@ internal fun Modifier.blockPointer() = pointerInput(Unit) {
             val event = awaitPointerEvent(PointerEventPass.Final)
             event.changes.forEach { if (!it.isConsumed) it.consume() }
         }
+    }
+}
+
+/**
+ * Faithful Jetpack Compose port of AOSP SystemUI's SquigglyProgress:
+ * cubic-bezier half-wavelength wave segments, 1.5-wavelength amplitude taper around the playhead,
+ * EmphasizedDecelerate (800ms, 60ms delay) wave rise on play and StandardDecelerate (550ms) flatten
+ * on pause, and a frame-locked phase loop that stays completely idle when paused.
+ */
+@Composable
+internal fun AospSquigglyProgressBar(
+    progress: Float,
+    playing: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+    onSeek: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val heightFraction = remember { androidx.compose.animation.core.Animatable(if (playing) 1f else 0f) }
+    androidx.compose.runtime.LaunchedEffect(playing) {
+        if (playing) {
+            heightFraction.animateTo(
+                1f,
+                androidx.compose.animation.core.tween(
+                    durationMillis = 800,
+                    delayMillis = 60,
+                    easing = AospEasings.EmphasizedDecelerate,
+                ),
+            )
+        } else {
+            heightFraction.animateTo(
+                0f,
+                androidx.compose.animation.core.tween(
+                    durationMillis = 550,
+                    easing = AospEasings.StandardDecelerate,
+                ),
+            )
+        }
+    }
+
+    var phaseOffsetDp by remember { mutableFloatStateOf(0f) }
+    val waveLengthDp = 20f
+    val phaseSpeedDpPerSec = 10f
+
+    androidx.compose.runtime.LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var lastNanos = -1L
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { frameNanos ->
+                if (lastNanos >= 0L) {
+                    val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    phaseOffsetDp = (phaseOffsetDp + dtSec * phaseSpeedDpPerSec) % waveLengthDp
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragProgress by remember { mutableFloatStateOf(progress) }
+    val latestSeek by androidx.compose.runtime.rememberUpdatedState(onSeek)
+    val path = remember { Path() }
+    val shownProgress = (if (dragging) dragProgress else progress).coerceIn(0f, 1f)
+
+    Canvas(
+        modifier
+            .onGloballyPositioned { widthPx = it.size.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    dragging = true
+                    dragProgress = (down.position.x / widthPx).coerceIn(0f, 1f)
+                    latestSeek(dragProgress)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        change.consume()
+                        dragProgress = (change.position.x / widthPx).coerceIn(0f, 1f)
+                        latestSeek(dragProgress)
+                    }
+                    dragging = false
+                }
+            },
+    ) {
+        val totalWidth = size.width
+        val midY = size.height / 2f
+        if (totalWidth <= 12f || size.height <= 4f) return@Canvas
+
+        val waveLength = waveLengthDp.dp.toPx()
+        val lineAmplitude = 2.4.dp.toPx()
+        val strokeW = 2.8.dp.toPx()
+        val phaseOffset = phaseOffsetDp.dp.toPx()
+        val hf = heightFraction.value
+
+        val transitionPeriods = 1.5f
+        val minWaveEndpoint = 0.2f
+        val matchedWaveEndpoint = 0.6f
+
+        val totalProgressPx = totalWidth * shownProgress
+        val waveProgressPx = totalWidth * if (shownProgress > matchedWaveEndpoint) {
+            shownProgress
+        } else {
+            val frac = (shownProgress / matchedWaveEndpoint).coerceIn(0f, 1f)
+            minWaveEndpoint + (matchedWaveEndpoint - minWaveEndpoint) * frac
+        }
+
+        val waveStart = -phaseOffset - waveLength / 2f
+        val transitionLen = transitionPeriods * waveLength
+
+        fun computeAmplitude(x: Float, sign: Float): Float {
+            val a = waveProgressPx + transitionLen / 2f
+            val b = waveProgressPx - transitionLen / 2f
+            val coeff = if (a == b) 0f else ((x - a) / (b - a)).coerceIn(0f, 1f)
+            return sign * hf * lineAmplitude * coeff
+        }
+
+        path.reset()
+        path.moveTo(waveStart, midY)
+        var currentX = waveStart
+        var waveSign = 1f
+        var currentAmp = computeAmplitude(currentX, waveSign)
+        val halfWave = waveLength / 2f
+        while (currentX < totalWidth) {
+            waveSign = -waveSign
+            val nextX = currentX + halfWave
+            val midX = currentX + halfWave / 2f
+            val nextAmp = computeAmplitude(nextX, waveSign)
+            path.cubicTo(midX, midY + currentAmp, midX, midY + nextAmp, nextX, midY + nextAmp)
+            currentAmp = nextAmp
+            currentX = nextX
+        }
+
+        val clipTop = midY - lineAmplitude - strokeW
+        val clipBottom = midY + lineAmplitude + strokeW
+        val thumbHalfGap = 5.dp.toPx()
+        val activeClipEnd = (totalProgressPx - thumbHalfGap).coerceAtLeast(0f)
+        val inactiveClipStart = (totalProgressPx + thumbHalfGap).coerceAtMost(totalWidth)
+
+        // Played squiggly section
+        if (activeClipEnd > 0f) {
+            drawContext.canvas.save()
+            drawContext.canvas.clipRect(0f, clipTop, activeClipEnd, clipBottom)
+            drawPath(path, color = activeColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+            drawContext.canvas.restore()
+            val startAmp = kotlin.math.cos(kotlin.math.abs(waveStart) / waveLength * (2.0 * kotlin.math.PI)).toFloat()
+            drawCircle(
+                color = activeColor,
+                radius = strokeW / 2f,
+                center = Offset(strokeW / 2f, midY + startAmp * lineAmplitude * hf),
+            )
+        }
+
+        // Unplayed smoothly-damped transition section
+        if (inactiveClipStart < totalWidth) {
+            drawContext.canvas.save()
+            drawContext.canvas.clipRect(inactiveClipStart, clipTop, totalWidth, clipBottom)
+            drawPath(path, color = inactiveColor, style = Stroke(width = strokeW, cap = StrokeCap.Round))
+            drawContext.canvas.restore()
+        }
+
+        // AOSP vertical pill thumb handle (4dp x 16dp)
+        val thumbX = totalProgressPx.coerceIn(3.dp.toPx(), (totalWidth - 3.dp.toPx()).coerceAtLeast(3.dp.toPx()))
+        val thumbHalfH = if (dragging) 8.5.dp.toPx() else 7.dp.toPx()
+        drawLine(
+            color = activeColor,
+            start = Offset(thumbX, midY - thumbHalfH),
+            end = Offset(thumbX, midY + thumbHalfH),
+            strokeWidth = (if (dragging) 4.5 else 3.5).dp.toPx(),
+            cap = StrokeCap.Round,
+        )
     }
 }

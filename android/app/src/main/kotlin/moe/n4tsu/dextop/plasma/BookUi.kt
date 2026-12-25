@@ -2148,6 +2148,7 @@ internal class BookUi(
         val colors = MaterialTheme.colorScheme
         val query = launcherQuery
         var expanded by remember { mutableStateOf(BookStore.flag(context, BookStore.LAUNCHER_EXPANDED, false)) }
+        var filterTab by remember { mutableStateOf("all") } // "all", "pinned", "running"
         val focusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) {
             launcherQuery = ""
@@ -2158,16 +2159,20 @@ internal class BookUi(
         val gridState = rememberLazyGridState()
         val calcResult = remember(query) { if (query.isNotBlank()) PlasmaSearch.calculate(query) else null }
         val allSorted = remember(appsTick) { launcher.apps().sortedBy { it.label.lowercase() } }
-        val pinnedApps = remember(query, launcherPinned, allSorted) {
-            if (query.isNotBlank()) emptyList()
+        val runningPkgs = remember(tasks) { tasks.filter { it.running }.map { it.packageName }.toSet() }
+        val pinnedApps = remember(query, filterTab, launcherPinned, allSorted) {
+            if (query.isNotBlank() || filterTab == "running") emptyList()
             else launcherPinned.mapNotNull { pkg -> allSorted.firstOrNull { it.packageName == pkg } }
         }
-        val apps = remember(query, appsTick, launcherPinned, allSorted) {
-            if (query.isNotBlank()) {
-                PlasmaSearch.apps(launcher, query)
-            } else {
-                val pinnedSet = launcherPinned.toSet()
-                allSorted.filterNot { it.packageName in pinnedSet }
+        val apps = remember(query, filterTab, appsTick, launcherPinned, allSorted, runningPkgs) {
+            when {
+                query.isNotBlank() -> PlasmaSearch.apps(launcher, query)
+                filterTab == "pinned" -> emptyList()
+                filterTab == "running" -> allSorted.filter { it.packageName in runningPkgs }
+                else -> {
+                    val pinnedSet = launcherPinned.toSet()
+                    allSorted.filterNot { it.packageName in pinnedSet }
+                }
             }
         }
         val totalVisibleApps = pinnedApps.size + apps.size
@@ -2196,176 +2201,319 @@ internal class BookUi(
             else -> PaddingValues(0.dp)
         }
         BoxWithConstraints(Modifier.fillMaxWidth().padding(launcherEdgePadding), contentAlignment = launcherAlign) {
-        val availableWidth = (maxWidth - PANEL_SHADOW * 2).coerceAtLeast(0.dp)
-        val targetWidth = if (expanded) minOf(840.dp, availableWidth)
-            else minOf(540.dp, availableWidth * .86f)
-        val launcherWidth by animateDpAsState(targetWidth,
-            MaterialTheme.motionScheme.defaultSpatialSpec(), label = "launcher-width")
-        val launcherEntrance = remember { Animatable(0f) }
-        LaunchedEffect(Unit) {
-            launcherEntrance.animateTo(1f, tween(220, easing = AospEasings.EmphasizedDecelerate))
-        }
-        Box(
-            Modifier
-                .padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = PANEL_SHADOW, bottom = 0.dp)
-                .alpha(fade)
-                .slideFromBehind(progress = { launcherEntrance.value }, fromBottom = true),
-        ) {
-            Surface(
-                modifier = Modifier.width(launcherWidth.coerceAtLeast(0.dp)).height((launcherHeightDp.dp - PANEL_SHADOW).coerceAtLeast(0.dp))
-                    .blockPointer()
-                    .onScreen { launcherBounds = it },
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
-                color = colors.surfaceContainer,
-                tonalElevation = 4.dp,
-                shadowElevation = 0.dp,
+            val availableWidth = (maxWidth - PANEL_SHADOW * 2).coerceAtLeast(0.dp)
+            val targetWidth = if (expanded) minOf(840.dp, availableWidth)
+            else minOf(560.dp, availableWidth * .88f)
+            val launcherWidth by animateDpAsState(
+                targetWidth,
+                MaterialTheme.motionScheme.defaultSpatialSpec(),
+                label = "launcher-width",
+            )
+            val launcherEntrance = remember { Animatable(0f) }
+            LaunchedEffect(Unit) {
+                launcherEntrance.animateTo(1f, tween(220, easing = AospEasings.EmphasizedDecelerate))
+            }
+            Box(
+                Modifier
+                    .padding(start = PANEL_SHADOW, end = PANEL_SHADOW, top = PANEL_SHADOW, bottom = 0.dp)
+                    .alpha(fade)
+                    .slideFromBehind(progress = { launcherEntrance.value }, fromBottom = true),
             ) {
-                Column(Modifier.fillMaxSize()) {
-                    // Top Search + Expand Bar
-                    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextField(
-                                value = query,
-                                onValueChange = { launcherQuery = it; launcherSelectedIndex = -1 },
-                                modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                                singleLine = true,
-                                shape = CircleShape,
-                                placeholder = { Text("Search...") },
-                                leadingIcon = { Sym("search", colors.onSurfaceVariant, 22.dp) },
-                                trailingIcon = if (query.isNotEmpty()) {
-                                    { BookIconButton("close", { launcherQuery = "" }, size = 32.dp, tint = colors.onSurfaceVariant) }
-                                } else null,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(onGo = { submitLauncherQuery() }),
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = colors.surfaceContainerHighest,
-                                    unfocusedContainerColor = colors.surfaceContainerHighest,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                ),
-                            )
-                            BookIconButton(if (expanded) "expand_more" else "expand_less", {
-                                expanded = !expanded
-                                BookStore.setFlag(context, BookStore.LAUNCHER_EXPANDED, expanded)
-                            }, size = 48.dp,
-                                container = colors.primaryContainer, tint = colors.onPrimaryContainer)
-                        }
-
-                        // Instant KRunner-style Calculator Result Card with M3E spring reveal
-                        AnimatedVisibility(
-                            visible = calcResult != null,
-                            enter = fadeIn(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_EFFECTS_STIFFNESS)) +
-                                androidx.compose.animation.expandVertically(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS)),
-                            exit = fadeOut(spring(dampingRatio = M3ExpressiveMotion.FAST_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.FAST_EFFECTS_STIFFNESS)) +
-                                androidx.compose.animation.shrinkVertically(spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS)),
+                Surface(
+                    modifier = Modifier.width(launcherWidth.coerceAtLeast(0.dp))
+                        .height((launcherHeightDp.dp - PANEL_SHADOW).coerceAtLeast(0.dp))
+                        .blockPointer()
+                        .onScreen { launcherBounds = it },
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                    color = colors.surfaceContainer,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Column(Modifier.fillMaxSize()) {
+                        // AOSP Top Search Pill Bar + Filter Strip
+                        Column(
+                            Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            calcResult?.let { result ->
-                                val calcSelected = launcherSelectedIndex == calcSelectableIdx && calcSelectableIdx >= 0
-                                Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                                        .background(colors.primaryContainer)
-                                        .then(if (calcSelected) Modifier.border(2.dp, colors.primary, RoundedCornerShape(18.dp)) else Modifier)
-                                        .clickable {
-                                            launcher.copyToClipboard(result)
-                                            launcher.dismissPopup()
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Box(Modifier.size(36.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {
-                                        Sym("calculate", colors.onPrimary, 20.dp)
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        Text("= $result", style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
-                                        Text("Click to copy result", style = MaterialTheme.typography.labelSmall, color = colors.onPrimaryContainer.copy(alpha = 0.78f))
-                                    }
-                                    Sym("content_copy", colors.onPrimaryContainer, 18.dp)
-                                }
-                            }
-                        }
-                    }
-
-                    // App Grid (with Pinned section + divider when not searching)
-                    if (totalVisibleApps == 0) {
-                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Sym(if (query.isNotBlank()) "search_off" else "apps", colors.onSurfaceVariant.copy(alpha = 0.6f), 36.dp)
-                                Text(
-                                    tr("uiNoMatchingApps"),
-                                    color = colors.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyLarge,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextField(
+                                    value = query,
+                                    onValueChange = { launcherQuery = it; launcherSelectedIndex = -1 },
+                                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                                    singleLine = true,
+                                    shape = CircleShape,
+                                    placeholder = { Text("Search apps & web...") },
+                                    leadingIcon = { Sym("search", colors.onSurfaceVariant, 22.dp) },
+                                    trailingIcon = if (query.isNotEmpty()) {
+                                        { BookIconButton("close", { launcherQuery = "" }, size = 32.dp, tint = colors.onSurfaceVariant) }
+                                    } else null,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                    keyboardActions = KeyboardActions(onGo = { submitLauncherQuery() }),
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = colors.surfaceContainerHighest,
+                                        unfocusedContainerColor = colors.surfaceContainerHighest,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent,
+                                    ),
+                                )
+                                BookIconButton(
+                                    if (expanded) "close_fullscreen" else "open_in_full",
+                                    onClick = {
+                                        expanded = !expanded
+                                        BookStore.setFlag(context, BookStore.LAUNCHER_EXPANDED, expanded)
+                                    },
+                                    size = 48.dp,
+                                    container = colors.surfaceContainerHighest,
+                                    tint = colors.onSurface,
                                 )
                             }
-                        }
-                    } else {
-                        launcherGridCols = ((targetWidth.value - 28f) / 100f).toInt().coerceAtLeast(1)
-                        key(expanded) {
-                            LazyVerticalGrid(
-                                GridCells.Adaptive(100.dp),
-                                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp, vertical = 6.dp),
-                                state = gridState,
-                            ) {
-                                if (pinnedApps.isNotEmpty()) {
-                                    itemsIndexed(pinnedApps, key = { _, app -> "pin:${app.packageName}" }) { idx, app ->
-                                        AppCell(app, selected = launcherSelectedIndex == idx) { open(app) }
+
+                            // AOSP M3E Filter Chips (All / Pinned / Running)
+                            if (query.isBlank()) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    listOf(
+                                        Triple("all", "apps", "All apps (${allSorted.size})"),
+                                        Triple("pinned", "push_pin", "Pinned (${launcherPinned.size})"),
+                                        Triple("running", "layers", "Running (${runningPkgs.size})"),
+                                    ).forEach { (id, sym, label) ->
+                                        val selectedTab = filterTab == id
+                                        val chipBg by animateColorAsState(
+                                            if (selectedTab) colors.primaryContainer else colors.surfaceContainerHigh,
+                                            AospMotion.effectsFast(),
+                                            label = "launcher-tab-bg-$id",
+                                        )
+                                        val chipFg by animateColorAsState(
+                                            if (selectedTab) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                                            AospMotion.effectsFast(),
+                                            label = "launcher-tab-fg-$id",
+                                        )
+                                        Row(
+                                            Modifier.clip(CircleShape)
+                                                .background(chipBg)
+                                                .clickable { filterTab = id; launcherSelectedIndex = -1 }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Sym(sym, chipFg, 15.dp, filled = selectedTab)
+                                            Text(label, style = MaterialTheme.typography.labelMedium, color = chipFg, maxLines = 1)
+                                        }
                                     }
-                                    item(key = "pinned-divider", span = { GridItemSpan(maxLineSpan) }) {
-                                        HorizontalDivider(
-                                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                                            color = colors.outlineVariant.copy(alpha = 0.55f),
+                                }
+                            }
+
+                            // Instant KRunner-style Calculator Result Card with M3E spring reveal
+                            AnimatedVisibility(
+                                visible = calcResult != null,
+                                enter = fadeIn(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_EFFECTS_STIFFNESS)) +
+                                    androidx.compose.animation.expandVertically(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.DEFAULT_SPATIAL_STIFFNESS)),
+                                exit = fadeOut(spring(dampingRatio = M3ExpressiveMotion.FAST_EFFECTS_DAMPING, stiffness = M3ExpressiveMotion.FAST_EFFECTS_STIFFNESS)) +
+                                    androidx.compose.animation.shrinkVertically(spring(dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING, stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS)),
+                            ) {
+                                calcResult?.let { result ->
+                                    val calcSelected = launcherSelectedIndex == calcSelectableIdx && calcSelectableIdx >= 0
+                                    Row(
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                                            .background(colors.primaryContainer)
+                                            .then(if (calcSelected) Modifier.border(2.dp, colors.primary, RoundedCornerShape(20.dp)) else Modifier)
+                                            .clickable {
+                                                launcher.copyToClipboard(result)
+                                                launcher.dismissPopup()
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(Modifier.size(36.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {
+                                            Sym("calculate", colors.onPrimary, 20.dp)
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text("= $result", style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
+                                            Text("Click to copy result", style = MaterialTheme.typography.labelSmall, color = colors.onPrimaryContainer.copy(alpha = 0.78f))
+                                        }
+                                        Sym("content_copy", colors.onPrimaryContainer, 18.dp)
+                                    }
+                                }
+                            }
+                        }
+
+                        // App Grid
+                        if (totalVisibleApps == 0) {
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        Modifier.size(56.dp).clip(CircleShape).background(colors.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Sym(
+                                            when {
+                                                query.isNotBlank() -> "search_off"
+                                                filterTab == "pinned" -> "push_pin"
+                                                filterTab == "running" -> "layers"
+                                                else -> "apps"
+                                            },
+                                            colors.onSurfaceVariant,
+                                            26.dp,
                                         )
                                     }
+                                    Text(
+                                        when {
+                                            query.isNotBlank() -> tr("uiNoMatchingApps")
+                                            filterTab == "pinned" -> "No pinned apps yet"
+                                            filterTab == "running" -> "No apps running"
+                                            else -> tr("uiNoMatchingApps")
+                                        },
+                                        color = colors.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
                                 }
-                                itemsIndexed(apps, key = { _, app -> app.packageName }) { idx, app ->
-                                    val flatIdx = pinnedApps.size + idx
-                                    AppCell(app, selected = launcherSelectedIndex == flatIdx) { open(app) }
+                            }
+                        } else {
+                            launcherGridCols = ((targetWidth.value - 28f) / 100f).toInt().coerceAtLeast(1)
+                            key(expanded, filterTab) {
+                                LazyVerticalGrid(
+                                    GridCells.Adaptive(100.dp),
+                                    Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp, vertical = 4.dp),
+                                    state = gridState,
+                                ) {
+                                    if (pinnedApps.isNotEmpty()) {
+                                        item(key = "pinned-header", span = { GridItemSpan(maxLineSpan) }) {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp, bottom = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Sym("push_pin", colors.primary, 14.dp, filled = true)
+                                                Text("Pinned", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                            }
+                                        }
+                                        itemsIndexed(pinnedApps, key = { _, app -> "pin:${app.packageName}" }) { idx, app ->
+                                            AppCell(app, selected = launcherSelectedIndex == idx) { open(app) }
+                                        }
+                                        if (apps.isNotEmpty()) {
+                                            item(key = "all-header", span = { GridItemSpan(maxLineSpan) }) {
+                                                Row(
+                                                    Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, bottom = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Sym("apps", colors.onSurfaceVariant, 14.dp)
+                                                    Text("All apps", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    itemsIndexed(apps, key = { _, app -> app.packageName }) { idx, app ->
+                                        val flatIdx = pinnedApps.size + idx
+                                        AppCell(app, selected = launcherSelectedIndex == flatIdx) { open(app) }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    // Bottom "Search in Google" card whenever filtering with search
-                    AnimatedVisibility(visible = query.isNotBlank()) {
-                        val googleSelected = launcherSelectedIndex == googleSelectableIdx && googleSelectableIdx >= 0
+                        // Bottom "Search in Google" card whenever filtering with search
+                        AnimatedVisibility(visible = query.isNotBlank()) {
+                            val googleSelected = launcherSelectedIndex == googleSelectableIdx && googleSelectableIdx >= 0
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 10.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(if (googleSelected) colors.primaryContainer else colors.secondaryContainer)
+                                    .then(if (googleSelected) Modifier.border(2.dp, colors.primary, RoundedCornerShape(20.dp)) else Modifier)
+                                    .clickable { openGoogleSearch(query) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(36.dp).clip(CircleShape)
+                                        .background(if (googleSelected) colors.primary else colors.onSecondaryContainer.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Sym("search", if (googleSelected) colors.onPrimary else colors.onSecondaryContainer, 20.dp)
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Search "$query" in Google",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "Opens in browser",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = (if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer).copy(alpha = 0.78f),
+                                    )
+                                }
+                                Sym("open_in_new", if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer, 18.dp)
+                            }
+                        }
+
+                        // AOSP SystemUI Footer Bar (matches QS Panel footer language)
                         Row(
                             Modifier.fillMaxWidth()
-                                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 14.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(if (googleSelected) colors.primaryContainer else colors.secondaryContainer)
-                                .then(if (googleSelected) Modifier.border(2.dp, colors.primary, RoundedCornerShape(18.dp)) else Modifier)
-                                .clickable { openGoogleSearch(query) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .background(colors.surfaceContainerLow)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                Modifier.size(36.dp).clip(CircleShape)
-                                    .background(if (googleSelected) colors.primary else colors.onSecondaryContainer.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                Modifier.weight(1f).clip(CircleShape).background(colors.surfaceContainerHigh)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Sym("search", if (googleSelected) colors.onPrimary else colors.onSecondaryContainer, 20.dp)
-                            }
-                            Column(Modifier.weight(1f)) {
+                                Sym("smartphone", colors.onSurfaceVariant, 16.dp)
                                 Text(
-                                    "Search \"$query\" in Google",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer,
+                                    android.os.Build.MODEL,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    "Opens in Chrome",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = (if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer).copy(alpha = 0.78f),
-                                )
                             }
-                            Sym("open_in_new", if (googleSelected) colors.onPrimaryContainer else colors.onSecondaryContainer, 18.dp)
+                            BookIconButton(
+                                "settings",
+                                onClick = {
+                                    launcher.dismissPopup()
+                                    host.openBookSettings()
+                                },
+                                size = 38.dp,
+                                container = colors.surfaceContainerHighest,
+                                tint = colors.onSurface,
+                            )
+                            BookIconButton(
+                                "lock",
+                                onClick = {
+                                    launcher.dismissPopup()
+                                    host.leave(LeaveAction.LOCK)
+                                },
+                                size = 38.dp,
+                                container = colors.surfaceContainerHighest,
+                                tint = colors.onSurface,
+                            )
+                            BookIconButton(
+                                "power_settings_new",
+                                onClick = {
+                                    launcher.dismissPopup()
+                                    host.leave(LeaveAction.SHOW_DIALOG)
+                                },
+                                size = 38.dp,
+                                container = colors.primaryContainer,
+                                tint = colors.onPrimaryContainer,
+                            )
                         }
                     }
                 }
             }
-        }
         }
     }
 
