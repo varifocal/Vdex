@@ -3238,7 +3238,12 @@ internal abstract class CompositedWindowShell(
         activeId = arriving.maxByOrNull { it.lastActivated }?.id ?: windows.firstOrNull { it.onAllDesktops && !it.minimized }?.id ?: -1
         arriving.maxByOrNull { it.lastActivated }?.view?.bringToFront()
         windows.forEach { it.view.refreshElevation(it.id == activeId) }
-        updatePanelFloat()
+        if (animate && duration > 0L && !autoMode) {
+            wallpaper.visibility = View.VISIBLE
+            wallpaper.slideTransition(direction, duration) { updatePanelFloat() }
+        } else {
+            updatePanelFloat()
+        }
         invalidateDesktopPanel()
         bookUi?.showDesktopSwitchPill(currentDesktop + 1, desktopCount(), previous + 1)
     }
@@ -4184,6 +4189,9 @@ internal abstract class CompositedWindowShell(
         if (!systemExecutor.isShutdown) runCatching { systemExecutor.execute { runCatching(work).onFailure { host.log("Book: ${it.message}") } } }
     }
     override fun closePanel() = dismissPopup()
+    override fun showActionPill(symbol: String, label: String, isError: Boolean) {
+        bookUi?.showActionPill(symbol, label, isError)
+    }
     override fun settings(): PlasmaSettings = settings
     /** One of Book's own windows is open and takes the keyboard. */
     private var bookFocus = false
@@ -4918,8 +4926,13 @@ internal abstract class CompositedWindowShell(
         }
 
         private val singleOutput = Rect()
+        private var slideDirection = 0
+        private var slideProgress = 0f
+        private var slideAnimator: android.animation.ValueAnimator? = null
+        private val seamPaint = android.graphics.Paint().apply { color = 0x55000000 }
         private var dragActive = false
         private var dragDown = false
+        private var touchSwipeActive = false
         private var dragStartX = 0f
         private var dragStartY = 0f
         private var dragCurX = 0f
@@ -4933,19 +4946,66 @@ internal abstract class CompositedWindowShell(
         }
         private val dragSlopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(6f)
 
+        /** Windows-style horizontal wallpaper slide when switching virtual desktops. */
+        fun slideTransition(direction: Int, durationMs: Long, onEnd: () -> Unit = {}) {
+            slideAnimator?.cancel()
+            if (direction == 0 || durationMs <= 0L) {
+                slideDirection = 0
+                slideProgress = 0f
+                invalidate()
+                onEnd()
+                return
+            }
+            slideDirection = direction
+            slideProgress = 0f
+            slideAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durationMs
+                interpolator = PlasmaTheme.inOutCubic
+                addUpdateListener { anim ->
+                    slideProgress = anim.animatedValue as Float
+                    invalidate()
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (slideAnimator === animation) {
+                            slideAnimator = null
+                            slideDirection = 0
+                            slideProgress = 0f
+                            invalidate()
+                            onEnd()
+                        }
+                    }
+                })
+                start()
+            }
+        }
+
+        private fun drawOutputWallpaper(canvas: Canvas, output: Rect) {
+            val w = output.width().coerceAtLeast(1)
+            val h = output.height().coerceAtLeast(1)
+            val bmp = picture(w, h) ?: return
+            if (slideDirection == 0 || slideProgress <= 0f || slideProgress >= 1f) {
+                canvas.drawBitmap(bmp, output.left.toFloat(), output.top.toFloat(), null)
+                return
+            }
+            val shift = -slideDirection * w * slideProgress
+            canvas.save()
+            canvas.clipRect(output)
+            canvas.drawBitmap(bmp, output.left + shift, output.top.toFloat(), null)
+            canvas.drawBitmap(bmp, output.left + shift + slideDirection * w, output.top.toFloat(), null)
+            val seamX = if (slideDirection > 0) output.left + shift + w else output.left + shift
+            val seamHalf = 3f * resources.displayMetrics.density
+            canvas.drawRect(seamX - seamHalf, output.top.toFloat(), seamX + seamHalf, output.bottom.toFloat(), seamPaint)
+            canvas.restore()
+        }
+
         override fun onDraw(canvas: Canvas) {
             canvas.drawColor(if (settings.wallpaper == "system") 0xFF101418.toInt() else 0xFF000000.toInt())
             if (outputs.isEmpty()) {
                 singleOutput.set(0, 0, width, height)
-                picture(singleOutput.width().coerceAtLeast(1), singleOutput.height().coerceAtLeast(1))?.let {
-                    canvas.drawBitmap(it, 0f, 0f, null)
-                }
+                drawOutputWallpaper(canvas, singleOutput)
             } else {
-                outputs.forEach { output ->
-                    picture(output.width().coerceAtLeast(1), output.height().coerceAtLeast(1))?.let {
-                        canvas.drawBitmap(it, output.left.toFloat(), output.top.toFloat(), null)
-                    }
-                }
+                outputs.forEach { output -> drawOutputWallpaper(canvas, output) }
             }
             if (dragActive) {
                 val accent = palette.accent
@@ -4982,10 +5042,12 @@ internal abstract class CompositedWindowShell(
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) secondaryGesture = false
                 return true
             }
+            val isTouch = event.pointerCount > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     dragDown = true
                     dragActive = false
+                    touchSwipeActive = false
                     dragStartX = event.x
                     dragStartY = event.y
                     dragCurX = event.x
@@ -4995,21 +5057,44 @@ internal abstract class CompositedWindowShell(
                     if (dragDown) {
                         dragCurX = event.x
                         dragCurY = event.y
-                        if (!dragActive && (kotlin.math.abs(dragCurX - dragStartX) > dragSlopPx || kotlin.math.abs(dragCurY - dragStartY) > dragSlopPx)) {
-                            dragActive = true
-                            dismissPopup()
-                            // Cancel pending long-press so dragging doesn't open the context menu.
-                            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-                            detector.onTouchEvent(cancel)
-                            cancel.recycle()
-                        }
-                        if (dragActive) {
-                            invalidate()
-                            return true
+                        val dx = dragCurX - dragStartX
+                        val dy = dragCurY - dragStartY
+                        if (isTouch) {
+                            // Touch on desktop: swipe horizontally to switch virtual desktops instead of mouse marquee.
+                            if (!touchSwipeActive && kotlin.math.abs(dx) > dragSlopPx && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.4f) {
+                                touchSwipeActive = true
+                                dismissPopup()
+                                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                                detector.onTouchEvent(cancel)
+                                cancel.recycle()
+                            }
+                            if (touchSwipeActive) return true
+                        } else {
+                            if (!dragActive && (kotlin.math.abs(dx) > dragSlopPx || kotlin.math.abs(dy) > dragSlopPx)) {
+                                dragActive = true
+                                dismissPopup()
+                                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                                detector.onTouchEvent(cancel)
+                                cancel.recycle()
+                            }
+                            if (dragActive) {
+                                invalidate()
+                                return true
+                            }
                         }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (touchSwipeActive) {
+                        val dx = event.x - dragStartX
+                        val threshold = 64f * resources.displayMetrics.density
+                        touchSwipeActive = false
+                        dragDown = false
+                        if (event.actionMasked == MotionEvent.ACTION_UP && kotlin.math.abs(dx) >= threshold) {
+                            onDesktopScroll(if (dx < 0f) 1 else -1)
+                        }
+                        return true
+                    }
                     if (dragActive) {
                         dragActive = false
                         dragDown = false

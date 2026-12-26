@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -371,7 +372,7 @@ internal fun Modifier.onScreen(update: (RectF) -> Unit): Modifier {
     }
 }
 
-/** Right and middle mouse buttons and hover, which plain clicks do not report. */
+/** Right and middle mouse buttons and hover, ignoring touch so finger taps never stick hover state. */
 internal fun Modifier.pointerButtons(
     onSecondary: (() -> Unit)? = null,
     onTertiary: (() -> Unit)? = null,
@@ -380,14 +381,15 @@ internal fun Modifier.pointerButtons(
     awaitPointerEventScope {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
+            val isTouch = event.changes.any { it.type == PointerType.Touch }
             when (event.type) {
                 // Only a button with a handler takes the press; others reach the content.
-                PointerEventType.Press -> when {
+                PointerEventType.Press -> if (!isTouch) when {
                     event.buttons.isSecondaryPressed && onSecondary != null -> { event.changes.forEach { it.consume() }; onSecondary() }
                     event.buttons.isTertiaryPressed && onTertiary != null -> { event.changes.forEach { it.consume() }; onTertiary() }
                 }
-                PointerEventType.Enter -> onHover?.invoke(true)
-                PointerEventType.Exit -> onHover?.invoke(false)
+                PointerEventType.Enter -> if (!isTouch) onHover?.invoke(true)
+                PointerEventType.Exit -> if (!isTouch) onHover?.invoke(false)
             }
         }
     }
@@ -451,20 +453,62 @@ internal fun BookSlider(
             .onGloballyPositioned { widthPx = it.size.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    val down = awaitFirstDown()
-                    dragging = true
-                    local = (down.position.x / widthPx).coerceIn(0f, 1f)
-                    latestChange(local)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        change.consume()
-                        local = (change.position.x / widthPx).coerceIn(0f, 1f)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val isTouch = down.type == PointerType.Touch
+                    if (!isTouch) {
+                        // Mouse: jump and drag immediately.
+                        dragging = true
+                        local = (down.position.x / widthPx).coerceIn(0f, 1f)
                         latestChange(local)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            local = (change.position.x / widthPx).coerceIn(0f, 1f)
+                            latestChange(local)
+                        }
+                        dragging = false
+                        latestCommit(local)
+                    } else {
+                        // Touch: yield vertical swipes to parent scroll; lock slider on horizontal drag or tap.
+                        val slop = viewConfiguration.touchSlop
+                        var lockedHorizontal = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (!lockedHorizontal && !change.isConsumed) {
+                                    local = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                    latestChange(local)
+                                    latestCommit(local)
+                                }
+                                break
+                            }
+                            if (change.isConsumed) break
+                            val dx = kotlin.math.abs(change.position.x - down.position.x)
+                            val dy = kotlin.math.abs(change.position.y - down.position.y)
+                            if (!lockedHorizontal) {
+                                if (dy > slop && dy > dx) {
+                                    // Vertical scroll gesture: let parent verticalScroll take over.
+                                    return@awaitEachGesture
+                                }
+                                if (dx > slop && dx >= dy) {
+                                    lockedHorizontal = true
+                                    dragging = true
+                                }
+                            }
+                            if (lockedHorizontal) {
+                                change.consume()
+                                local = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                latestChange(local)
+                            }
+                        }
+                        if (lockedHorizontal) {
+                            dragging = false
+                            latestCommit(local)
+                        }
                     }
-                    dragging = false
-                    latestCommit(local)
                 }
             },
         contentAlignment = Alignment.CenterStart,
@@ -731,20 +775,53 @@ internal fun AospSquigglyProgressBar(
             .onGloballyPositioned { widthPx = it.size.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    val down = awaitFirstDown()
-                    down.consume()
-                    dragging = true
-                    dragProgress = (down.position.x / widthPx).coerceIn(0f, 1f)
-                    latestSeek(dragProgress)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        change.consume()
-                        dragProgress = (change.position.x / widthPx).coerceIn(0f, 1f)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val isTouch = down.type == PointerType.Touch
+                    if (!isTouch) {
+                        down.consume()
+                        dragging = true
+                        dragProgress = (down.position.x / widthPx).coerceIn(0f, 1f)
                         latestSeek(dragProgress)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            dragProgress = (change.position.x / widthPx).coerceIn(0f, 1f)
+                            latestSeek(dragProgress)
+                        }
+                        dragging = false
+                    } else {
+                        val slop = viewConfiguration.touchSlop
+                        var lockedHorizontal = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (!lockedHorizontal && !change.isConsumed) {
+                                    dragProgress = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                    latestSeek(dragProgress)
+                                }
+                                break
+                            }
+                            if (change.isConsumed) break
+                            val dx = kotlin.math.abs(change.position.x - down.position.x)
+                            val dy = kotlin.math.abs(change.position.y - down.position.y)
+                            if (!lockedHorizontal) {
+                                if (dy > slop && dy > dx) return@awaitEachGesture
+                                if (dx > slop && dx >= dy) {
+                                    lockedHorizontal = true
+                                    dragging = true
+                                }
+                            }
+                            if (lockedHorizontal) {
+                                change.consume()
+                                dragProgress = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                latestSeek(dragProgress)
+                            }
+                        }
+                        dragging = false
                     }
-                    dragging = false
                 }
             },
     ) {

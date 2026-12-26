@@ -61,6 +61,7 @@ internal interface BookHost {
     fun setPinned(packageName: String, pinned: Boolean)
     fun openNotification(item: DextopNotification)
     fun dismissNotification(item: DextopNotification)
+    fun showActionPill(symbol: String, label: String, isError: Boolean = false) {}
 }
 
 /** One cell area of the desktop grid: column and row from the top left, and the span. */

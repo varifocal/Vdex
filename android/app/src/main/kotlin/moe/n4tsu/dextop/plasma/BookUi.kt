@@ -356,6 +356,7 @@ internal class BookUi(
             am?.registerAudioRecordingCallback(audioRecordingCallback, handler)
             micInUse = am?.activeRecordingConfigurations?.any { Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !it.isClientSilenced } == true
             PlasmaSystemControls.addScreenRecordListener(screenRecordListener)
+            PlasmaSystemControls.addActionPillListener(actionPillListener)
             screenRecording = PlasmaSystemControls.isScreenRecording()
         }
         handler.post(poll)
@@ -414,6 +415,7 @@ internal class BookUi(
         runCatching { context.getSystemService(CameraManager::class.java)?.unregisterAvailabilityCallback(cameraAvailabilityCallback) }
         runCatching { context.getSystemService(AudioManager::class.java)?.unregisterAudioRecordingCallback(audioRecordingCallback) }
         PlasmaSystemControls.removeScreenRecordListener(screenRecordListener)
+        PlasmaSystemControls.removeActionPillListener(actionPillListener)
         activeCameras.clear()
         cameraInUse = false
         micInUse = false
@@ -446,12 +448,11 @@ internal class BookUi(
             val now = SystemClock.uptimeMillis()
             if (now - lastClipboardEventMs < 300L) return@post
             lastClipboardEventMs = now
-            val clean = rawPreview.trim().replace(Regex("\\s+"), " ").take(72)
+            val clean = rawPreview.trim().replace(Regex("\\s+"), " ").take(48)
             handler.removeCallbacks(hideToast)
             toastNotification = null
-            clipboardToast = clean
-            handler.removeCallbacks(hideClipboardToast)
-            handler.postDelayed(hideClipboardToast, 2200L)
+            clipboardToast = null
+            showActionPill("content_copy", if (clean.isEmpty()) "Copied to clipboard" else "Copied: $clean")
         }
     }
 
@@ -488,6 +489,9 @@ internal class BookUi(
     private var screenRecording by mutableStateOf(PlasmaSystemControls.isScreenRecording())
     private val screenRecordListener: () -> Unit = {
         handler.post { screenRecording = PlasmaSystemControls.isScreenRecording() }
+    }
+    private val actionPillListener: (PlasmaSystemControls.Companion.ActionPillEvent) -> Unit = { event ->
+        handler.post { showActionPill(event.symbol, event.label, event.isError, event.isRecording) }
     }
     private val cameraAvailabilityCallback = object : CameraManager.AvailabilityCallback() {
         override fun onCameraUnavailable(cameraId: String) {
@@ -738,7 +742,7 @@ internal class BookUi(
     }
 
     private val hideOverlayRunnable = Runnable {
-        if (drag == null && tooltip == null && hoverPreview == null && volume == null && screenshotSnip == null && !screenshotPillVisible && desktopSwitchPill == null) {
+        if (drag == null && tooltip == null && hoverPreview == null && volume == null && screenshotSnip == null && actionPill == null && desktopSwitchPill == null) {
             overlay?.visibility = View.GONE
         }
     }
@@ -1012,10 +1016,18 @@ internal class BookUi(
         handler.postDelayed(hideVolume, 1_600L)
     }
 
+    private data class ActionPillState(
+        val symbol: String,
+        val label: String,
+        val isError: Boolean = false,
+        val isRecording: Boolean = false,
+        val id: Long = SystemClock.uptimeMillis(),
+    )
+
     private var screenshotSnip by mutableStateOf<Bitmap?>(null)
     private var screenshotOnSave: ((android.graphics.Rect?) -> Unit)? = null
-    private var screenshotPillVisible by mutableStateOf(false)
-    private val hideScreenshotPill = Runnable { screenshotPillVisible = false; hideOverlaySoon() }
+    private var actionPill by mutableStateOf<ActionPillState?>(null)
+    private val hideActionPill = Runnable { actionPill = null; hideOverlaySoon() }
 
     fun isScreenshotSnipActive(): Boolean = screenshotSnip != null
 
@@ -1031,11 +1043,21 @@ internal class BookUi(
         showOverlay()
     }
 
-    fun showScreenshotSavedPill() {
-        screenshotPillVisible = true
+    fun showActionPill(
+        symbol: String,
+        label: String,
+        isError: Boolean = false,
+        isRecording: Boolean = false,
+        durationMs: Long = if (isRecording) 3_000L else 2_200L,
+    ) {
+        actionPill = ActionPillState(symbol, label, isError, isRecording)
         showOverlay()
-        handler.removeCallbacks(hideScreenshotPill)
-        handler.postDelayed(hideScreenshotPill, 2_200L)
+        handler.removeCallbacks(hideActionPill)
+        handler.postDelayed(hideActionPill, durationMs)
+    }
+
+    fun showScreenshotSavedPill() {
+        showActionPill("photo_camera", "Screenshot saved")
     }
 
     private var desktopSwitchPill by mutableStateOf<Triple<Int, Int, Int>?>(null)
@@ -1581,7 +1603,7 @@ internal class BookUi(
             }
             var lastDeskState by remember { mutableStateOf(Triple(1, 1, 1)) }
             desktopSwitchPill?.let { lastDeskState = it }
-            val deskVisibleNow = desktopSwitchPill != null && volume == null && !screenshotPillVisible
+            val deskVisibleNow = desktopSwitchPill != null && volume == null && actionPill == null
             val deskVis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
             LaunchedEffect(deskVisibleNow) { deskVis.targetState = deskVisibleNow }
             AnimatedVisibility(
@@ -1659,38 +1681,74 @@ internal class BookUi(
                     }
                 }
             }
-            val shotVisibleNow = screenshotPillVisible && volume == null
-            val shotVis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
-            LaunchedEffect(shotVisibleNow) { shotVis.targetState = shotVisibleNow }
+            var lastActionPill by remember { mutableStateOf<ActionPillState?>(null) }
+            actionPill?.let { lastActionPill = it }
+            val actionVisibleNow = actionPill != null && volume == null
+            val actionVis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+            LaunchedEffect(actionVisibleNow) { actionVis.targetState = actionVisibleNow }
             AnimatedVisibility(
-                visibleState = shotVis,
+                visibleState = actionVis,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = activeDockH + (if (dockFloating) 8.dp else 0.dp)).clipToBounds(),
                 enter = slideInVertically(tween(220, easing = AospEasings.EmphasizedDecelerate)) { it } + fadeIn(tween(140)),
                 exit = slideOutVertically(tween(180, easing = AospEasings.EmphasizedAccelerate)) { it } + fadeOut(tween(140)),
             ) {
+                val pill = actionPill ?: lastActionPill ?: ActionPillState("info", "")
+                val badgeBg = when {
+                    pill.isRecording -> Color(0xFFD93025)
+                    pill.isError -> colors.errorContainer
+                    else -> colors.primaryContainer
+                }
+                val badgeFg = when {
+                    pill.isRecording -> Color.White
+                    pill.isError -> colors.onErrorContainer
+                    else -> colors.onPrimaryContainer
+                }
                 Surface(
                     shape = if (dockFloating) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
                     color = colors.surfaceContainer,
                     tonalElevation = 4.dp,
                     shadowElevation = 0.dp,
                 ) {
-                    Row(
-                        Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape).background(colors.primaryContainer),
-                            contentAlignment = Alignment.Center,
+                    AnimatedContent(
+                        targetState = pill,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                        label = "action-pill-content",
+                    ) { current ->
+                        Row(
+                            Modifier
+                                .widthIn(max = 420.dp)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Sym("photo_camera", colors.onPrimaryContainer, 18.dp, filled = true)
+                            Box(
+                                Modifier.size(32.dp).clip(CircleShape).background(badgeBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Sym(current.symbol, badgeFg, 18.dp, filled = true)
+                            }
+                            Text(
+                                current.label,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (current.isRecording && screenRecording) {
+                                Box(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFD93025))
+                                        .clickable {
+                                            actionPill = null
+                                            host.background { host.controls.stopScreenRecord() }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text("Stop", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                }
+                            }
                         }
-                        Text(
-                            "Screenshot saved",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                        )
                     }
                 }
             }
@@ -2252,6 +2310,7 @@ internal class BookUi(
                             while (true) {
                                 val e = awaitPointerEvent()
                                 val c = e.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                                if (c.isConsumed) return@withTimeoutOrNull false
                                 if (!c.pressed) return@withTimeoutOrNull true
                                 if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) {
                                     return@withTimeoutOrNull false
@@ -2292,51 +2351,71 @@ internal class BookUi(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (screenRecording) {
-                    Row(
-                        Modifier.fillMaxHeight().padding(vertical = 6.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFD93025))
-                            .clickable { host.background { host.controls.stopScreenRecord() } }
-                            .padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White))
-                        Text("REC", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                    }
-                }
                 DockSystemTray(Modifier.fillMaxHeight())
                 val privacyActive = cameraInUse || micInUse
-                if (taskbarShowDesktopBtn || privacyActive) {
+                val peekMode = when {
+                    screenRecording -> "rec"
+                    privacyActive -> "privacy"
+                    taskbarShowDesktopBtn -> "peek"
+                    else -> "none"
+                }
+                AnimatedVisibility(
+                    visible = peekMode != "none",
+                    enter = fadeIn(tween(180)) + expandHorizontally(tween(220, easing = AospEasings.EmphasizedDecelerate)),
+                    exit = fadeOut(tween(150)) + shrinkHorizontally(tween(180, easing = AospEasings.EmphasizedAccelerate)),
+                ) {
                     var peekHovered by remember { mutableStateOf(false) }
-                    if (privacyActive) {
-                        Row(
-                            Modifier.fillMaxHeight().padding(vertical = 6.dp)
-                                .clip(CircleShape)
-                                .background(if (peekHovered) Color(0xFF28A745) else Color(0xFF1E8E3E))
-                                .pointerButtons(onHover = { peekHovered = it })
-                                .clickable { panel.onShowDesktopClicked() }
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (cameraInUse) Sym("photo_camera", Color.White, 14.dp, filled = true)
-                            if (micInUse) Sym("mic", Color.White, 14.dp, filled = true)
-                        }
-                    } else {
-                        Box(
-                            Modifier.width(28.dp).fillMaxHeight().padding(vertical = 4.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (peekHovered) colors.onSurface.copy(alpha = 0.14f) else Color.Transparent)
-                                .pointerButtons(onHover = { peekHovered = it })
-                                .clickable { panel.onShowDesktopClicked() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier.width(2.dp).height(20.dp).clip(CircleShape)
-                                    .background(colors.outlineVariant.copy(alpha = if (peekHovered) 0.9f else 0.55f)),
-                            )
+                    AnimatedContent(
+                        targetState = peekMode,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + androidx.compose.animation.scaleIn(tween(200, easing = AospEasings.EmphasizedDecelerate), initialScale = 0.78f)) togetherWith
+                                (fadeOut(tween(140)) + androidx.compose.animation.scaleOut(tween(160, easing = AospEasings.EmphasizedAccelerate), targetScale = 0.78f))
+                        },
+                        label = "dock-peek-rec",
+                    ) { mode ->
+                        when (mode) {
+                            "rec" -> {
+                                Box(
+                                    Modifier.width(28.dp).fillMaxHeight().padding(vertical = 6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (peekHovered) Color(0xFFE53935) else Color(0xFFD93025))
+                                        .pointerButtons(onHover = { peekHovered = it })
+                                        .clickable { host.background { host.controls.stopScreenRecord() } },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color.White))
+                                }
+                            }
+                            "privacy" -> {
+                                Row(
+                                    Modifier.fillMaxHeight().padding(vertical = 6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (peekHovered) Color(0xFF28A745) else Color(0xFF1E8E3E))
+                                        .pointerButtons(onHover = { peekHovered = it })
+                                        .clickable { panel.onShowDesktopClicked() }
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (cameraInUse) Sym("photo_camera", Color.White, 14.dp, filled = true)
+                                    if (micInUse) Sym("mic", Color.White, 14.dp, filled = true)
+                                }
+                            }
+                            else -> {
+                                Box(
+                                    Modifier.width(28.dp).fillMaxHeight().padding(vertical = 4.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (peekHovered) colors.onSurface.copy(alpha = 0.14f) else Color.Transparent)
+                                        .pointerButtons(onHover = { peekHovered = it })
+                                        .clickable { panel.onShowDesktopClicked() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        Modifier.width(2.dp).height(20.dp).clip(CircleShape)
+                                            .background(colors.outlineVariant.copy(alpha = if (peekHovered) 0.9f else 0.55f)),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -3322,17 +3401,23 @@ internal class BookUi(
                 val mouse = down.type == PointerType.Mouse
                 var lifted = false
                 if (holdFirst || !mouse) {
+                    val touchSlop = if (!mouse) viewConfiguration.touchSlop * 0.75f else viewConfiguration.touchSlop
+                    var releasedUnconsumed = false
                     val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                         while (true) {
                             val e = awaitPointerEvent(pass)
                             val c = e.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
-                            if (!c.pressed) return@withTimeoutOrNull true
-                            if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull false
+                            if (c.isConsumed) return@withTimeoutOrNull false
+                            if (!c.pressed) {
+                                releasedUnconsumed = true
+                                return@withTimeoutOrNull true
+                            }
+                            if ((c.position - down.position).getDistance() > touchSlop) return@withTimeoutOrNull false
                         }
                         @Suppress("UNREACHABLE_CODE") false
                     }
                     when (released) {
-                        true -> { if (!initialPass) { down.consume(); tap?.invoke() }; return@awaitEachGesture }
+                        true -> { if (!initialPass && releasedUnconsumed && !down.isConsumed) { down.consume(); tap?.invoke() }; return@awaitEachGesture }
                         false -> return@awaitEachGesture
                         null -> {
                             lifted = true

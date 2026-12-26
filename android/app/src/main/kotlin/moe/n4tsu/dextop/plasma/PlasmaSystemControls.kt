@@ -674,11 +674,7 @@ internal class PlasmaSystemControls(
                 runCatching {
                     android.media.MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf("image/png"), null)
                 }
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    runCatching {
-                        android.widget.Toast.makeText(context, "Saved Vdex screenshot", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
+                notifyAction("photo_camera", "Screenshot saved")
                 return true
             }
         }
@@ -692,12 +688,22 @@ internal class PlasmaSystemControls(
 
     fun screenRecordingStartedAtMs(): Long = Companion.screenRecordingStartedAtMs()
 
-    private fun showToast(msg: String) {
+    private fun notifyAction(
+        symbol: String,
+        label: String,
+        isError: Boolean = false,
+        isRecording: Boolean = false,
+    ) {
+        if (Companion.emitActionPill(symbol, label, isError, isRecording)) return
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             runCatching {
-                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(context, label, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun showToast(msg: String, isError: Boolean = false) {
+        notifyAction(if (isError) "error" else "info", msg, isError = isError)
     }
 
     private fun scanRecording(path: String) {
@@ -717,12 +723,12 @@ internal class PlasmaSystemControls(
         if (Companion.isScreenRecording()) return true
         val binder = runCatching { rikka.shizuku.Shizuku.getBinder() }.getOrNull()
         if (binder == null || !binder.isBinderAlive) {
-            showToast("Screen recording unavailable (check Shizuku)")
+            showToast("Screen recording unavailable (check Shizuku)", isError = true)
             return false
         }
         val shizuku = runCatching { moe.shizuku.server.IShizukuService.Stub.asInterface(binder) }.getOrNull()
         if (shizuku == null) {
-            showToast("Screen recording unavailable (Shizuku service error)")
+            showToast("Screen recording unavailable (Shizuku service error)", isError = true)
             return false
         }
         val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
@@ -770,13 +776,14 @@ internal class PlasmaSystemControls(
                 val cleared = Companion.clearIfProcess(proc)
                 if (cleared != null) {
                     scanRecording(cleared)
-                    showToast("Saved screen recording")
+                    notifyAction("videocam", "Screen recording saved")
                 }
             }, "VdexScreenRecordWait").apply { isDaemon = true }.start()
 
             val exitedEarly = exitLatch.await(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
             if (!exitedEarly) {
                 Companion.setRecordingState(proc, exitLatch, path, android.os.SystemClock.elapsedRealtime())
+                notifyAction("radio_button_checked", "Screen recording started", isRecording = true)
                 return true
             }
             runCatching { errThread.join(150L) }
@@ -785,7 +792,7 @@ internal class PlasmaSystemControls(
         }
 
         val detail = if (lastError.isNotBlank()) ": $lastError" else ""
-        showToast("Screen record failed$detail")
+        showToast("Screen record failed$detail", isError = true)
         return false
     }
 
@@ -803,7 +810,7 @@ internal class PlasmaSystemControls(
             runCatching { exitLatch.await(500L, java.util.concurrent.TimeUnit.MILLISECONDS) }
         }
         scanRecording(path)
-        showToast("Saved screen recording")
+        notifyAction("videocam", "Screen recording saved")
         return path
     }
 
@@ -1053,9 +1060,17 @@ internal class PlasmaSystemControls(
             val path: String,
         )
 
+        data class ActionPillEvent(
+            val symbol: String,
+            val label: String,
+            val isError: Boolean = false,
+            val isRecording: Boolean = false,
+        )
+
         @Volatile private var activeRecording: ActiveRecording? = null
         @Volatile private var activeRecordingStartedAtMs: Long = 0L
         private val screenRecordListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+        private val actionPillListeners = java.util.concurrent.CopyOnWriteArrayList<(ActionPillEvent) -> Unit>()
 
         fun isScreenRecording(): Boolean = activeRecording != null
         fun screenRecordingStartedAtMs(): Long = activeRecordingStartedAtMs
@@ -1066,6 +1081,26 @@ internal class PlasmaSystemControls(
 
         fun removeScreenRecordListener(listener: () -> Unit) {
             screenRecordListeners.remove(listener)
+        }
+
+        fun addActionPillListener(listener: (ActionPillEvent) -> Unit) {
+            if (!actionPillListeners.contains(listener)) actionPillListeners.add(listener)
+        }
+
+        fun removeActionPillListener(listener: (ActionPillEvent) -> Unit) {
+            actionPillListeners.remove(listener)
+        }
+
+        fun emitActionPill(
+            symbol: String,
+            label: String,
+            isError: Boolean = false,
+            isRecording: Boolean = false,
+        ): Boolean {
+            if (actionPillListeners.isEmpty()) return false
+            val event = ActionPillEvent(symbol, label, isError, isRecording)
+            actionPillListeners.forEach { runCatching { it(event) } }
+            return true
         }
 
         private fun setRecordingState(

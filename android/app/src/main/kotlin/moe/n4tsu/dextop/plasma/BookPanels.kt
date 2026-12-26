@@ -473,7 +473,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 },
                 on = wifiOn,
                 dualTarget = true,
-                onIcon = { toggle { host.controls.setWifiEnabled(!wifiOn) } },
+                onIcon = {
+                    val next = !wifiOn
+                    host.showActionPill(if (next) "wifi" else "wifi_off", if (next) "Wi-Fi on" else "Wi-Fi off")
+                    toggle { host.controls.setWifiEnabled(next) }
+                },
                 onClick = { page = "internet"; wifi.networks = null; wifi.scan() },
             ))
             if (host.controls.hasTelephony()) {
@@ -484,6 +488,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     on = n?.mobileDataEnabled == true,
                     onClick = {
                         val next = n?.mobileDataEnabled != true
+                        host.showActionPill("signal_cellular_alt", if (next) "Mobile data on" else "Mobile data off")
                         toggle { host.controls.setMobileData(next) }
                     },
                 ))
@@ -499,7 +504,11 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     },
                     on = btOn,
                     dualTarget = true,
-                    onIcon = { toggle { host.controls.setBluetooth(!btOn) } },
+                    onIcon = {
+                    val next = !btOn
+                    host.showActionPill(if (next) "bluetooth" else "bluetooth_disabled", if (next) "Bluetooth on" else "Bluetooth off")
+                    toggle { host.controls.setBluetooth(next) }
+                },
                     onClick = { page = "bluetooth" },
                 ))
             }
@@ -513,6 +522,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     onClick = {
                         val next = !torchOn
                         torchOn = next
+                        host.showActionPill("bolt", if (next) "Flashlight on" else "Flashlight off")
                         toggle { host.controls.setTorch(next) }
                     },
                 ))
@@ -536,6 +546,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 onIcon = {
                     val next = !dnd
                     dnd = next
+                    host.showActionPill("do_not_disturb_on", if (next) "Do Not Disturb on" else "Do Not Disturb off")
                     toggle { host.controls.setDoNotDisturb(next) }
                 },
                 onClick = { page = "dnd" },
@@ -549,52 +560,62 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 onIcon = {
                     val next = power?.batterySaver != true
                     power = power?.copy(batterySaver = next)
+                    host.showActionPill("battery_saver", if (next) "Battery Saver on" else "Battery Saver off")
                     toggle { host.controls.setBatterySaver(next) }
                 },
                 onClick = { page = "battery" },
             ))
             put("airplane", QsTileData("airplanemode_active", tr("uiAirplaneMode"), if (n?.airplaneMode == true) tr("uiOn") else tr("uiOffb5dc78ef"), n?.airplaneMode == true) {
                 val next = n?.airplaneMode != true
+                host.showActionPill("airplanemode_active", if (next) "Airplane mode on" else "Airplane mode off")
                 toggle { host.controls.setAirplaneMode(next) }
             })
             put("night_light", QsTileData("nightlight", tr("uiNightLight"), if (nightLight) tr("uiOn") else tr("uiOffb5dc78ef"), nightLight) {
                 val next = !nightLight
                 nightLight = next
+                host.showActionPill("nightlight", if (next) "Night Light on" else "Night Light off")
                 toggle { host.controls.setNightLight(next) }
             })
             put("extra_dim", QsTileData("brightness_low", "Extra dim", if (extraDim) tr("uiOn") else tr("uiOffb5dc78ef"), extraDim) {
                 val next = !extraDim
                 extraDim = next
+                host.showActionPill("brightness_low", if (next) "Extra dim on" else "Extra dim off")
                 toggle { host.controls.setExtraDim(next) }
             })
             put("color_inversion", QsTileData("contrast", "Color inversion", if (colorInversion) tr("uiOn") else tr("uiOffb5dc78ef"), colorInversion) {
                 val next = !colorInversion
                 colorInversion = next
+                host.showActionPill("contrast", if (next) "Color inversion on" else "Color inversion off")
                 toggle { host.controls.setColorInversion(next) }
             })
             put("stay_awake", QsTileData("visibility", "Stay awake", if (stayAwake) tr("uiOn") else tr("uiOffb5dc78ef"), stayAwake) {
                 val next = !stayAwake
                 stayAwake = next
+                host.showActionPill("visibility", if (next) "Stay awake on" else "Stay awake off")
                 toggle { host.controls.setStayAwake(next) }
             })
             put("dark_mode", QsTileData("dark_mode", "Dark theme", if (dark) tr("uiOn") else tr("uiOffb5dc78ef"), dark) {
                 val nextDark = !dark
+                host.showActionPill("dark_mode", if (nextDark) "Dark theme on" else "Light theme on")
                 host.applySettings(settings.copy(colorScheme = if (nextDark) "dark" else "light"))
                 host.background { host.controls.setSystemDarkMode(nextDark) }
             })
             put("auto_rotate", QsTileData("screen_rotation", "Auto-rotate", if (autoRotate) tr("uiOn") else tr("uiOffb5dc78ef"), autoRotate) {
                 val next = !autoRotate
                 autoRotate = next
+                host.showActionPill("screen_rotation", if (next) "Auto-rotate on" else "Auto-rotate off")
                 toggle { host.controls.setAutoRotate(next) }
             })
             put("mic", QsTileData(if (micBlocked) "mic_off" else "mic", tr("uiMicrophoneAccess"), if (micBlocked) "Blocked" else "Allowed", !micBlocked) {
                 val blocked = !micBlocked
                 micBlocked = blocked
+                host.showActionPill(if (blocked) "mic_off" else "mic", if (blocked) "Mic blocked" else "Mic allowed")
                 toggle { host.controls.setSensorBlocked("microphone", blocked) }
             })
             put("camera", QsTileData(if (cameraBlocked) "videocam_off" else "videocam", tr("uiCameraAccess"), if (cameraBlocked) "Blocked" else "Allowed", !cameraBlocked) {
                 val blocked = !cameraBlocked
                 cameraBlocked = blocked
+                host.showActionPill(if (blocked) "videocam_off" else "videocam", if (blocked) "Camera blocked" else "Camera allowed")
                 toggle { host.controls.setSensorBlocked("camera", blocked) }
             })
             put("screenshot", QsTileData("crop_square", "Screenshot", "Capture", false) {
@@ -637,6 +658,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 onIcon = {
                     val next = !locationOn
                     locationOn = next
+                    host.showActionPill("location_on", if (next) "Location on" else "Location off")
                     toggle { host.controls.setLocationEnabled(next) }
                 },
                 onClick = { page = "privacy" },
@@ -2120,10 +2142,14 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                             totalMoved += delta
                             if (!dragging) {
                                 val elapsed = android.os.SystemClock.uptimeMillis() - downTime
+                                if (!isMouse && totalMoved.getDistance() > dragSlop && elapsed < 300L) {
+                                    // Touch scroll: yield immediately to parent verticalScroll.
+                                    return@awaitEachGesture
+                                }
                                 val readyToDrag = if (isMouse) {
                                     totalMoved.getDistance() >= dragSlop
                                 } else {
-                                    elapsed >= 240L || totalMoved.getDistance() >= dragSlop * 2f
+                                    elapsed >= 300L && totalMoved.getDistance() <= dragSlop
                                 }
                                 if (readyToDrag) {
                                     dragging = true
@@ -3142,8 +3168,41 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 .then(
                     if (item.clearable && !clearing) {
                         Modifier.pointerInput(item.key) {
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val isTouch = down.type == PointerType.Touch
+                                val slop = if (isTouch) viewConfiguration.touchSlop else 6f
+                                var lockedHorizontal = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    if (change.isConsumed) {
+                                        if (lockedHorizontal) {
+                                            swipeScope.launch { swipeOffset.animateTo(0f, AospMotion.spatialFast()) }
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    val totalDx = change.position.x - down.position.x
+                                    val totalDy = change.position.y - down.position.y
+                                    if (!lockedHorizontal) {
+                                        val adx = kotlin.math.abs(totalDx)
+                                        val ady = kotlin.math.abs(totalDy)
+                                        if (isTouch && ady > slop && ady >= adx) {
+                                            // Vertical touch scroll: let notification list scroll cleanly.
+                                            return@awaitEachGesture
+                                        }
+                                        if (adx > slop && (!isTouch || adx > ady * 1.25f)) {
+                                            lockedHorizontal = true
+                                        }
+                                    }
+                                    if (lockedHorizontal) {
+                                        val dx = change.positionChange().x
+                                        change.consume()
+                                        swipeScope.launch { swipeOffset.snapTo(swipeOffset.value + dx) }
+                                    }
+                                }
+                                if (lockedHorizontal) {
                                     if (kotlin.math.abs(swipeOffset.value) >= dismissThresholdPx) {
                                         val dir = if (swipeOffset.value >= 0f) 1f else -1f
                                         swipeScope.launch {
@@ -3154,23 +3213,10 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                                             animateDismissNotification(item)
                                         }
                                     } else {
-                                        swipeScope.launch {
-                                            swipeOffset.animateTo(0f, AospMotion.spatialFast())
-                                        }
+                                        swipeScope.launch { swipeOffset.animateTo(0f, AospMotion.spatialFast()) }
                                     }
-                                },
-                                onDragCancel = {
-                                    swipeScope.launch {
-                                        swipeOffset.animateTo(0f, AospMotion.spatialFast())
-                                    }
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    swipeScope.launch {
-                                        swipeOffset.snapTo(swipeOffset.value + dragAmount)
-                                    }
-                                },
-                            )
+                                }
+                            }
                         }
                     } else {
                         Modifier

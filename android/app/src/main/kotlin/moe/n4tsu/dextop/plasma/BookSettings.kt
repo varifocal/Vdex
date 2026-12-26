@@ -835,6 +835,42 @@ private val VDEX_LICENSES = listOf(
 )
 
 @Composable
+private fun AuthorCreditRow(
+    name: String,
+    subtitle: String,
+    avatarRes: Int,
+    shape: Shape,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceContainerHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Image(
+            painter = painterResource(avatarRes),
+            contentDescription = name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .border(1.dp, colors.outlineVariant, CircleShape),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(name, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        Sym("open_in_new", colors.onSurfaceVariant, 18.dp)
+    }
+}
+
+@Composable
 internal fun VdexAboutContent(
     context: Context,
     onOpenUrl: (String) -> Unit,
@@ -882,19 +918,21 @@ internal fun VdexAboutContent(
             title = "Meet the folks behind it",
             rows = listOf(
                 { shape ->
-                    BookListItem(
-                        "Varifocal",
-                        "Lead dev · Vdex, Vbook shell and the quick shade",
-                        "account_circle",
-                        shape,
+                    AuthorCreditRow(
+                        name = "Varifocal",
+                        subtitle = "Lead dev · Vdex, Vbook shell and the quick shade",
+                        avatarRes = R.drawable.avatar_varifocal,
+                        shape = shape,
+                        onClick = { onOpenUrl("https://github.com/varifocal") },
                     )
                 },
                 { shape ->
-                    BookListItem(
-                        "NarYuki (n4tsu)",
-                        "We wouldn't exist without their Dextop base",
-                        "account_circle",
-                        shape,
+                    AuthorCreditRow(
+                        name = "NarYuki (n4tsu)",
+                        subtitle = "We wouldn't exist without their Dextop base",
+                        avatarRes = R.drawable.avatar_naryuki,
+                        shape = shape,
+                        onClick = { onOpenUrl("https://github.com/NarYuki") },
                     )
                 },
                 { shape ->
