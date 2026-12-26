@@ -2,6 +2,7 @@
 
 package moe.n4tsu.dextop.ui
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -291,7 +292,7 @@ internal fun SetupPermissionsFlow(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VdexHomePage(
-    context: Context,
+    activity: Activity,
     fPrefs: SharedPreferences,
     sessionState: DesktopSessionState,
     wmMode: String,
@@ -435,7 +436,7 @@ internal fun VdexHomePage(
                 summary = "Drop a one-tap Vdex shortcut onto your launcher",
                 symbol = "keep",
                 onClick = {
-                    DextopShortcuts.requestPin(context) { pinned, err ->
+                    DextopShortcuts.requestPin(activity) { pinned, err ->
                         onStatusMessage(
                             when {
                                 err != null -> err
@@ -451,7 +452,7 @@ internal fun VdexHomePage(
                 summary = "Bring back your normal Android nav bar and gestures if they ever get stuck",
                 symbol = "refresh",
                 onClick = {
-                    MirrorService.restorePhoneNavigation(context)
+                    MirrorService.restorePhoneNavigation(activity)
                     onStatusMessage("Phone navigation is back to normal.")
                 },
             )

@@ -893,7 +893,7 @@ open class MainActivity : ComponentActivity() {
 
                 when (page) {
                     "vdex" -> VdexHomePage(
-                        context = this@MainActivity,
+                        activity = this@MainActivity,
                         fPrefs = fPrefs,
                         sessionState = sessionState,
                         wmMode = WindowManagerSelection.current(this@MainActivity),
