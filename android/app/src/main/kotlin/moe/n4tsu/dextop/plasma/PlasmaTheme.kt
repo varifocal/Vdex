@@ -181,7 +181,7 @@ internal data class PlasmaSettings(
     /** The charge in percent under the battery icon. */
     val trayBatteryPercent: Boolean = true,
     val performanceMode: PlasmaPerformanceMode = PlasmaPerformanceMode.EYECANDY,
-    val windowShadows: Boolean = true,
+    val windowShadows: Boolean = false,
 ) {
     /** Stores these settings where Flutter's settings page reads them. */
     fun save(context: Context) {
@@ -196,7 +196,6 @@ internal data class PlasmaSettings(
             .putBoolean("flutter.plasma_tray_network_type", trayNetworkType)
             .putBoolean("flutter.plasma_tray_battery_percent", trayBatteryPercent)
             .putString("flutter.plasma_performance_mode", performanceMode.key)
-            .putBoolean("flutter.plasma_window_shadows", windowShadows)
             .apply()
     }
 
@@ -224,7 +223,7 @@ internal data class PlasmaSettings(
                 trayNetworkType = prefs.getBoolean("flutter.plasma_tray_network_type", true),
                 trayBatteryPercent = prefs.getBoolean("flutter.plasma_tray_battery_percent", true),
                 performanceMode = PlasmaPerformanceMode.fromKey(prefs.getString("flutter.plasma_performance_mode", null)),
-                windowShadows = prefs.getBoolean("flutter.plasma_window_shadows", true),
+                windowShadows = false,
             )
         }
 

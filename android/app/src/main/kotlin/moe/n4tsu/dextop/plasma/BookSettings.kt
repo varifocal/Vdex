@@ -46,7 +46,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.res.painterResource
+import moe.n4tsu.dextop.R
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -167,7 +170,7 @@ internal class BookSettingsContent(
         Page("taskbar", "dock_to_bottom", tr("uiTaskbar"), "Layout, tray, clock, pinned apps"),
         Page("desktop", "grid_view", tr("uiDesktop"), "Icons, icon size, shortcuts"),
         Page("widgets", "widgets", tr("uiWidgets"), tr("uiAddRemove")),
-        Page("windows", "web_asset", "Windows & performance", "Corners, shadows, desktops, shortcuts"),
+        Page("windows", "web_asset", "Windows & performance", "Corners, desktops, shortcuts"),
         Page("about", "info", "About Vdex", tr("uiVersion")),
     )
 
@@ -187,7 +190,7 @@ internal class BookSettingsContent(
         "windows" to "Titlebar buttons on left", "windows" to "Double-click titlebar",
         "windows" to "Focus follows mouse", "windows" to "Inactive window opacity",
         "windows" to "Gaming Mode", "windows" to "Disable Android system animations",
-        "windows" to tr("uiVirtualDesktops"), "windows" to tr("uiAnimations"), "windows" to "Window shadows",
+        "windows" to tr("uiVirtualDesktops"), "windows" to tr("uiAnimations"),
         "about" to tr("uiVersion"),
     )
 
@@ -635,9 +638,6 @@ internal class BookSettingsContent(
             } },
             { shape -> BookSwitchItem(tr("uiAnimations"), remember(revision, tick) { settings.animationSpeed > 0f },
                 { apply(settings.copy(animationSpeed = if (it) 1f else 0f)) }, shape, symbol = "air") },
-            { shape -> BookSwitchItem("Window elevation shadows", remember(revision, tick) { settings.windowShadows },
-                { apply(settings.copy(windowShadows = it)) }, shape,
-                summary = "Draw Material shadows beneath floating windows", symbol = "filter_none") },
         ))
         val gamingAnim = flag(BookStore.GAMING_DISABLE_ANIMATIONS, true)
         val gamingRam = flag(BookStore.GAMING_CLEAR_RAM, true)
@@ -847,11 +847,9 @@ internal fun VdexAboutContent(
         else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) pkgInfo.longVersionCode
         else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
     }
-    val appIcon = remember { runCatching { context.packageManager.getApplicationIcon(context.applicationInfo) }.getOrNull() }
     var expandedLicense by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        // AOSP-style About Hero Card
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
                 .background(colors.primaryContainer)
@@ -859,60 +857,49 @@ internal fun VdexAboutContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (appIcon != null) {
-                DrawableIcon(appIcon, 52.dp, modifier = Modifier.clip(RoundedCornerShape(14.dp)))
-            } else {
-                Sym("desktop_windows", colors.onPrimaryContainer, 44.dp, filled = true)
-            }
+            Icon(
+                painter = painterResource(R.drawable.ic_launcher_monochrome),
+                contentDescription = "Vdex",
+                tint = colors.onPrimaryContainer,
+                modifier = Modifier.size(48.dp),
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Vdex", style = MaterialTheme.typography.headlineSmall, color = colors.onPrimaryContainer)
+                Text("Vdex | $versionName", style = MaterialTheme.typography.headlineSmall, color = colors.onPrimaryContainer)
                 Text(
-                    "Vbook Desktop Shell · v$versionName ($versionCode)",
+                    "Vdex is a desktop shell for Android, kinda cool.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onPrimaryContainer.copy(alpha = 0.85f),
                 )
                 Text(
-                    "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})",
+                    "build $versionCode · ${android.os.Build.MODEL}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onPrimaryContainer.copy(alpha = 0.72f),
                 )
             }
         }
 
-        // Device & Build Details
         BookGroup(
-            title = "Build & device",
-            rows = listOf(
-                { shape -> BookListItem("Version", "$versionName (build $versionCode)", "description", shape) },
-                { shape -> BookListItem("Desktop mode", "Vbook (Pure Jetpack Compose)", "desktop_windows", shape) },
-                { shape -> BookListItem("Device", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "smartphone", shape) },
-                { shape -> BookListItem("Android version", "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})", "info", shape) },
-            ),
-        )
-
-        // Authors & Credits
-        BookGroup(
-            title = "Authors & credits",
+            title = "Meet the folks behind it",
             rows = listOf(
                 { shape ->
                     BookListItem(
                         "Varifocal",
-                        "Lead author · Vdex, Vbook shell, AOSP SystemUI Quick Settings",
+                        "Lead dev · Vdex, Vbook shell and the quick shade",
                         "account_circle",
                         shape,
                     )
                 },
                 { shape ->
                     BookListItem(
-                        "n4tsu (Co-author)",
-                        "Upstream co-author · Original virtual display & input foundation",
+                        "NarYuki (n4tsu)",
+                        "We wouldn't exist without their Dextop base",
                         "account_circle",
                         shape,
                     )
                 },
                 { shape ->
                     BookListItem(
-                        "Source repository",
+                        "Vdex on GitHub →",
                         "github.com/varifocal/Vdex",
                         "public",
                         shape,
@@ -922,9 +909,8 @@ internal fun VdexAboutContent(
             ),
         )
 
-        // Open-Source Licenses (AOSP-style expandable list)
         BookGroup(
-            title = "Open-source licenses",
+            title = "Open-source stuff",
             rows = VDEX_LICENSES.map { entry ->
                 { shape ->
                     val expanded = expandedLicense == entry.name

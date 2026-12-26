@@ -120,7 +120,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -286,7 +285,6 @@ internal class BookUi(
     private var volume by mutableStateOf<Pair<Float, Boolean>?>(null)
     val panels = BookPanels(context, host)
     val appWidgets = BookAppWidgets(context, displayId, chrome::log)
-    private val settingsContent = BookSettingsContent(context, host, appWidgets, { removeWidget(it) })
     private val picker = BookWidgetPicker(appWidgets, add = { addWidget(it, null) }, drag = { item, onTap ->
         Modifier.bookDrag(item = { item }, onTap = onTap, onMenu = null, holdFirst = false, initialPass = false,
             grab = { local -> Offset(local.x, local.y) })
@@ -545,7 +543,6 @@ internal class BookUi(
     fun recolor() {
         scheme = BookTheme.scheme(context, panel.palette.dark)
         expressiveMotion = PlasmaSettings.load(context).performanceMode.expressiveMotion
-        settingsContent.changed()
     }
 
     /** Hidden while a Linux app is full screen. */
@@ -612,7 +609,6 @@ internal class BookUi(
         expressiveMotion = PlasmaSettings.load(context).performanceMode.expressiveMotion
         shortcuts = BookStore.shortcuts(context)
         widgets = BookStore.widgets(context)
-        settingsContent.changed()
         val nowTop = showTopBar && !trayInTaskbar
         statusBar?.let { bar ->
             bar.visibility = if (nowTop) View.VISIBLE else View.GONE
@@ -3381,7 +3377,10 @@ internal class BookUi(
     // region Book's own windows
 
     fun openWindow(kind: String, page: String? = null) {
-        if (page != null) settingsContent.page = page
+        if (kind == "settings") {
+            host.openBookSettings(page)
+            return
+        }
         bookWindows.firstOrNull { it.kind == kind }?.let { existing ->
             existing.minimized = false
             raiseWindow(existing)
@@ -3527,7 +3526,7 @@ internal class BookUi(
                         BookIconButton("close", { closeWindow(window) }, size = 32.dp, tint = colors.onSurfaceVariant)
                     }
                     Box(Modifier.fillMaxSize()) {
-                        if (window.kind == "settings") settingsContent.Content() else picker.Content()
+                        picker.Content()
                     }
                 }
             }
@@ -3668,6 +3667,6 @@ internal class BookUi(
         private val DOCK_COMPACT = 48.dp
         private val CELL = 96.dp
         private val GRID_MARGIN = 16.dp
-        private val PANEL_SHADOW = 12.dp
+        private val PANEL_SHADOW = 0.dp
     }
 }

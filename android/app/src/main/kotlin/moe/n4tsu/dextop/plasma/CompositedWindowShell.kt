@@ -421,7 +421,7 @@ internal abstract class CompositedWindowShell(
         pendingAutoPane = null
         layoutAutoWorkspace()
     }
-    override val windowShadows get() = !autoMode && settings.windowShadows
+    override val windowShadows get() = false
     override fun windowCornerRadius(): Float = if (autoMode) autoUi?.cornerRadius() ?: -1f else if (book) dp(BookStore.intVal(service, BookStore.WINDOW_CORNER_DP, 16).coerceIn(0, 28)).toFloat() else -1f
     override fun hasBackButton(window: V2Window): Boolean =
         !autoMode && window.displayId >= 0
@@ -1449,7 +1449,6 @@ internal abstract class CompositedWindowShell(
         // Keep native mouse for browsers and native Android/system/productivity apps
         if (pkg.startsWith("com.android.") || pkg.startsWith("com.samsung.") ||
             pkg.startsWith("com.sec.") || pkg.startsWith("com.termux") ||
-            pkg.startsWith("com.varifocal.") || pkg.startsWith("moe.n4tsu.") ||
             pkg.startsWith("com.google.android.apps.docs") ||
             pkg.startsWith("com.google.android.gm") ||
             pkg.startsWith("com.google.android.calendar") ||
@@ -3795,8 +3794,8 @@ internal abstract class CompositedWindowShell(
             // Return false so clicking another menu/titlebar/taskbar button works in a single click!
             false
         }
-        scrim.setOnHoverListener { _, _ -> true }
-        scrim.setOnGenericMotionListener { _, _ -> true }
+        scrim.setOnHoverListener { _, _ -> false }
+        scrim.setOnGenericMotionListener { _, _ -> false }
         popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         // Book's popups are Material 3 surfaces: extra-large corners.
         val frame = PlasmaPopupFrame(displayContext, palette, if (book) 28f else 8f, onOutside = { dismissPopup() })
@@ -3875,8 +3874,8 @@ internal abstract class CompositedWindowShell(
                 // Return false so clicking the next dropdown/menu works in ONE single click!
                 false
             }
-            setOnHoverListener { _, _ -> true }
-            setOnGenericMotionListener { _, _ -> true }
+            setOnHoverListener { _, _ -> false }
+            setOnGenericMotionListener { _, _ -> false }
         }
         subScrim = scrim
         subPopup = content
@@ -3964,7 +3963,9 @@ internal abstract class CompositedWindowShell(
         popupIsBottomAttached = false
         bookUi?.launcherOpen = false
         bookUi?.openPanel = null
-        updateShellFocus()
+        // Defer focus flag flip until after the current touch/click event finishes dispatching
+        // so clicking another taskbar/menu/window target works on the very first click.
+        handler.post { if (running) updateShellFocus() }
         resumeGameCaptureAfterMenuIfNeeded()
         // Remove only the old scrim immediately so clicks and newly opening menus are never blocked.
         scrim?.let(popupLayer::removeView)
@@ -4099,8 +4100,8 @@ internal abstract class CompositedWindowShell(
             // Return false so clicking another menu/titlebar/taskbar button works in a single click!
             false
         }
-        scrim.setOnHoverListener { _, _ -> true }
-        scrim.setOnGenericMotionListener { _, _ -> true }
+        scrim.setOnHoverListener { _, _ -> false }
+        scrim.setOnGenericMotionListener { _, _ -> false }
         popupLayer.addView(scrim, FrameLayout.LayoutParams(-1, -1))
         popupLayer.addView(wrapper, FrameLayout.LayoutParams(width ?: -2, -2).apply {
             gravity = (if (top != null) Gravity.TOP else Gravity.BOTTOM) or when {
@@ -4246,7 +4247,11 @@ internal abstract class CompositedWindowShell(
 
     override fun openBookSettings(page: String?) {
         dismissPopup()
-        bookUi?.openWindow("settings", page)
+        val intent = Intent(service, moe.n4tsu.dextop.VdexComposeActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (page != null) putExtra("initial_page", page)
+        }
+        launchIntentInWindow(intent)
     }
 
     override fun openWidgetGallery() {

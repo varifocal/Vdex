@@ -88,8 +88,8 @@ internal interface V2WindowHost {
     fun forwardCapturedInput(window: V2Window, event: MotionEvent)
     fun forwardInput(window: V2Window, event: MotionEvent, source: View)
     fun releaseWindowInputFocus() {}
-    /** Dextop Auto draws its panes flat, without the desktop window shadow. */
-    val windowShadows: Boolean get() = true
+    /** Window shadows are purged for flat, 90 Hz rendering. */
+    val windowShadows: Boolean get() = false
     /** Corner radius of the window outline in pixels, or a negative value for the desktop default. */
     fun windowCornerRadius(): Float = -1f
     /** [window]'s corner radius: Book draws maximized and tiled windows square. */
@@ -348,9 +348,6 @@ internal class V2WindowView(
         chrome.invalidateOutline()
     }
 
-    private var shadowActive: Boolean? = null
-    private var shadowFlat: Boolean? = null
-
     fun refreshElevation(active: Boolean) {
         titleBar.onActiveChanged(active)
         val targetAlpha = if (active) 1f else host.inactiveWindowOpacity().coerceIn(0.6f, 1f)
@@ -359,8 +356,6 @@ internal class V2WindowView(
         }
         chrome.elevation = 0f
         chrome.translationZ = 0f
-        shadowActive = active
-        shadowFlat = true
         titleBar.invalidate()
     }
 

@@ -891,7 +891,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             shape = menuShape,
             color = colors.surfaceBright,
             tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
+            shadowElevation = 0.dp,
         ) {
             Column {
                 actions.forEachIndexed { idx, (symbol, label, onClick) ->
