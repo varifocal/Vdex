@@ -664,17 +664,36 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 onClick = { page = "oem" },
             ))
             oemTiles.forEach { oem ->
-                val isOn = oemTileStates[oem.id] == true
-                put(oem.id, QsTileData(
-                    symbol = oem.symbol,
-                    title = oem.label,
-                    subtitle = if (isOn) tr("uiOn") else if (oem.inActivePanel) "Phone tile" else "Available",
-                    on = isOn,
-                    onClick = {
-                        oemTileStates = oemTileStates + (oem.id to !isOn)
-                        toggle { host.controls.clickOemTile(oem.component) }
-                    },
-                ))
+                val isScreenRecOem = oem.component.contains("screenrecord", ignoreCase = true) ||
+                    oem.label.contains("screen record", ignoreCase = true)
+                if (isScreenRecOem) {
+                    put(oem.id, QsTileData(
+                        symbol = if (screenRecording) "radio_button_checked" else "videocam",
+                        title = oem.label.ifBlank { "Screen record" },
+                        subtitle = if (screenRecording) "Recording" else "Start",
+                        on = screenRecording,
+                        onClick = {
+                            val stopping = PlasmaSystemControls.isScreenRecording()
+                            host.closePanel()
+                            host.background {
+                                if (!stopping) Thread.sleep(200)
+                                host.controls.toggleScreenRecord()
+                            }
+                        },
+                    ))
+                } else {
+                    val isOn = oemTileStates[oem.id] == true
+                    put(oem.id, QsTileData(
+                        symbol = oem.symbol,
+                        title = oem.label,
+                        subtitle = if (isOn) tr("uiOn") else if (oem.inActivePanel) "Phone tile" else "Available",
+                        on = isOn,
+                        onClick = {
+                            oemTileStates = oemTileStates + (oem.id to !isOn)
+                            toggle { host.controls.clickOemTile(oem.component) }
+                        },
+                    ))
+                }
             }
         }
     }

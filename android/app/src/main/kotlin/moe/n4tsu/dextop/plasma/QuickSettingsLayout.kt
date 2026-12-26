@@ -150,6 +150,9 @@ internal object QuickSettingsLayout {
         if (token.isEmpty()) return null
         if (token.startsWith("custom(") && token.endsWith(")")) {
             val comp = token.substring(7, token.length - 1).trim()
+            if (comp.contains("screenrecord", ignoreCase = true)) {
+                return QsTileSpec("screen_record", 1)
+            }
             if (comp.contains('/')) return QsTileSpec("oem:$comp", 1)
             return null
         }
