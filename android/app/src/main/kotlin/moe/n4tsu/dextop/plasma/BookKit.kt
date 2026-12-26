@@ -562,12 +562,13 @@ internal fun BookListItem(
     shape: Shape = RoundedCornerShape(4.dp),
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     trailing: @Composable (RowScope.() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var hovered by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clip(shape)
+        modifier.fillMaxWidth().clip(shape)
             .background(if (hovered && onClick != null && enabled) colors.surfaceContainerHighest else colors.surfaceContainerHigh)
             .pointerButtons(onHover = { hovered = it })
             .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
@@ -588,9 +589,13 @@ internal fun BookListItem(
 
 /** A grouped list: the first and last rows carry the group's large corners. */
 @Composable
-internal fun BookGroup(title: String? = null, rows: List<@Composable (Shape) -> Unit>) {
+internal fun BookGroup(
+    title: String? = null,
+    rows: List<@Composable (Shape) -> Unit>,
+    modifier: Modifier = Modifier,
+) {
     if (rows.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (title != null) Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = 16.dp, bottom = 8.dp))
         rows.forEachIndexed { index, row ->
@@ -611,7 +616,8 @@ internal fun BookSwitchItem(
     summary: String? = null,
     symbol: String? = null,
     enabled: Boolean = true,
-) = BookListItem(title, summary, symbol, shape, enabled, onClick = { onChange(!checked) }) {
+    modifier: Modifier = Modifier,
+) = BookListItem(title, summary, symbol, shape, enabled, onClick = { onChange(!checked) }, modifier = modifier) {
     val colors = MaterialTheme.colorScheme
     Switch(
         checked = checked,

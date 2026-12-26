@@ -3126,7 +3126,7 @@ internal class BookUi(
         Box(Modifier.offset { origin }.size(width, height)) {
             Box(Modifier.fillMaxSize().padding(4.dp).border(2.dp, colors.primary, RoundedCornerShape(26.dp)))
             @Composable
-            fun handle(alignment: Alignment, horizontal: Boolean, dl: Int, dt: Int, dr: Int, db: Int) {
+            fun ResizeHandle(alignment: Alignment, horizontal: Boolean, dl: Int, dt: Int, dr: Int, db: Int) {
                 var moved by remember { mutableStateOf(Offset.Zero) }
                 var start by remember { mutableStateOf<GridSpot?>(null) }
                 Box(
@@ -3158,10 +3158,10 @@ internal class BookUi(
                         .background(colors.primary).border(2.dp, colors.onPrimary, CircleShape))
                 }
             }
-            handle(Alignment.CenterStart, false, 1, 0, 0, 0)
-            handle(Alignment.CenterEnd, false, 0, 0, 1, 0)
-            handle(Alignment.TopCenter, true, 0, 1, 0, 0)
-            handle(Alignment.BottomCenter, true, 0, 0, 0, 1)
+            ResizeHandle(Alignment.CenterStart, false, 1, 0, 0, 0)
+            ResizeHandle(Alignment.CenterEnd, false, 0, 0, 1, 0)
+            ResizeHandle(Alignment.TopCenter, true, 0, 1, 0, 0)
+            ResizeHandle(Alignment.BottomCenter, true, 0, 0, 0, 1)
         }
     }
 
@@ -3541,7 +3541,7 @@ internal class BookUi(
         val minW = (480 * density).roundToInt()
         val minH = (320 * density).roundToInt()
         @Composable
-        fun edge(alignment: Alignment, modifier: Modifier, dl: Int, dt: Int, dr: Int, db: Int) {
+        fun ResizeEdge(alignment: Alignment, modifier: Modifier, dl: Int, dt: Int, dr: Int, db: Int) {
             Box(modifier.align(alignment).pointerInput(window) {
                 detectDragGestures { change, amount ->
                     change.consume()
@@ -3556,14 +3556,14 @@ internal class BookUi(
                 }
             })
         }
-        edge(Alignment.CenterStart, Modifier.width(grip).fillMaxHeight().padding(vertical = 16.dp), 1, 0, 0, 0)
-        edge(Alignment.CenterEnd, Modifier.width(grip).fillMaxHeight().padding(vertical = 16.dp), 0, 0, 1, 0)
-        edge(Alignment.TopCenter, Modifier.height(grip / 2).fillMaxWidth().padding(horizontal = 16.dp), 0, 1, 0, 0)
-        edge(Alignment.BottomCenter, Modifier.height(grip).fillMaxWidth().padding(horizontal = 16.dp), 0, 0, 0, 1)
-        edge(Alignment.TopStart, Modifier.size(16.dp), 1, 1, 0, 0)
-        edge(Alignment.TopEnd, Modifier.size(16.dp), 0, 1, 1, 0)
-        edge(Alignment.BottomStart, Modifier.size(16.dp), 1, 0, 0, 1)
-        edge(Alignment.BottomEnd, Modifier.size(16.dp), 0, 0, 1, 1)
+        ResizeEdge(Alignment.CenterStart, Modifier.width(grip).fillMaxHeight().padding(vertical = 16.dp), 1, 0, 0, 0)
+        ResizeEdge(Alignment.CenterEnd, Modifier.width(grip).fillMaxHeight().padding(vertical = 16.dp), 0, 0, 1, 0)
+        ResizeEdge(Alignment.TopCenter, Modifier.height(grip / 2).fillMaxWidth().padding(horizontal = 16.dp), 0, 1, 0, 0)
+        ResizeEdge(Alignment.BottomCenter, Modifier.height(grip).fillMaxWidth().padding(horizontal = 16.dp), 0, 0, 0, 1)
+        ResizeEdge(Alignment.TopStart, Modifier.size(16.dp), 1, 1, 0, 0)
+        ResizeEdge(Alignment.TopEnd, Modifier.size(16.dp), 0, 1, 1, 0)
+        ResizeEdge(Alignment.BottomStart, Modifier.size(16.dp), 1, 0, 0, 1)
+        ResizeEdge(Alignment.BottomEnd, Modifier.size(16.dp), 0, 0, 1, 1)
     }
 
     /** Book's own windows on the taskbar, after the apps. */

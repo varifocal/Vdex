@@ -3505,7 +3505,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
                 )
                 @Composable
-                fun toggleRow(symbol: String, title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+                fun ToggleRow(symbol: String, title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
                     Row(
                         Modifier.fillMaxWidth().clickable { onChange(!checked) }
                             .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -3517,16 +3517,16 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                         Switch(checked = checked, onCheckedChange = onChange)
                     }
                 }
-                toggleRow(if (alwaysState) "visibility" else "visibility_off", tr("uiAlwaysShowTaskbar"), alwaysState) {
+                ToggleRow(if (alwaysState) "visibility" else "visibility_off", tr("uiAlwaysShowTaskbar"), alwaysState) {
                     alwaysState = it; onToggleAlwaysShow(it)
                 }
-                toggleRow("dock_to_bottom", "Floating dock", floatState) {
+                ToggleRow("dock_to_bottom", "Floating dock", floatState) {
                     floatState = it; onToggleFloating(it)
                 }
-                toggleRow("tune", "Compact taskbar", compactState) {
+                ToggleRow("tune", "Compact taskbar", compactState) {
                     compactState = it; onToggleCompact(it)
                 }
-                toggleRow("web_asset", "Show window titles", labelsState) {
+                ToggleRow("web_asset", "Show window titles", labelsState) {
                     labelsState = it; onToggleLabels(it)
                 }
                 Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 14.dp).height(1.dp).background(colors.outlineVariant.copy(alpha = 0.45f)))
