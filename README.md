@@ -44,6 +44,19 @@ Vdex runs a windowed desktop shell (**Vbook**) on a direct `VirtualDisplay`, off
 - Game Capture uses kernel `EVIOCGRAB` via Shizuku for 360-degree mouse aim, 8-way WASD and stick drag, localized capture box with touch passthrough, and overlay presets.
 - Gaming Mode (`Ctrl+Shift+G`) suspends desktop chrome and background displays, disables system animations, and restores everything cleanly on exit.
 
+## Documentation
+
+Full guides live in the **[Vdex Wiki](https://github.com/varifocal/Vdex/wiki)** (synced from [`docs/wiki/`](docs/wiki/)):
+
+- [Setup & Permissions](https://github.com/varifocal/Vdex/wiki/Setup-and-Permissions)
+- [Shell Modes](https://github.com/varifocal/Vdex/wiki/Shell-Modes)
+- [Desktop & Window Management](https://github.com/varifocal/Vdex/wiki/Desktop-and-Window-Management)
+- [Shortcuts, Input & Gaming](https://github.com/varifocal/Vdex/wiki/Shortcuts-and-Input)
+- [External Displays & Cast](https://github.com/varifocal/Vdex/wiki/External-Displays-and-Cast)
+- [Android Auto (CarDex)](https://github.com/varifocal/Vdex/wiki/Android-Auto-CarDex)
+- [Building from Source](https://github.com/varifocal/Vdex/wiki/Building-from-Source)
+- [Troubleshooting & Recovery](https://github.com/varifocal/Vdex/wiki/Troubleshooting-and-Recovery)
+
 ## Getting started
 
 1. Install and start [Shizuku](https://shizuku.rikka.app/) via Wireless Debugging or ADB.

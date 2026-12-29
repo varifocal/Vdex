@@ -1,0 +1,1 @@
+Vdex is maintained by [varifocal](https://github.com/varifocal) on top of [Dextop](https://github.com/n4tsu) by NarYuki (n4tsu) · Licensed under [GNU AGPL-3.0-or-later](https://github.com/varifocal/Vdex/blob/master/LICENSE) · [Releases](https://github.com/varifocal/Vdex/releases) · [Report an Issue](https://github.com/varifocal/Vdex/issues)
