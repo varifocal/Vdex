@@ -652,6 +652,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
         fun activeWindowManager(): String =
             when (instance?.plasmaShell) {
+                is moe.n4tsu.dextop.plasma.root.RootPlasmaShell -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE
                 is moe.n4tsu.dextop.plasma.BookShell -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_BOOK
                 is moe.n4tsu.dextop.plasma.NativeFreeformBookShell -> moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE
                 null -> moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
@@ -3745,10 +3746,14 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             )
         }
         val existingIsAuto = existing is moe.n4tsu.dextop.plasma.DextopAutoShell
+        val existingIsRootPlasma = existing is moe.n4tsu.dextop.plasma.root.RootPlasmaShell
         val existingIsBook = existing is moe.n4tsu.dextop.plasma.BookShell
         val existingIsNative = existing is moe.n4tsu.dextop.plasma.NativeFreeformBookShell
+        val wantRootPlasma = !carShell && rootNativeDisplay0Session
         if (existing != null && existing.displayId == targetDisplayId &&
-            existingIsAuto == carShell && existingIsBook == wantBook && existingIsNative == wantNative) {
+            existingIsAuto == carShell &&
+            existingIsRootPlasma == wantRootPlasma &&
+            (wantRootPlasma || (existingIsBook == wantBook && existingIsNative == wantNative))) {
             existing.reloadSettings()
             return true
         }
@@ -3763,17 +3768,21 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     applicationOverlay = desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null,
                     privateAppDisplays = desktopEnvironment.privateApplicationDisplays,
                 )
+                wantRootPlasma -> moe.n4tsu.dextop.plasma.root.RootPlasmaShell(
+                    this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
+                    applicationOverlay = false,
+                )
                 wantNative -> moe.n4tsu.dextop.plasma.NativeFreeformBookShell(
                     this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
                     applicationOverlay = desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null,
                 )
                 else -> moe.n4tsu.dextop.plasma.BookShell(
                     this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
-                    fullscreenAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.fullscreenApplicationDisplays,
-                    passiveShellFocus = if (rootNativeDisplay0Session) false else desktopEnvironment.passivePlasmaShellFocus,
-                    maxRateAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.maxRateApplicationDisplays,
-                    applicationOverlay = if (rootNativeDisplay0Session) false else (desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null),
-                    privateAppDisplays = if (rootNativeDisplay0Session) false else desktopEnvironment.privateApplicationDisplays,
+                    fullscreenAppDisplays = desktopEnvironment.fullscreenApplicationDisplays,
+                    passiveShellFocus = desktopEnvironment.passivePlasmaShellFocus,
+                    maxRateAppDisplays = desktopEnvironment.maxRateApplicationDisplays,
+                    applicationOverlay = desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null,
+                    privateAppDisplays = desktopEnvironment.privateApplicationDisplays,
                 )
             }).also {
                 plasmaShell = it

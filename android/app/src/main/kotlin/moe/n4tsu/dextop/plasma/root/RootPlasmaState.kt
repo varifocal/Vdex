@@ -1,0 +1,120 @@
+package moe.n4tsu.dextop.plasma.root
+
+import android.graphics.Rect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+
+@Immutable
+internal data class RootPlasmaWindow(
+    val taskId: Int,
+    val packageName: String,
+    val label: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val focused: Boolean,
+    val maximized: Boolean = false,
+    val minimized: Boolean = false,
+)
+
+@Immutable
+internal data class RootPlasmaAppEntry(
+    val packageName: String,
+    val label: String,
+    val runningTaskId: Int = -1,
+    val focused: Boolean = false,
+)
+
+@Immutable
+internal data class RootPlasmaTopBarState(
+    val clockText: String = "",
+    val dateText: String = "",
+    val batteryPct: Int = 100,
+    val charging: Boolean = false,
+    val wifiConnected: Boolean = true,
+    val activeTitle: String = "Desktop",
+    val openWindowCount: Int = 0,
+)
+
+@Immutable
+internal data class RootPlasmaShellState(
+    val displayId: Int = 0,
+    val displayWidth: Int = 1280,
+    val displayHeight: Int = 720,
+    val topBarHeightPx: Int = 48,
+    val dockHeightPx: Int = 88,
+    val windows: List<RootPlasmaWindow> = emptyList(),
+    val dockApps: List<RootPlasmaAppEntry> = emptyList(),
+    val allApps: List<RootPlasmaAppEntry> = emptyList(),
+    val launcherOpen: Boolean = false,
+    val qsOpen: Boolean = false,
+    val topBar: RootPlasmaTopBarState = RootPlasmaTopBarState(),
+)
+
+/**
+ * Isolated high-frequency drag/hover state. Read inside `Modifier.offset { ... }` or
+ * `Modifier.graphicsLayer { ... }` so dragging or hovering never recomposes the desktop tree.
+ */
+@Stable
+internal class RootPlasmaInteractionState {
+    var draggedTaskId by mutableIntStateOf(-1)
+    var dragOffsetX by mutableIntStateOf(0)
+    var dragOffsetY by mutableIntStateOf(0)
+    var hoveredDockIndex by mutableIntStateOf(-1)
+    var activeSnapZone by mutableIntStateOf(VdexNativeBridge.SNAP_NONE)
+
+    fun resetDrag() {
+        draggedTaskId = -1
+        dragOffsetX = 0
+        dragOffsetY = 0
+        activeSnapZone = VdexNativeBridge.SNAP_NONE
+    }
+}
+
+/** Pure integer workspace geometry helpers for zero-mirroring AOSP freeform placement. */
+internal object RootWorkspaceGeometry {
+    fun workArea(
+        displayWidth: Int,
+        displayHeight: Int,
+        topBarHeightPx: Int,
+        dockHeightPx: Int,
+        marginPx: Int = 8,
+    ): Rect {
+        val left = marginPx.coerceAtLeast(0)
+        val top = (topBarHeightPx + marginPx).coerceAtLeast(0)
+        val right = (displayWidth - marginPx).coerceAtLeast(left + 200)
+        val bottom = (displayHeight - dockHeightPx - marginPx).coerceAtLeast(top + 200)
+        return Rect(left, top, right, bottom)
+    }
+
+    fun cascadeBounds(workArea: Rect, index: Int): Rect {
+        val workW = workArea.width().coerceAtLeast(320)
+        val workH = workArea.height().coerceAtLeast(240)
+        val winW = ((workW * 64) / 100).coerceIn(360.coerceAtMost(workW), workW)
+        val winH = ((workH * 78) / 100).coerceIn(280.coerceAtMost(workH), workH)
+
+        val stepX = (workW / 20).coerceIn(20, 48)
+        val stepY = (workH / 16).coerceIn(18, 40)
+        val slot = index.coerceAtLeast(0) % 6
+
+        val baseLeft = workArea.left + ((workW - winW) / 4).coerceAtLeast(0)
+        val baseTop = workArea.top + ((workH - winH) / 6).coerceAtLeast(0)
+        val left = (baseLeft + slot * stepX).coerceIn(workArea.left, (workArea.right - winW).coerceAtLeast(workArea.left))
+        val top = (baseTop + slot * stepY).coerceIn(workArea.top, (workArea.bottom - winH).coerceAtLeast(workArea.top))
+        return Rect(left, top, left + winW, top + winH)
+    }
+
+    fun snapBounds(workArea: Rect, snapZone: Int): Rect? {
+        val midX = (workArea.left + workArea.right) / 2
+        return when (snapZone) {
+            VdexNativeBridge.SNAP_LEFT -> Rect(workArea.left, workArea.top, midX, workArea.bottom)
+            VdexNativeBridge.SNAP_RIGHT -> Rect(midX, workArea.top, workArea.right, workArea.bottom)
+            VdexNativeBridge.SNAP_MAXIMIZE -> Rect(workArea)
+            else -> null
+        }
+    }
+}
