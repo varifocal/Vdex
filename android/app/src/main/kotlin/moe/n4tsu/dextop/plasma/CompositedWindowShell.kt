@@ -766,7 +766,10 @@ internal abstract class CompositedWindowShell(
         thumbnailCache.values.forEach { (_, bmp) -> if (bmp != null && !bmp.isRecycled) bmp.recycle() }
         thumbnailCache.clear()
         occludedDisplayWindows.clear()
-        if (!autoMode) wallpaper.refresh()
+        if (!autoMode) {
+            PlasmaWallpaperProvider.unregisterChangeObserver(wallpaperChangedObserver)
+            wallpaper.refresh()
+        }
         runCatching { service.unregisterReceiver(packagesChanged) }
         NotificationCenter.removeListener(notificationsChanged)
         val snapshot = windows.toList()
@@ -926,6 +929,10 @@ internal abstract class CompositedWindowShell(
             buildDesktopChrome()
         }
         layer.show(root, Rect(0, 0, width, height), focusable = shellFocusable, title = shellTitle)
+        SystemUiCuller.applyImmersiveChrome(root)
+        if (!autoMode) {
+            PlasmaWallpaperProvider.registerChangeObserver(service, wallpaperChangedObserver)
+        }
     }
 
     /** Constructed exclusively for the Plasma desktop, never for the car shell. */
@@ -4853,87 +4860,69 @@ internal abstract class CompositedWindowShell(
     }
     // endregion
 
+    private val wallpaperChangedObserver: () -> Unit = {
+        handler.post {
+            if (running && !autoMode) {
+                wallpaper.refresh()
+            }
+        }
+    }
+
     /** Plasma wallpaper; also the desktop click/right-click target. */
     private inner class WallpaperView(context: Context) : View(context) {
-        /** One picture per screen size, so each screen of an extended desktop has the whole wallpaper. */
-        private val bitmaps = HashMap<Long, Bitmap>()
+        /** Cached snapshot matched to the view's current display size. */
+        private var currentSnapshot: PlasmaWallpaperProvider.WallpaperSnapshot? = null
+        private var requestedW = 0
+        private var requestedH = 0
         private val detector = android.view.GestureDetector(context, object : android.view.GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapUp(e: MotionEvent): Boolean { dismissPopup(); return true }
             override fun onLongPress(e: MotionEvent) = showDesktopMenu(e.rawX, e.rawY)
         })
 
-        /** Android's own wallpaper for the "system" choice, read through Dextop's shell access. */
-        private var system: Bitmap? = null
         private var systemLoading = false
 
         fun refresh() {
-            bitmaps.values.forEach(Bitmap::recycle)
-            bitmaps.clear()
-            system?.recycle()
-            system = null
+            currentSnapshot = null
+            requestedW = 0
+            requestedH = 0
             systemLoading = false
             invalidate()
         }
 
         private fun picture(w: Int, h: Int): Bitmap? {
-            val key = (w.toLong() shl 32) or h.toLong()
-            bitmaps[key]?.let { if (!it.isRecycled) return it }
-            bitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
-            bitmaps.clear()
-            val source = system ?: run { loadSystemWallpaper(); return null }
-            return centerCrop(source, w, h).also { bitmaps[key] = it }
+            val snap = currentSnapshot
+            if (snap != null && !snap.bitmap.isRecycled && snap.width == w && snap.height == h) {
+                return snap.bitmap
+            }
+            val cached = PlasmaWallpaperProvider.peekCached(w, h)
+            if (cached != null) {
+                currentSnapshot = cached
+                return cached.bitmap
+            }
+            if (!systemLoading || requestedW != w || requestedH != h) {
+                loadSystemWallpaper(w, h)
+            }
+            return snap?.takeIf { !it.bitmap.isRecycled }?.bitmap
         }
 
-        /** [source] scaled to cover [w]×[h], cut to it around the centre. */
-        private fun centerCrop(source: Bitmap, w: Int, h: Int): Bitmap {
-            val scale = maxOf(w / source.width.toFloat(), h / source.height.toFloat())
-            val cropW = (w / scale).roundToInt().coerceIn(1, source.width)
-            val cropH = (h / scale).roundToInt().coerceIn(1, source.height)
-            val cut = Bitmap.createBitmap(source, (source.width - cropW) / 2, (source.height - cropH) / 2, cropW, cropH)
-            return Bitmap.createScaledBitmap(cut, w, h, true).also { if (it !== cut && cut !== source) cut.recycle() }
-        }
-
-        private fun loadSystemWallpaper() {
-            if (systemLoading) return
+        private fun loadSystemWallpaper(w: Int, h: Int) {
             systemLoading = true
-            systemExecutor.execute {
-                val bitmap = runCatching { readSystemWallpaper() }
-                    .onFailure { host.log("Plasma v2 system wallpaper unavailable: ${it.message}") }
-                    .getOrNull()
-                // The shell's main-thread handler: inside this View, `handler` would be View.getHandler(),
-                // which is null while the view is detached (e.g. while Plasma restarts).
+            requestedW = w
+            requestedH = h
+            PlasmaWallpaperProvider.loadAsync(
+                context = service,
+                targetWidth = w,
+                targetHeight = h,
+                privilegedService = host::privilegedService,
+            ) { loaded ->
                 this@CompositedWindowShell.handler.post {
-                    if (!running || !systemLoading) { bitmap?.recycle(); return@post }
-                    system = bitmap
+                    if (!running) return@post
+                    systemLoading = false
+                    currentSnapshot = loaded
                     invalidate()
                 }
             }
-        }
-
-        /**
-         * The phone's home-screen wallpaper. Dextop itself may not read it (READ_WALLPAPER_INTERNAL),
-         * the shell may; a live wallpaper has no picture and leaves the plain background.
-         */
-        private fun readSystemWallpaper(): Bitmap? {
-            val service = host.privilegedService("wallpaper", "android.app.IWallpaperManager")
-            val method = service.javaClass.methods.firstOrNull { it.name == "getWallpaperWithFeature" }
-                ?: service.javaClass.methods.first { it.name == "getWallpaper" }
-            var strings = 0
-            var ints = 0
-            val userId = android.os.Process.myUserHandle().hashCode()
-            // (callingPkg, featureId, callback, which = FLAG_SYSTEM, outParams, userId, getCropped)
-            val args = method.parameterTypes.map { type ->
-                when (type) {
-                    String::class.java -> if (strings++ == 0) "com.android.shell" else null
-                    Int::class.javaPrimitiveType -> if (ints++ == 0) android.app.WallpaperManager.FLAG_SYSTEM else userId
-                    Boolean::class.javaPrimitiveType -> true
-                    android.os.Bundle::class.java -> android.os.Bundle()
-                    else -> null
-                }
-            }
-            val descriptor = method.invoke(service, *args.toTypedArray()) as? android.os.ParcelFileDescriptor ?: return null
-            return android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use(android.graphics.BitmapFactory::decodeStream)
         }
 
         private val singleOutput = Rect()

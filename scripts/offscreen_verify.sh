@@ -21,6 +21,7 @@ SETTLE_SEC=3
 SKIP_INSTALL=0
 REPLACE_SIG=0
 HOOK_CMD=""
+AM_EXTRA=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -33,10 +34,11 @@ while [ $# -gt 0 ]; do
         --dpi)               DPI="$2"; shift 2 ;;
         --settle)            SETTLE_SEC="$2"; shift 2 ;;
         --hook)              HOOK_CMD="$2"; shift 2 ;;
+        --am-extra)          AM_EXTRA="$2"; shift 2 ;;
         --skip-install)      SKIP_INSTALL=1; shift ;;
         --replace-signature) REPLACE_SIG=1; shift ;;
         *)
-            echo "usage: $0 [--apk PATH] [--out-dir DIR] [--component PKG/ACT] [--width W] [--height H] [--dpi D] [--hook CMD] [--skip-install] [--replace-signature]" >&2
+            echo "usage: $0 [--apk PATH] [--out-dir DIR] [--component PKG/ACT] [--width W] [--height H] [--dpi D] [--hook CMD] [--am-extra ARGS] [--skip-install] [--replace-signature]" >&2
             exit 2
             ;;
     esac
@@ -204,7 +206,7 @@ run_root "cat '$ERR_LOG' 2>/dev/null || true"
 run_root "
     set -euo pipefail
     am force-stop '$PACKAGE_NAME' || true
-    am start --display '$DISPLAY_ID' -W -n '$COMPONENT'
+    am start --display '$DISPLAY_ID' -W -n '$COMPONENT' $AM_EXTRA
 "
 
 sleep "$SETTLE_SEC"

@@ -200,8 +200,18 @@ open class MainActivity : ComponentActivity() {
 
     private fun setSessionSystemBarsHiddenInternal(hidden: Boolean) {
         sessionSystemBarsHidden = hidden
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = if (hidden) legacyImmersiveFlags else View.SYSTEM_UI_FLAG_VISIBLE
+        if (hidden) {
+            moe.n4tsu.dextop.plasma.SystemUiCuller.applyImmersiveChrome(window)
+        } else if (android.os.Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                window.insetsController?.show(
+                    android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars()
+                )
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -224,6 +234,29 @@ open class MainActivity : ComponentActivity() {
         }
 
         activeTab = resolveTab(intent?.getStringExtra("initial_page"))
+        if (intent?.getBooleanExtra("vdex_wallpaper_preview", false) == true) {
+            moe.n4tsu.dextop.plasma.SystemUiCuller.applyImmersiveChrome(window)
+            // Probe root once in the background if SU mode is not yet cached so root wallpaper path works.
+            if (!RootSuBridge.isRootGranted()) {
+                RootSuBridge.setSuModeEnabled(this, true)
+                probeRootAsync(silent = true)
+            }
+            setContentView(
+                ComposeView(this).apply {
+                    setContent {
+                        moe.n4tsu.dextop.plasma.PlasmaWallpaperLayer(
+                            onSnapshotChanged = { snap ->
+                                android.util.Log.i(
+                                    "VdexWallpaperPreview",
+                                    "loaded source=${snap.source} detail=${snap.sourceDetail} size=${snap.width}x${snap.height}",
+                                )
+                            },
+                        )
+                    }
+                }
+            )
+            return
+        }
         setContentView(
             ComposeView(this).apply {
                 setContent { VdexRootContent() }
