@@ -557,18 +557,24 @@ internal class PlasmaSystemControls(
     fun doNotDisturb(): Boolean = globalInt("zen_mode") != 0
     fun setDoNotDisturb(enabled: Boolean) = run("cmd", "notification", "set_dnd", if (enabled) "priority" else "all") != null
 
-    /** Night Light (AOSP) + Eye Comfort Shield (Samsung One UI). */
+    /** Night Light / Reading Mode across AOSP, One UI, and MIUI/HyperOS. */
     fun nightLight(): Boolean {
         val aosp = runCatching { Settings.Secure.getInt(resolver, "night_display_activated") }.getOrDefault(0) == 1
-        val samsung = runCatching { Settings.System.getInt(resolver, "blue_light_filter") }.getOrDefault(0) == 1
-        return aosp || samsung
+        val oneUi = runCatching { Settings.System.getInt(resolver, "blue_light_filter") }.getOrDefault(0) == 1
+        val miui = runCatching { Settings.System.getInt(resolver, "screen_paper_mode_enabled") }.getOrDefault(0) == 1
+        return aosp || oneUi || miui
     }
 
     fun setNightLight(enabled: Boolean): Boolean {
         val flag = if (enabled) "1" else "0"
-        val aospOk = run("settings", "put", "secure", "night_display_activated", flag) != null
-        val samOk = run("settings", "put", "system", "blue_light_filter", flag) != null
-        return aospOk || samOk
+        var ok = run("settings", "put", "secure", "night_display_activated", flag) != null
+        if (runCatching { Settings.System.getString(resolver, "blue_light_filter") }.getOrNull() != null) {
+            ok = (run("settings", "put", "system", "blue_light_filter", flag) != null) || ok
+        }
+        if (runCatching { Settings.System.getString(resolver, "screen_paper_mode_enabled") }.getOrNull() != null) {
+            ok = (run("settings", "put", "system", "screen_paper_mode_enabled", flag) != null) || ok
+        }
+        return ok
     }
 
     fun setSystemDarkMode(enabled: Boolean) =

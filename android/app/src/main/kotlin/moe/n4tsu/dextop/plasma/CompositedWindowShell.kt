@@ -114,7 +114,7 @@ internal abstract class CompositedWindowShell(
         },
         displayOverlayService = if (autoMode) service as? android.accessibilityservice.AccessibilityService else null,
     )
-    private val bridge = TaskBridge(host::privilegedService, TAG)
+    private val bridge = TaskBridge(host::privilegedService, TAG) { args -> host.privilegedCommand(*args) }
     private val appRepository = PlasmaAppRepository(service)
     private val prefs = service.getSharedPreferences(if (autoMode) "dextop_auto_runtime" else PREFS, Context.MODE_PRIVATE)
     private fun safeSingleExecutor(name: String): java.util.concurrent.ExecutorService =
@@ -1338,13 +1338,18 @@ internal abstract class CompositedWindowShell(
         // never started and swallowed the keys (HyperOS: no typing in apps). It shows on the
         // phone instead and serves the app from there.
         val policy = if (privateAppDisplays) DISPLAY_IME_POLICY_FALLBACK_DISPLAY else DISPLAY_IME_POLICY_LOCAL
-        runCatching {
+        val imeOk = runCatching {
             type.getMethod("setDisplayImePolicy", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                 .invoke(windowService, appDisplay, policy)
+            true
         }.recoverCatching {
             type.getMethod("setShouldShowIme", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
                 .invoke(windowService, appDisplay, true)
-        }.onFailure { host.log("Plasma v2 IME policy failed display=$appDisplay: ${it.message}") }
+            true
+        }.onFailure { host.log("Plasma v2 IME policy binder failed display=$appDisplay: ${it.message}") }.getOrDefault(false)
+        if (!imeOk) {
+            host.privilegedExecute("wm", "set-display-ime-policy", "-d", appDisplay.toString(), if (privateAppDisplays) "fallback" else "local")
+        }
         // A public display may otherwise get the launcher's secondary home behind its app.
         if (!privateAppDisplays) runCatching {
             type.getMethod("setShouldShowSystemDecors", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
@@ -1891,11 +1896,17 @@ internal abstract class CompositedWindowShell(
     }
 
     private fun useFullscreenWindowing(appDisplay: Int) {
-        runCatching {
+        val ok = runCatching {
             Class.forName("android.view.IWindowManager")
                 .getMethod("setWindowingMode", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
                 .invoke(windowService, appDisplay, TaskBridge.WINDOWING_MODE_FULLSCREEN)
-        }.onFailure { host.log("Plasma v2 fullscreen windowing failed display=$appDisplay: ${it.message}") }
+            true
+        }.onFailure { host.log("Plasma v2 fullscreen windowing binder failed display=$appDisplay: ${it.message}") }.getOrDefault(false)
+        if (!ok) {
+            if (!host.privilegedExecute("cmd", "window", "set-display-windowing-mode", "-d", appDisplay.toString(), "1")) {
+                host.privilegedExecute("wm", "set-display-windowing-mode", "-d", appDisplay.toString(), "1")
+            }
+        }
     }
 
     /**

@@ -68,7 +68,7 @@ internal class NativeFreeformBookShell(
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         },
     )
-    private val bridge = TaskBridge(host::privilegedService, TAG)
+    private val bridge = TaskBridge(host::privilegedService, TAG) { args -> host.privilegedCommand(*args) }
     private val appRepository = PlasmaAppRepository(service)
     private val prefs = service.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

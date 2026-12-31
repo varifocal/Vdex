@@ -34,7 +34,10 @@ internal data class TaskSnapshot(
 internal class TaskBridge(
     private val serviceProvider: (String, String) -> Any,
     private val tag: String = "DextopPlasma",
+    private val commandRunner: ((Array<out String>) -> String?)? = null,
 ) {
+    private fun runShell(vararg args: String): String? =
+        commandRunner?.let { runner -> runCatching { runner(args) }.getOrNull() }
     private val atmInterface by lazy { Class.forName("android.app.IActivityTaskManager") }
     private val methodCache = HashMap<String, Method?>()
     @Volatile private var organizer: Any? = null
@@ -51,32 +54,41 @@ internal class TaskBridge(
         }
 
     fun tasks(displayId: Int): List<TaskSnapshot> {
-        val service = atm()
-        val getTasks = method("getTasks") {
-            it.parameterTypes.contentEquals(
-                arrayOf(
-                    Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-                ),
-            )
-        }
-        val raw = if (getTasks != null) {
-            getTasks.invoke(service, 64, false, false, displayId) as? List<*>
-        } else {
-            val alternate = method("getTasks") { it.parameterTypes.size >= 3 }
-                ?: error(moe.n4tsu.dextop.InlineStrings.format(moe.n4tsu.dextop.localText("uiGetTasksUnavailable0"), atmInterface.methods.filter { it.name == "getTasks" }.toList()))
-            val arguments = alternate.parameterTypes.mapIndexed { index, type ->
-                when (type) {
-                    Int::class.javaPrimitiveType -> if (index == 0) 64 else if (index == 3) displayId else 0
-                    Boolean::class.javaPrimitiveType -> false
-                    else -> error(moe.n4tsu.dextop.InlineStrings.format(moe.n4tsu.dextop.localText("uiUnsupportedGetTasksSignature0"), alternate))
-                }
-            }.toTypedArray()
-            alternate.invoke(service, *arguments) as? List<*>
-        } ?: emptyList<Any>()
-        return raw.filterNotNull().mapIndexedNotNull { index, task ->
-            runCatching { snapshot(task, index) }.onFailure { log("snapshot", it) }.getOrNull()
-        }.filter { it.displayId == displayId }
+        val binderTasks = runCatching {
+            val service = atm()
+            val getTasks = method("getTasks") {
+                it.parameterTypes.contentEquals(
+                    arrayOf(
+                        Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+                        Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+                    ),
+                )
+            }
+            val raw = if (getTasks != null) {
+                getTasks.invoke(service, 64, false, false, displayId) as? List<*>
+            } else {
+                val alternate = method("getTasks") { it.parameterTypes.size >= 3 }
+                    ?: method("getTasks") { it.parameterTypes.size == 2 }
+                    ?: method("getTasks") { it.parameterTypes.size == 1 }
+                    ?: error(moe.n4tsu.dextop.InlineStrings.format(moe.n4tsu.dextop.localText("uiGetTasksUnavailable0"), atmInterface.methods.filter { it.name == "getTasks" }.toList()))
+                val arguments = alternate.parameterTypes.mapIndexed { index, type ->
+                    when (type) {
+                        Int::class.javaPrimitiveType -> if (index == 0) 64 else if (index == 3) displayId else 0
+                        Boolean::class.javaPrimitiveType -> false
+                        else -> error(moe.n4tsu.dextop.InlineStrings.format(moe.n4tsu.dextop.localText("uiUnsupportedGetTasksSignature0"), alternate))
+                    }
+                }.toTypedArray()
+                alternate.invoke(service, *arguments) as? List<*>
+            } ?: emptyList<Any>()
+            raw.filterNotNull().mapIndexedNotNull { index, task ->
+                runCatching { snapshot(task, index) }.onFailure { log("snapshot", it) }.getOrNull()
+            }.filter { it.displayId == displayId }
+        }.onFailure { log("tasks.binder", it) }.getOrNull()
+        if (binderTasks != null) return binderTasks
+
+        // Universal shell fallback (Android 9-16+, any OEM ROM, pure SU without Shizuku).
+        val stackOut = runShell("am", "stack", "list") ?: return emptyList()
+        return parseStackListTasks(stackOut, displayId)
     }
 
     private fun snapshot(task: Any, index: Int): TaskSnapshot {
@@ -118,25 +130,31 @@ internal class TaskBridge(
 
     /** Raises and focuses a task, including one parked behind the desktop or minimized. */
     fun focus(task: TaskSnapshot): Boolean {
-        val service = atm()
-        // Bring minimized/background tasks to the foreground first; setFocusedTask alone
-        // succeeds without raising a task sent to the back via sendToBack().
-        val raised = listOf<() -> Unit>(
-            { reorder(task, toTop = true) },
-            {
-                checkNotNull(method("moveTaskToFront") { it.parameterTypes.size == 5 })
-                    .invoke(service, null, "com.android.shell", task.taskId, 0, null)
-            },
-            {
-                checkNotNull(method("startActivityFromRecents") { it.parameterTypes.size == 2 })
-                    .invoke(service, task.taskId, null)
-            },
-        ).any { attempt -> runCatching { attempt() }.onFailure { log("focus.raise", it) }.isSuccess }
-        val focused = runCatching {
-            checkNotNull(method("setFocusedTask") { it.parameterTypes.size == 1 }).invoke(service, task.taskId)
-            true
-        }.onFailure { log("focus", it) }.getOrDefault(false)
-        return raised || focused
+        val binderOk = runCatching {
+            val service = atm()
+            val raised = listOf<() -> Unit>(
+                { reorder(task, toTop = true) },
+                {
+                    checkNotNull(method("moveTaskToFront") { it.parameterTypes.size == 5 })
+                        .invoke(service, null, "com.android.shell", task.taskId, 0, null)
+                },
+                {
+                    checkNotNull(method("startActivityFromRecents") { it.parameterTypes.size == 2 })
+                        .invoke(service, task.taskId, null)
+                },
+            ).any { attempt -> runCatching { attempt() }.onFailure { log("focus.raise", it) }.isSuccess }
+            val focused = runCatching {
+                checkNotNull(method("setFocusedTask") { it.parameterTypes.size == 1 }).invoke(service, task.taskId)
+                true
+            }.onFailure { log("focus", it) }.getOrDefault(false)
+            raised || focused
+        }.getOrDefault(false)
+        if (binderOk) return true
+        val comp = task.component?.flattenToShortString()
+        if (!comp.isNullOrBlank()) {
+            if (runShell("am", "start", "--display", task.displayId.toString(), "-n", comp) != null) return true
+        }
+        return false
     }
 
     /**
@@ -151,18 +169,21 @@ internal class TaskBridge(
         }.onFailure { log("focusDisplay", it) }.getOrDefault(false)
 
     fun setBounds(task: TaskSnapshot, bounds: Rect): Boolean {
-        val resize = method("resizeTask") { it.parameterTypes.size == 3 }
-        // resizeTask reports "not allowed" (for example on a multi-window
-        // task of some releases) by returning false instead of throwing.
+        val resize = runCatching { method("resizeTask") { it.parameterTypes.size == 3 } }.getOrNull()
         val direct = runCatching {
             checkNotNull(resize).invoke(atm(), task.taskId, Rect(bounds), RESIZE_MODE_SYSTEM) as? Boolean ?: true
         }.getOrDefault(false)
         if (direct) return true
-        return runCatching {
+        val wctOk = runCatching {
             applyTransaction { wct, token ->
                 wct.javaClass.getMethod("setBounds", tokenClass, Rect::class.java).invoke(wct, token, Rect(bounds))
             }(task)
         }.onFailure { log("setBounds", it) }.getOrDefault(false)
+        if (wctOk) return true
+        return runShell(
+            "am", "task", "resize", task.taskId.toString(),
+            bounds.left.toString(), bounds.top.toString(), bounds.right.toString(), bounds.bottom.toString(),
+        ) != null
     }
 
     /**
@@ -181,30 +202,44 @@ internal class TaskBridge(
             }(task)
         }.getOrDefault(false)
         if (organized) return true
-        return runCatching {
+        val directOk = runCatching {
             checkNotNull(method("setTaskWindowingMode") { it.parameterTypes.size == 3 })
                 .invoke(atm(), task.taskId, mode, false)
             true
         }.onFailure { log("setWindowingMode", it) }.getOrDefault(false)
+        if (directOk) return true
+        return runShell("am", "task", "set-windowing-mode", task.taskId.toString(), mode.toString()) != null
     }
 
     /** Moves a task behind the desktop; used for minimize and virtual desktops. */
     fun sendToBack(task: TaskSnapshot): Boolean =
         runCatching { reorder(task, toTop = false) }.onFailure { log("sendToBack", it) }.isSuccess
 
-    fun close(task: TaskSnapshot): Boolean = runCatching {
-        checkNotNull(method("removeTask") { it.parameterTypes.size == 1 }).invoke(atm(), task.taskId)
-        true
-    }.onFailure { log("close", it) }.getOrDefault(false)
+    fun close(task: TaskSnapshot): Boolean {
+        val binderOk = runCatching {
+            checkNotNull(method("removeTask") { it.parameterTypes.size == 1 }).invoke(atm(), task.taskId)
+            true
+        }.onFailure { log("close", it) }.getOrDefault(false)
+        if (binderOk) return true
+        if (runShell("am", "task", "remove", task.taskId.toString()) != null) return true
+        if (task.packageName.isNotBlank()) {
+            return runShell("am", "force-stop", task.packageName) != null
+        }
+        return false
+    }
 
     /** Moves a task (with its root task) onto another display. */
     fun moveTaskToDisplay(task: TaskSnapshot, displayId: Int): Boolean {
-        val service = atm()
-        val attempts = listOf<() -> Unit>(
-            { checkNotNull(method("moveRootTaskToDisplay") { it.parameterTypes.size == 2 }).invoke(service, task.taskId, displayId) },
-            { checkNotNull(method("moveStackToDisplay") { it.parameterTypes.size == 2 }).invoke(service, task.taskId, displayId) },
-        )
-        return attempts.any { attempt -> runCatching { attempt() }.onFailure { log("moveTaskToDisplay", it) }.isSuccess }
+        val binderOk = runCatching {
+            val service = atm()
+            val attempts = listOf<() -> Unit>(
+                { checkNotNull(method("moveRootTaskToDisplay") { it.parameterTypes.size == 2 }).invoke(service, task.taskId, displayId) },
+                { checkNotNull(method("moveStackToDisplay") { it.parameterTypes.size == 2 }).invoke(service, task.taskId, displayId) },
+            )
+            attempts.any { attempt -> runCatching { attempt() }.onFailure { log("moveTaskToDisplay", it) }.isSuccess }
+        }.getOrDefault(false)
+        if (binderOk) return true
+        return runShell("am", "display", "move-stack", task.taskId.toString(), displayId.toString()) != null
     }
 
     /** Extract only the selected leaf, never move the phone's split root. */
@@ -355,5 +390,63 @@ internal class TaskBridge(
 
         private fun objectField(target: Any, name: String): Any? =
             runCatching { target.javaClass.getField(name).get(target) }.getOrNull()
+
+        private val ROOT_HEADER_RE = Regex("(?:RootTask|Stack)\s+id=(\d+).*?displayId=(\d+)")
+        private val TASK_LINE_RE = Regex("taskId=(\d+):\s*([A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+)\s+bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\](.*)")
+
+        /**
+         * Parses `am stack list` output across Android 9-16+ (both `Stack id=` and `RootTask id=`)
+         * as a ROM-agnostic fallback when Binder hidden APIs are unavailable.
+         */
+        internal fun parseStackListTasks(output: String, targetDisplayId: Int): List<TaskSnapshot> {
+            val results = ArrayList<TaskSnapshot>()
+            var currentDisplayId = -1
+            var z = 0
+            for (rawLine in output.lineSequence()) {
+                val line = rawLine.trim()
+                val header = ROOT_HEADER_RE.find(line)
+                if (header != null) {
+                    currentDisplayId = header.groupValues[2].toIntOrNull() ?: -1
+                    continue
+                }
+                if (currentDisplayId != targetDisplayId) continue
+                val taskMatch = TASK_LINE_RE.find(line) ?: continue
+                val taskId = taskMatch.groupValues[1].toIntOrNull() ?: continue
+                val compStr = taskMatch.groupValues[2]
+                val comp = runCatching { ComponentName.unflattenFromString(compStr) }.getOrNull()
+                val pkg = comp?.packageName?.takeIf { it.isNotBlank() } ?: compStr.substringBefore('/')
+                val bounds = Rect(
+                    taskMatch.groupValues[3].toIntOrNull() ?: 0,
+                    taskMatch.groupValues[4].toIntOrNull() ?: 0,
+                    taskMatch.groupValues[5].toIntOrNull() ?: 0,
+                    taskMatch.groupValues[6].toIntOrNull() ?: 0,
+                )
+                val tail = taskMatch.groupValues[7]
+                val visible = !tail.contains("visible=false")
+                val mode = when {
+                    tail.contains("freeform") -> WINDOWING_MODE_FREEFORM
+                    tail.contains("multi-window") -> WINDOWING_MODE_MULTI_WINDOW
+                    else -> WINDOWING_MODE_FULLSCREEN
+                }
+                val activityType = if (tail.contains("home")) ACTIVITY_TYPE_HOME else ACTIVITY_TYPE_STANDARD
+                results.add(
+                    TaskSnapshot(
+                        taskId = taskId,
+                        packageName = pkg,
+                        component = comp,
+                        label = null,
+                        bounds = bounds,
+                        windowingMode = mode,
+                        activityType = activityType,
+                        visible = visible,
+                        focused = z == 0 && visible,
+                        token = null,
+                        zIndex = z++,
+                        displayId = targetDisplayId,
+                    ),
+                )
+            }
+            return results
+        }
     }
 }
