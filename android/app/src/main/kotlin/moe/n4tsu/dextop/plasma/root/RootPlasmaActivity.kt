@@ -11,6 +11,7 @@ import android.text.format.DateFormat
 import android.util.Log
 import android.view.Display
 import android.view.FrameMetrics
+import android.view.KeyEvent
 import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
@@ -108,22 +109,58 @@ class RootPlasmaActivity : ComponentActivity() {
                             shellState = shellState.copy(
                                 launcherOpen = !shellState.launcherOpen,
                                 qsOpen = false,
+                                contextMenu = null,
                             )
                         },
                         onToggleQs = {
                             shellState = shellState.copy(
                                 qsOpen = !shellState.qsOpen,
                                 launcherOpen = false,
+                                contextMenu = null,
                             )
                         },
                         onAppClick = { entry -> launchOrFocus(entry) },
+                        onAppContextMenu = { entry ->
+                            shellState = shellState.copy(
+                                launcherOpen = false,
+                                qsOpen = false,
+                                contextMenu = RootPlasmaContextMenuState(
+                                    title = entry.label,
+                                    packageName = entry.packageName,
+                                    taskId = entry.runningTaskId,
+                                ),
+                            )
+                        },
+                        onAppMiddleClick = { entry ->
+                            if (entry.runningTaskId >= 0) {
+                                bgExecutor.execute { controller?.closeTask(entry.runningTaskId) }
+                            } else {
+                                launchOrFocus(entry)
+                            }
+                        },
+                        onDesktopContextMenu = { x, y ->
+                            shellState = shellState.copy(
+                                launcherOpen = false,
+                                qsOpen = false,
+                                contextMenu = RootPlasmaContextMenuState(
+                                    title = "Desktop",
+                                    anchorX = x.toInt(),
+                                    anchorY = y.toInt(),
+                                ),
+                            )
+                        },
+                        onContextMenuAction = { action -> handleContextMenuAction(action) },
                         onLaunchApp = { entry ->
-                            shellState = shellState.copy(launcherOpen = false)
+                            shellState = shellState.copy(launcherOpen = false, contextMenu = null)
                             launchOrFocus(entry)
                         },
                         onDismissOverlays = {
-                            if (shellState.launcherOpen || shellState.qsOpen) {
-                                shellState = shellState.copy(launcherOpen = false, qsOpen = false)
+                            if (shellState.launcherOpen || shellState.qsOpen || shellState.contextMenu != null) {
+                                shellState = shellState.copy(
+                                    launcherOpen = false,
+                                    qsOpen = false,
+                                    contextMenu = null,
+                                )
                             }
                         },
                         onExitSession = { finish() },
@@ -172,6 +209,56 @@ class RootPlasmaActivity : ComponentActivity() {
                 "native_framestats samples=${stats.sampleCount} p50=${"%.2f".format(stats.p50Ms)}ms " +
                     "p95=${"%.2f".format(stats.p95Ms)}ms p99=${"%.2f".format(stats.p99Ms)}ms jank=${stats.jankCount}",
             )
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!backdropOnly) {
+            val overlayOpen = shellState.launcherOpen || shellState.qsOpen || shellState.contextMenu != null
+            when (PlasmaKeyboardShortcuts.resolve(event, overlayOpen)) {
+                PlasmaKeyboardShortcuts.Action.TOGGLE_LAUNCHER -> {
+                    shellState = shellState.copy(
+                        launcherOpen = !shellState.launcherOpen,
+                        qsOpen = false,
+                        contextMenu = null,
+                    )
+                    return true
+                }
+                PlasmaKeyboardShortcuts.Action.DISMISS_OVERLAYS -> {
+                    shellState = shellState.copy(launcherOpen = false, qsOpen = false, contextMenu = null)
+                    return true
+                }
+                else -> Unit
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleContextMenuAction(action: String) {
+        val menu = shellState.contextMenu ?: return
+        shellState = shellState.copy(contextMenu = null)
+        val wmCtrl = controller ?: return
+        val work = RootWorkspaceGeometry.workArea(
+            shellState.displayWidth,
+            shellState.displayHeight,
+            shellState.topBarHeightPx,
+            shellState.dockHeightPx,
+        )
+        bgExecutor.execute {
+            when (action) {
+                "open" -> {
+                    if (menu.taskId >= 0) {
+                        wmCtrl.focusTask(menu.taskId)
+                    } else if (menu.packageName != null) {
+                        wmCtrl.launchApp(menu.packageName, work, shellState.windows.size)
+                    }
+                }
+                "snap_left" -> RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_LEFT)
+                    ?.let { wmCtrl.resizeTask(menu.taskId, it) }
+                "snap_right" -> RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_RIGHT)
+                    ?.let { wmCtrl.resizeTask(menu.taskId, it) }
+                "close" -> wmCtrl.closeTask(menu.taskId)
+            }
         }
     }
 

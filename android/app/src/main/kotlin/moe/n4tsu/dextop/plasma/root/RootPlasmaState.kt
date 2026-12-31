@@ -41,6 +41,15 @@ internal data class RootPlasmaTopBarState(
 )
 
 @Immutable
+internal data class RootPlasmaContextMenuState(
+    val title: String,
+    val packageName: String? = null,
+    val taskId: Int = -1,
+    val anchorX: Int = 0,
+    val anchorY: Int = 0,
+)
+
+@Immutable
 internal data class RootPlasmaShellState(
     val displayId: Int = 0,
     val displayWidth: Int = 1280,
@@ -52,6 +61,7 @@ internal data class RootPlasmaShellState(
     val allApps: List<RootPlasmaAppEntry> = emptyList(),
     val launcherOpen: Boolean = false,
     val qsOpen: Boolean = false,
+    val contextMenu: RootPlasmaContextMenuState? = null,
     val topBar: RootPlasmaTopBarState = RootPlasmaTopBarState(),
 )
 

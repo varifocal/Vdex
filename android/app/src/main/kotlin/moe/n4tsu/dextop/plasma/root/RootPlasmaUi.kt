@@ -2,7 +2,6 @@ package moe.n4tsu.dextop.plasma.root
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +11,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -25,15 +27,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import moe.n4tsu.dextop.plasma.PlasmaWallpaperLayer
 
 private val BarSurfaceColor = Color(0xCC11141B)
@@ -75,8 +80,12 @@ internal fun RootPlasmaTopBar(
                 modifier = Modifier
                     .clip(TopBarPillShape)
                     .background(ActiveChipBgColor)
-                    .clickable(onClick = onToggleLauncher)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .plasmaUnifiedPointer(
+                        key = "topbar_plasma",
+                        cursor = PointerIcon.Hand,
+                        onPrimaryClick = onToggleLauncher,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
             ) {
                 Text(
                     text = "Plasma",
@@ -108,8 +117,12 @@ internal fun RootPlasmaTopBar(
             modifier = Modifier
                 .clip(TopBarPillShape)
                 .background(ChipBgColor)
-                .clickable(onClick = onToggleQs)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .plasmaUnifiedPointer(
+                    key = "topbar_qs",
+                    cursor = PointerIcon.Hand,
+                    onPrimaryClick = onToggleQs,
+                )
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -146,8 +159,12 @@ internal fun RootPlasmaDock(
     interaction: RootPlasmaInteractionState,
     onToggleLauncher: () -> Unit,
     onAppClick: (RootPlasmaAppEntry) -> Unit,
+    onAppContextMenu: (RootPlasmaAppEntry) -> Unit = {},
+    onAppMiddleClick: (RootPlasmaAppEntry) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -159,30 +176,58 @@ internal fun RootPlasmaDock(
                 .clip(DockContainerShape)
                 .background(DockSurfaceColor)
                 .border(1.dp, SurfaceBorderColor, DockContainerShape)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .horizontalScroll(scrollState)
+                .plasmaUnifiedPointer(
+                    key = "dock_scroll_container",
+                    cursor = PointerIcon.Default,
+                    onScroll = { dx, dy ->
+                        val deltaPx = ((if (dx != 0f) dx else dy) * 72f).toInt()
+                        if (deltaPx != 0) {
+                            scope.launch { scrollState.scrollTo((scrollState.value + deltaPx).coerceIn(0, scrollState.maxValue)) }
+                        }
+                    },
+                )
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             DockButton(
+                idKey = "__apps__",
                 badge = "Apps",
                 active = launcherOpen,
                 running = false,
-                scaleProvider = { 1f },
-                onClick = onToggleLauncher,
+                scaleProvider = { if (interaction.hoveredDockIndex == -2) 1.06f else 1f },
+                onHoverChanged = { hovered ->
+                    interaction.hoveredDockIndex = if (hovered) -2 else if (interaction.hoveredDockIndex == -2) -1 else interaction.hoveredDockIndex
+                },
+                onPrimaryClick = onToggleLauncher,
+                onContextMenu = onToggleLauncher,
+                onMiddleClick = {},
             )
 
             items.forEachIndexed { index, entry ->
                 key(entry.packageName) {
                     val onClickEntry = remember(entry) { { onAppClick(entry) } }
+                    val onMenuEntry = remember(entry) { { onAppContextMenu(entry) } }
+                    val onMiddleEntry = remember(entry) { { onAppMiddleClick(entry) } }
+                    val onHoverEntry = remember(index, interaction) {
+                        { hovered: Boolean ->
+                            interaction.hoveredDockIndex = if (hovered) index else if (interaction.hoveredDockIndex == index) -1 else interaction.hoveredDockIndex
+                        }
+                    }
                     val scaleFn = remember(index, interaction) {
                         { if (interaction.hoveredDockIndex == index) 1.08f else 1f }
                     }
                     DockButton(
+                        idKey = entry.packageName,
                         badge = remember(entry.label) { entry.label.take(8) },
                         active = entry.focused,
                         running = entry.runningTaskId >= 0,
                         scaleProvider = scaleFn,
-                        onClick = onClickEntry,
+                        onHoverChanged = onHoverEntry,
+                        onPrimaryClick = onClickEntry,
+                        onContextMenu = onMenuEntry,
+                        onMiddleClick = onMiddleEntry,
                     )
                 }
             }
@@ -192,14 +237,19 @@ internal fun RootPlasmaDock(
 
 @Composable
 private fun DockButton(
+    idKey: String,
     badge: String,
     active: Boolean,
     running: Boolean,
     scaleProvider: () -> Float,
-    onClick: () -> Unit,
+    onHoverChanged: (Boolean) -> Unit,
+    onPrimaryClick: () -> Unit,
+    onContextMenu: () -> Unit,
+    onMiddleClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .graphicsLayer {
                 val s = scaleProvider()
                 scaleX = s
@@ -207,10 +257,17 @@ private fun DockButton(
             }
             .clip(DockItemShape)
             .background(if (active) ActiveChipBgColor else ChipBgColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .plasmaUnifiedPointer(
+                key = idKey,
+                cursor = PointerIcon.Hand,
+                onHoverChanged = onHoverChanged,
+                onPrimaryClick = onPrimaryClick,
+                onContextMenu = { _, _ -> onContextMenu() },
+                onMiddleClick = onMiddleClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
         Text(
             text = badge,
@@ -220,6 +277,7 @@ private fun DockButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        Spacer(modifier = Modifier.height(4.dp))
         Box(
             modifier = Modifier
                 .size(width = if (active) 16.dp else 6.dp, height = 3.dp)
@@ -246,7 +304,11 @@ internal fun RootPlasmaLauncherSheet(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0x55000000))
-            .clickable(onClick = onDismiss),
+            .plasmaUnifiedPointer(
+                key = "launcher_scrim",
+                cursor = PointerIcon.Default,
+                onPrimaryClick = onDismiss,
+            ),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
@@ -291,9 +353,14 @@ internal fun RootPlasmaLauncherSheet(
                     items(items = apps, key = { it.packageName }) { app ->
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(DockItemShape)
                                 .background(ChipBgColor)
-                                .clickable { onLaunch(app) }
+                                .plasmaUnifiedPointer(
+                                    key = app.packageName,
+                                    cursor = PointerIcon.Hand,
+                                    onPrimaryClick = { onLaunch(app) },
+                                )
                                 .padding(horizontal = 10.dp, vertical = 12.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
@@ -323,7 +390,11 @@ internal fun RootPlasmaQsSheet(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0x44000000))
-            .clickable(onClick = onDismiss),
+            .plasmaUnifiedPointer(
+                key = "qs_scrim",
+                cursor = PointerIcon.Default,
+                onPrimaryClick = onDismiss,
+            ),
         contentAlignment = Alignment.TopEnd,
     ) {
         Box(
@@ -371,9 +442,14 @@ internal fun RootPlasmaQsSheet(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(DockItemShape)
                             .background(Color(0x44F28B82))
-                            .clickable(onClick = onExitSession)
+                            .plasmaUnifiedPointer(
+                                key = "qs_exit_plasma",
+                                cursor = PointerIcon.Hand,
+                                onPrimaryClick = onExitSession,
+                            )
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -390,6 +466,92 @@ internal fun RootPlasmaQsSheet(
     }
 }
 
+@Composable
+internal fun RootPlasmaContextMenuSheet(
+    menu: RootPlasmaContextMenuState,
+    onDismiss: () -> Unit,
+    onOpenOrFocus: () -> Unit,
+    onSnapLeft: () -> Unit,
+    onSnapRight: () -> Unit,
+    onCloseTask: () -> Unit,
+    onOpenLauncher: () -> Unit,
+    onExitSession: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0x33000000))
+            .plasmaUnifiedPointer(
+                key = "ctx_scrim",
+                cursor = PointerIcon.Default,
+                onPrimaryClick = onDismiss,
+                onContextMenu = { _, _ -> onDismiss() },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(248.dp)
+                .clip(SheetShape)
+                .background(PanelSurfaceColor)
+                .border(1.dp, SurfaceBorderColor, SheetShape)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = menu.title,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+            if (menu.packageName != null) {
+                ContextMenuRow(label = if (menu.taskId >= 0) "Focus window" else "Open app", onClick = onOpenOrFocus)
+                if (menu.taskId >= 0) {
+                    ContextMenuRow(label = "Snap left half", onClick = onSnapLeft)
+                    ContextMenuRow(label = "Snap right half", onClick = onSnapRight)
+                    ContextMenuRow(label = "Close window", destructive = true, onClick = onCloseTask)
+                }
+            } else {
+                ContextMenuRow(label = "Applications", onClick = onOpenLauncher)
+                ContextMenuRow(label = "Exit Plasma", destructive = true, onClick = onExitSession)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextMenuRow(
+    label: String,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(DockItemShape)
+            .background(if (destructive) Color(0x33F28B82) else ChipBgColor)
+            .plasmaUnifiedPointer(
+                key = label,
+                cursor = PointerIcon.Hand,
+                onPrimaryClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = label,
+            color = TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
 /**
  * Full-bleed Root Plasma desktop host surface (wallpaper backdrop + optional chrome).
  * When hosted as the wallpaper backdrop under MirrorService overlays, `showChrome = false`
@@ -403,12 +565,25 @@ internal fun RootPlasmaDesktopHost(
     onToggleLauncher: () -> Unit,
     onToggleQs: () -> Unit,
     onAppClick: (RootPlasmaAppEntry) -> Unit,
+    onAppContextMenu: (RootPlasmaAppEntry) -> Unit = {},
+    onAppMiddleClick: (RootPlasmaAppEntry) -> Unit = {},
+    onDesktopContextMenu: (x: Float, y: Float) -> Unit = { _, _ -> },
+    onContextMenuAction: (action: String) -> Unit = {},
     onLaunchApp: (RootPlasmaAppEntry) -> Unit,
     onDismissOverlays: () -> Unit,
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .plasmaUnifiedPointer(
+                key = "desktop_backdrop",
+                cursor = PointerIcon.Default,
+                onPrimaryClick = onDismissOverlays,
+                onContextMenu = onDesktopContextMenu,
+            ),
+    ) {
         PlasmaWallpaperLayer(
             dimAlpha = 0.08f,
             modifier = Modifier.fillMaxSize(),
@@ -428,10 +603,24 @@ internal fun RootPlasmaDesktopHost(
                 interaction = interaction,
                 onToggleLauncher = onToggleLauncher,
                 onAppClick = onAppClick,
+                onAppContextMenu = onAppContextMenu,
+                onAppMiddleClick = onAppMiddleClick,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            if (state.launcherOpen) {
+            val menu = state.contextMenu
+            if (menu != null) {
+                RootPlasmaContextMenuSheet(
+                    menu = menu,
+                    onDismiss = onDismissOverlays,
+                    onOpenOrFocus = { onContextMenuAction("open") },
+                    onSnapLeft = { onContextMenuAction("snap_left") },
+                    onSnapRight = { onContextMenuAction("snap_right") },
+                    onCloseTask = { onContextMenuAction("close") },
+                    onOpenLauncher = onToggleLauncher,
+                    onExitSession = onExitSession,
+                )
+            } else if (state.launcherOpen) {
                 RootPlasmaLauncherSheet(
                     apps = state.allApps,
                     onLaunch = onLaunchApp,

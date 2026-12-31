@@ -153,6 +153,8 @@ internal class RootPlasmaShell(
                 interaction = interaction,
                 onToggleLauncher = { toggleLauncher() },
                 onAppClick = { entry -> handleDockClick(entry) },
+                onAppContextMenu = { entry -> openDockContextMenu(entry) },
+                onAppMiddleClick = { entry -> handleDockMiddleClick(entry) },
             )
         }.also { view ->
             val dockTop = (height - state.dockHeightPx).coerceAtLeast(state.topBarHeightPx)
@@ -200,13 +202,20 @@ internal class RootPlasmaShell(
     }
 
     override fun handleKey(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            if (state.launcherOpen || state.qsOpen) {
-                dismissPopups()
-                return true
-            }
+        val overlayOpen = state.launcherOpen || state.qsOpen || state.contextMenu != null
+        return when (PlasmaKeyboardShortcuts.resolve(event, overlayOpen)) {
+            PlasmaKeyboardShortcuts.Action.NONE -> false
+            PlasmaKeyboardShortcuts.Action.TOGGLE_LAUNCHER -> { toggleLauncher(); true }
+            PlasmaKeyboardShortcuts.Action.SHOW_DESKTOP -> { showHome(); true }
+            PlasmaKeyboardShortcuts.Action.DISMISS_OVERLAYS -> { dismissPopups(); true }
+            PlasmaKeyboardShortcuts.Action.CYCLE_WINDOW_NEXT -> { cycleFocusedWindow(forward = true); true }
+            PlasmaKeyboardShortcuts.Action.CYCLE_WINDOW_PREV -> { cycleFocusedWindow(forward = false); true }
+            PlasmaKeyboardShortcuts.Action.SNAP_LEFT -> { snapFocusedWindow(VdexNativeBridge.SNAP_LEFT); true }
+            PlasmaKeyboardShortcuts.Action.SNAP_RIGHT -> { snapFocusedWindow(VdexNativeBridge.SNAP_RIGHT); true }
+            PlasmaKeyboardShortcuts.Action.MAXIMIZE_FOCUSED -> { snapFocusedWindow(VdexNativeBridge.SNAP_MAXIMIZE); true }
+            PlasmaKeyboardShortcuts.Action.MINIMIZE_FOCUSED -> { launchBackdropActivity(); true }
+            PlasmaKeyboardShortcuts.Action.CLOSE_FOCUSED -> { closeFocusedWindow(); true }
         }
-        return false
     }
 
     override fun onWindowsChanged() {
@@ -252,25 +261,111 @@ internal class RootPlasmaShell(
 
     private fun toggleLauncher() {
         val open = !state.launcherOpen
-        state = state.copy(launcherOpen = open, qsOpen = false)
+        state = state.copy(launcherOpen = open, qsOpen = false, contextMenu = null)
         syncPopupOverlay()
     }
 
     private fun toggleQs() {
         val open = !state.qsOpen
-        state = state.copy(qsOpen = open, launcherOpen = false)
+        state = state.copy(qsOpen = open, launcherOpen = false, contextMenu = null)
         syncPopupOverlay()
     }
 
+    private fun openDockContextMenu(entry: RootPlasmaAppEntry) {
+        state = state.copy(
+            launcherOpen = false,
+            qsOpen = false,
+            contextMenu = RootPlasmaContextMenuState(
+                title = entry.label,
+                packageName = entry.packageName,
+                taskId = entry.runningTaskId,
+            ),
+        )
+        syncPopupOverlay()
+    }
+
+    private fun handleDockMiddleClick(entry: RootPlasmaAppEntry) {
+        if (entry.runningTaskId >= 0) {
+            wmExecutor.execute {
+                windowController.closeTask(entry.runningTaskId)
+                syncTasksBlocking()
+            }
+        } else {
+            handleDockClick(entry)
+        }
+    }
+
+    private fun handleContextMenuAction(action: String) {
+        val menu = state.contextMenu ?: return
+        dismissPopups()
+        val work = RootWorkspaceGeometry.workArea(width, height, state.topBarHeightPx, state.dockHeightPx)
+        wmExecutor.execute {
+            when (action) {
+                "open" -> {
+                    if (menu.taskId >= 0) {
+                        windowController.focusTask(menu.taskId)
+                    } else if (menu.packageName != null) {
+                        windowController.launchApp(menu.packageName, work, state.windows.size)
+                    }
+                }
+                "snap_left" -> {
+                    RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_LEFT)?.let { bounds ->
+                        windowController.resizeTask(menu.taskId, bounds)
+                        windowController.focusTask(menu.taskId)
+                    }
+                }
+                "snap_right" -> {
+                    RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_RIGHT)?.let { bounds ->
+                        windowController.resizeTask(menu.taskId, bounds)
+                        windowController.focusTask(menu.taskId)
+                    }
+                }
+                "close" -> windowController.closeTask(menu.taskId)
+            }
+            syncTasksBlocking()
+        }
+    }
+
+    private fun cycleFocusedWindow(forward: Boolean) {
+        val list = state.windows
+        if (list.isEmpty()) return
+        val curIdx = list.indexOfFirst { it.focused }.coerceAtLeast(0)
+        val nextIdx = if (forward) (curIdx + 1) % list.size else (curIdx - 1 + list.size) % list.size
+        val targetId = list[nextIdx].taskId
+        wmExecutor.execute {
+            windowController.focusTask(targetId)
+            syncTasksBlocking()
+        }
+    }
+
+    private fun snapFocusedWindow(snapZone: Int) {
+        val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
+        val work = RootWorkspaceGeometry.workArea(width, height, state.topBarHeightPx, state.dockHeightPx)
+        val bounds = RootWorkspaceGeometry.snapBounds(work, snapZone) ?: return
+        wmExecutor.execute {
+            windowController.resizeTask(focused.taskId, bounds)
+            windowController.focusTask(focused.taskId)
+            syncTasksBlocking()
+        }
+    }
+
+    private fun closeFocusedWindow() {
+        val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
+        wmExecutor.execute {
+            windowController.closeTask(focused.taskId)
+            syncTasksBlocking()
+        }
+    }
+
     private fun dismissPopups() {
-        if (state.launcherOpen || state.qsOpen) {
-            state = state.copy(launcherOpen = false, qsOpen = false)
+        if (state.launcherOpen || state.qsOpen || state.contextMenu != null) {
+            state = state.copy(launcherOpen = false, qsOpen = false, contextMenu = null)
         }
         syncPopupOverlay()
     }
 
     private fun syncPopupOverlay() {
-        val needPopup = state.launcherOpen || state.qsOpen
+        val needPopup = state.launcherOpen || state.qsOpen || state.contextMenu != null
         if (!needPopup) {
             popupView?.let { layer.hide(it) }
             popupView = null
@@ -278,7 +373,22 @@ internal class RootPlasmaShell(
         }
         if (popupView != null) return
         popupView = buildOverlayComposeView {
-            if (state.launcherOpen) {
+            val menu = state.contextMenu
+            if (menu != null) {
+                RootPlasmaContextMenuSheet(
+                    menu = menu,
+                    onDismiss = { dismissPopups() },
+                    onOpenOrFocus = { handleContextMenuAction("open") },
+                    onSnapLeft = { handleContextMenuAction("snap_left") },
+                    onSnapRight = { handleContextMenuAction("snap_right") },
+                    onCloseTask = { handleContextMenuAction("close") },
+                    onOpenLauncher = { toggleLauncher() },
+                    onExitSession = {
+                        dismissPopups()
+                        host.stopSession()
+                    },
+                )
+            } else if (state.launcherOpen) {
                 RootPlasmaLauncherSheet(
                     apps = state.allApps,
                     onLaunch = { entry ->
@@ -302,6 +412,7 @@ internal class RootPlasmaShell(
                 view,
                 Rect(0, 0, width, height),
                 focusable = true,
+                watchOutside = true,
                 title = "VdexRootPopup",
             )
             SystemUiCuller.applyImmersiveChrome(view)
