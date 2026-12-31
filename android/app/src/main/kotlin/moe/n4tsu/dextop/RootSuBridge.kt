@@ -2,9 +2,17 @@ package moe.n4tsu.dextop
 
 import android.content.Context
 import android.util.Log
+import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Root (`su`) execution bridge and preference state for Vdex Superuser Mode.
@@ -143,9 +151,10 @@ internal object RootSuBridge {
     fun probeRoot(timeoutSeconds: Long = 8L): RootProbeResult {
         probedOnce.set(true)
         val binaryPresent = hasSuBinary()
-        val res = executeScript("id", timeoutSeconds)
+        val res = executeScriptOneShot("id", timeoutSeconds)
         val granted = res.succeeded && res.output.contains("uid=0")
         rootGrantedCached = granted
+        if (!granted) closePersistentShell()
         return RootProbeResult(
             suBinaryFound = binaryPresent || granted,
             rootGranted = granted,
@@ -160,6 +169,17 @@ internal object RootSuBridge {
     }
 
     fun executeScript(script: String, timeoutSeconds: Long = 20L): PrivilegedAccess.CommandResult {
+        if (rootGrantedCached) {
+            persistentChannel.execute(script, timeoutSeconds)?.let { return it }
+        }
+        return executeScriptOneShot(script, timeoutSeconds)
+    }
+
+    fun closePersistentShell() {
+        persistentChannel.close()
+    }
+
+    internal fun executeScriptOneShot(script: String, timeoutSeconds: Long = 20L): PrivilegedAccess.CommandResult {
         return runCatching {
             val process = ProcessBuilder("su", "-c", script).start()
             val stdoutBuf = StringBuilder()
@@ -188,6 +208,131 @@ internal object RootSuBridge {
             Log.w(TAG, "su execution failed: ${it.message}")
         }.getOrElse {
             PrivilegedAccess.CommandResult(-1, "", it.message.orEmpty())
+        }
+    }
+
+    private val persistentChannel = PersistentSuChannel()
+
+    /**
+     * Synchronized interactive `su` channel that amortizes `su` exec + policy IPC across
+     * rapid Desktop/WM/QS commands while isolating each payload in a subshell and enforcing
+     * per-command timeouts with automatic teardown + respawn.
+     */
+    internal class PersistentSuChannel(
+        private val shellCommand: Array<String> = arrayOf("su"),
+    ) {
+        private val lock = Any()
+        private val seq = AtomicLong(0L)
+        private val ioPool = Executors.newCachedThreadPool { r ->
+            Thread(r, "VdexSuPipe").apply { isDaemon = true }
+        }
+
+        private var proc: Process? = null
+        private var stdin: BufferedWriter? = null
+        private var stdout: BufferedReader? = null
+        private var stderr: BufferedReader? = null
+
+        fun execute(script: String, timeoutSeconds: Long): PrivilegedAccess.CommandResult? {
+            synchronized(lock) {
+                if (!ensureStartedLocked()) return null
+                val marker = "__VDEX_SU_DONE_${seq.incrementAndGet()}_${System.nanoTime()}__"
+                val outReader = stdout ?: return null
+                val errReader = stderr ?: return null
+                val writer = stdin ?: return null
+
+                try {
+                    // Subshell prevents script `exit`, `cd`, or `set -e` from killing the persistent shell.
+                    writer.write("(\n")
+                    writer.write(script)
+                    writer.write("\n)\n__vdex_rc=$?\n")
+                    writer.write("printf '\\n%s %d\\n' '$marker' \"\$__vdex_rc\"\n")
+                    writer.write("printf '\\n%s\\n' '$marker' >&2\n")
+                    writer.flush()
+                } catch (e: Exception) {
+                    closeLocked()
+                    return null
+                }
+
+                val outFuture = ioPool.submit(Callable { readStdoutUntilMarker(outReader, marker) })
+                val errFuture = ioPool.submit(Callable { readStderrUntilMarker(errReader, marker) })
+
+                return try {
+                    val (exitCode, outText) = outFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+                    val errText = runCatching { errFuture.get(1L, TimeUnit.SECONDS) }.getOrDefault("")
+                    if (exitCode == Int.MIN_VALUE) {
+                        // Shell hit EOF unexpectedly; tear down so next command cleanly respawns.
+                        closeLocked()
+                        null
+                    } else {
+                        PrivilegedAccess.CommandResult(exitCode, outText, errText)
+                    }
+                } catch (_: TimeoutException) {
+                    outFuture.cancel(true)
+                    errFuture.cancel(true)
+                    closeLocked()
+                    PrivilegedAccess.CommandResult(-1, "", "su timed out after ${timeoutSeconds}s")
+                } catch (_: Exception) {
+                    outFuture.cancel(true)
+                    errFuture.cancel(true)
+                    closeLocked()
+                    null
+                }
+            }
+        }
+
+        fun close() {
+            synchronized(lock) { closeLocked() }
+        }
+
+        private fun ensureStartedLocked(): Boolean {
+            val current = proc
+            if (current != null && current.isAlive && stdin != null && stdout != null && stderr != null) {
+                return true
+            }
+            closeLocked()
+            return runCatching {
+                val p = ProcessBuilder(*shellCommand).start()
+                proc = p
+                stdin = BufferedWriter(OutputStreamWriter(p.outputStream))
+                stdout = BufferedReader(InputStreamReader(p.inputStream))
+                stderr = BufferedReader(InputStreamReader(p.errorStream))
+                true
+            }.getOrDefault(false)
+        }
+
+        private fun closeLocked() {
+            runCatching { stdin?.close() }
+            runCatching { stdout?.close() }
+            runCatching { stderr?.close() }
+            runCatching { proc?.destroyForcibly() }
+            stdin = null
+            stdout = null
+            stderr = null
+            proc = null
+        }
+
+        private fun readStdoutUntilMarker(reader: BufferedReader, marker: String): Pair<Int, String> {
+            val buf = StringBuilder()
+            val prefix = "$marker "
+            while (true) {
+                val line = reader.readLine() ?: return Int.MIN_VALUE to buf.toString().trim()
+                if (line.startsWith(prefix)) {
+                    val rc = line.substring(prefix.length).trim().toIntOrNull() ?: 0
+                    return rc to buf.toString().trim()
+                }
+                if (buf.isNotEmpty()) buf.append('\n')
+                buf.append(line)
+            }
+        }
+
+        private fun readStderrUntilMarker(reader: BufferedReader, marker: String): String {
+            val buf = StringBuilder()
+            while (true) {
+                val line = reader.readLine() ?: return buf.toString().trim()
+                if (line == marker) return buf.toString().trim()
+                if (buf.isNotEmpty()) buf.append('\n')
+                buf.append(line)
+            }
         }
     }
 

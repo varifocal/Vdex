@@ -1,7 +1,9 @@
 package moe.n4tsu.dextop
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
@@ -54,6 +56,39 @@ internal object VdexRootOptimizer {
         Thread(r, "VdexRootOpt").apply { isDaemon = true }
     }
     private val engaged = AtomicBoolean(false)
+    private val screenReceiverRegistered = AtomicBoolean(false)
+
+    @Volatile
+    private var activeHighHz: Int = 0
+
+    @Volatile
+    private var savedMinRefreshRate: String = ""
+
+    @Volatile
+    private var savedPeakRefreshRate: String = ""
+
+    private val screenPowerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!engaged.get() || activeHighHz <= 60) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> executor.execute {
+                    val script = buildString {
+                        appendRestoreSetting("system", "min_refresh_rate", savedMinRefreshRate)
+                        appendRestoreSetting("system", "peak_refresh_rate", savedPeakRefreshRate)
+                    }
+                    RootSuBridge.executeScript(script, timeoutSeconds = 5L)
+                }
+                Intent.ACTION_SCREEN_ON -> executor.execute {
+                    val hz = activeHighHz
+                    if (hz > 60 && engaged.get()) {
+                        val script = "settings put system min_refresh_rate $hz 2>/dev/null || true\n" +
+                            "settings put system peak_refresh_rate $hz 2>/dev/null || true"
+                        RootSuBridge.executeScript(script, timeoutSeconds = 5L)
+                    }
+                }
+            }
+        }
+    }
 
     fun recoverIfDirty(context: Context) {
         val appCtx = context.applicationContext
@@ -182,7 +217,12 @@ internal object VdexRootOptimizer {
                     }
                     if (enablePerf) {
                         val pid = Process.myPid()
-                        appendLine("(echo $pid > /dev/cpuset/top-app/cgroup.procs || echo $pid > /sys/fs/cgroup/top-app/cgroup.procs) 2>/dev/null || true")
+                        // Universal cgroup v1/v2 top-app pinning across AOSP and vendor kernels.
+                        appendLine(
+                            "for p in /dev/cpuset/top-app/cgroup.procs /sys/fs/cgroup/cpuset/top-app/cgroup.procs " +
+                                "/sys/fs/cgroup/top-app/cgroup.procs /dev/stune/top-app/cgroup.procs; do " +
+                                "[ -w \"\$p\" ] && echo $pid > \"\$p\" 2>/dev/null && break; done || true",
+                        )
                         appendLine("renice -n -10 -p $pid 2>/dev/null || true")
                         if (Build.VERSION.SDK_INT >= 31) {
                             appendLine("device_config set_sync_disabled_for_tests persistent 2>/dev/null || true")
@@ -191,9 +231,13 @@ internal object VdexRootOptimizer {
                         }
                         val maxHz = detectMaxPanelHz(appCtx)
                         if (maxHz > 60f) {
-                            val hzStr = maxHz.toInt().toString()
-                            appendLine("settings put system min_refresh_rate $hzStr 2>/dev/null || true")
-                            appendLine("settings put system peak_refresh_rate $hzStr 2>/dev/null || true")
+                            val hzInt = maxHz.toInt()
+                            activeHighHz = hzInt
+                            savedMinRefreshRate = snapshot["saved_min_refresh_rate"].orEmpty()
+                            savedPeakRefreshRate = snapshot["saved_peak_refresh_rate"].orEmpty()
+                            registerScreenPowerReceiver(appCtx)
+                            appendLine("settings put system min_refresh_rate $hzInt 2>/dev/null || true")
+                            appendLine("settings put system peak_refresh_rate $hzInt 2>/dev/null || true")
                         }
                         if (!homePkg.isNullOrBlank() && homePkg != appCtx.packageName) {
                             appendLine("am send-trim-memory ${RootSuBridge.shellQuote(homePkg)} COMPLETE 2>/dev/null || true")
@@ -219,11 +263,14 @@ internal object VdexRootOptimizer {
         if (!wasEngaged) return
 
         val script = buildRestoreScript(prefs, forceDensityReset = false)
+        activeHighHz = 0
+        unregisterScreenPowerReceiver(appCtx)
 
         executor.execute {
             runCatching {
                 RootSuBridge.executeScript(script, timeoutSeconds = 12L)
                 PanicDaemonController.disarm()
+                RootSuBridge.closePersistentShell()
                 prefs.edit()
                     .putBoolean(KEY_ENGAGED, false)
                     .putBoolean(KEY_DENSITY_CHANGED, false)
@@ -238,6 +285,28 @@ internal object VdexRootOptimizer {
                 Log.w(TAG, "releaseDisplay0 failed: ${it.message}")
             }
         }
+    }
+
+    private fun registerScreenPowerReceiver(appCtx: Context) {
+        if (!screenReceiverRegistered.compareAndSet(false, true)) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appCtx.registerReceiver(screenPowerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appCtx.registerReceiver(screenPowerReceiver, filter)
+            }
+        }.onFailure {
+            screenReceiverRegistered.set(false)
+        }
+    }
+
+    private fun unregisterScreenPowerReceiver(appCtx: Context) {
+        if (!screenReceiverRegistered.compareAndSet(true, false)) return
+        runCatching { appCtx.unregisterReceiver(screenPowerReceiver) }
     }
 
     private fun loadSnapshotFromPrefs(prefs: SharedPreferences): Map<String, String> {
