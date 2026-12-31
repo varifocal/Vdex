@@ -4,3 +4,6 @@
 -keep class moe.n4tsu.dextop.input.PrivilegedInputService { *; }
 -keep class moe.n4tsu.dextop.input.IPrivilegedInputService$Stub { *; }
 -keep class moe.n4tsu.dextop.input.IPrivilegedInputCallback$Stub { *; }
+-keep class moe.n4tsu.dextop.plasma.root.VdexNativeBridge {
+    native <methods>;
+}
