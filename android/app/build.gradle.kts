@@ -60,7 +60,12 @@ android {
         buildConfigField("boolean", "EMBEDDED_STELLAR", "true")
 
         ndk {
-            abiFilters += "arm64-v8a"
+            val devAbi = (project.findProperty("vdexDevAbi") as String?)?.trim()
+            if (!devAbi.isNullOrEmpty()) {
+                abiFilters += devAbi
+            } else {
+                abiFilters += "arm64-v8a"
+            }
         }
 
         externalNativeBuild {
@@ -99,6 +104,15 @@ android {
                 it.systemProperty("vdex.ui.audit", uiAudit)
                 if (uiAudit == "true") {
                     it.outputs.upToDateWhen { false }
+                }
+                // Conscrypt and Robolectric's native graphics runtime ship no linux-aarch64 binaries.
+                val osName = System.getProperty("os.name").orEmpty()
+                val osArch = System.getProperty("os.arch").orEmpty()
+                if (osName.startsWith("Linux", ignoreCase = true) && osArch == "aarch64") {
+                    it.systemProperty("robolectric.conscryptMode", "OFF")
+                    if (uiAudit != "true") {
+                        it.exclude("**/BookUiAuditScreenshotTest.class")
+                    }
                 }
             }
         }
