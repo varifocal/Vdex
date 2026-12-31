@@ -309,6 +309,9 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private var micBlocked by mutableStateOf(false)
     private var cameraBlocked by mutableStateOf(false)
     private var locationOn by mutableStateOf(false)
+    private var hotspotOn by mutableStateOf(false)
+    private var nfcOn by mutableStateOf(false)
+    private var autoSyncOn by mutableStateOf(false)
     private var extraDim by mutableStateOf(false)
     private var colorInversion by mutableStateOf(false)
     private var stayAwake by mutableStateOf(false)
@@ -321,6 +324,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
     private val clearFeedbackRunnable = Runnable { textFeedback = null }
     private var oemTiles by mutableStateOf<List<PlasmaSystemControls.OemQsTile>>(emptyList())
     private var oemTileStates by mutableStateOf<Map<String, Boolean>>(emptyMap())
+    private var oemTileSubtitles by mutableStateOf<Map<String, String>>(emptyMap())
     private var dismissedNotifKeys by mutableStateOf(setOf<String>())
     private var clearingNotifKeys by mutableStateOf(setOf<String>())
     private var qsHasLoadedOnce = false
@@ -386,15 +390,18 @@ internal class BookPanels(private val context: Context, private val host: BookHo
             val micOff = runCatching { host.controls.isSensorBlocked("microphone") }.getOrDefault(false)
             val camOff = runCatching { host.controls.isSensorBlocked("camera") }.getOrDefault(false)
             val locOn = runCatching { host.controls.locationEnabled() }.getOrDefault(false)
+            val hsOn = runCatching { host.controls.hotspotEnabled() }.getOrDefault(false)
+            val nfcState = runCatching { host.controls.nfcEnabled() }.getOrDefault(false)
+            val syncState = runCatching { host.controls.autoSyncEnabled() }.getOrDefault(false)
             val dimOn = runCatching { host.controls.extraDim() }.getOrDefault(false)
             val invOn = runCatching { host.controls.colorInversion() }.getOrDefault(false)
             val awakeOn = runCatching { host.controls.stayAwake() }.getOrDefault(false)
             val btDevs = runCatching { host.controls.bluetoothDevices() }.getOrDefault(emptyList())
             val outName = runCatching { host.controls.mediaOutput()?.productName?.toString() }.getOrNull()
             val discoveredOem = if (oemTiles.isEmpty()) runCatching { host.controls.discoverOemQsTiles() }.getOrDefault(emptyList()) else oemTiles
-            val liveOemStates = discoveredOem.associate { oem ->
-                oem.id to runCatching { host.controls.readOemTileState(oem.component) }.getOrDefault(false)
-            }
+            val liveOemMap = runCatching { host.controls.readAllLiveOemTileStates(discoveredOem) }.getOrDefault(emptyMap())
+            val liveOemStates = liveOemMap.mapValues { it.value.active }
+            val liveOemSubs = liveOemMap.mapNotNull { (k, v) -> v.subtitle?.let { k to it } }.toMap()
             val dynamicStock = if (!BookStore.hasCustomQsTiles(context)) {
                 runCatching { host.controls.discoverStockQsTileSpecs() }.getOrNull()
             } else null
@@ -402,9 +409,10 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 if (seq != qsLoadSeq) return@post
                 network = n; power = p; ssid = name?.trim('"'); dnd = d; nightLight = night
                 autoRotate = rotate; torchOn = torch; micBlocked = micOff; cameraBlocked = camOff
-                locationOn = locOn; extraDim = dimOn; colorInversion = invOn; stayAwake = awakeOn
+                locationOn = locOn; hotspotOn = hsOn; nfcOn = nfcState; autoSyncOn = syncState
+                extraDim = dimOn; colorInversion = invOn; stayAwake = awakeOn
                 bluetoothDevices = btDevs; output = outName; oemTiles = discoveredOem
-                oemTileStates = liveOemStates
+                oemTileStates = liveOemStates; oemTileSubtitles = liveOemSubs
                 if (!dynamicStock.isNullOrEmpty()) qsTiles = dynamicStock
                 qsHasLoadedOnce = true
                 qsReady = true
@@ -663,10 +671,49 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                 },
                 onClick = { page = "privacy" },
             ))
-            put("hotspot", QsTileData("wifi_tethering", "Hotspot", "Settings", false) {
-                host.closePanel()
-                host.openSystemSettings(Intent("android.settings.TETHER_SETTINGS"))
-            })
+            put("hotspot", QsTileData(
+                symbol = "wifi_tethering",
+                title = "Hotspot",
+                subtitle = if (hotspotOn) tr("uiOn") else tr("uiOffb5dc78ef"),
+                on = hotspotOn,
+                dualTarget = true,
+                onIcon = {
+                    val next = !hotspotOn
+                    hotspotOn = next
+                    host.showActionPill("wifi_tethering", if (next) "Hotspot on" else "Hotspot off")
+                    toggle { host.controls.setHotspotEnabled(next) }
+                },
+                onClick = {
+                    host.closePanel()
+                    host.openSystemSettings(Intent("android.settings.TETHER_SETTINGS"))
+                },
+            ))
+            if (host.controls.hasNfc()) {
+                put("nfc", QsTileData(
+                    symbol = "share",
+                    title = "NFC",
+                    subtitle = if (nfcOn) tr("uiOn") else tr("uiOffb5dc78ef"),
+                    on = nfcOn,
+                    onClick = {
+                        val next = !nfcOn
+                        nfcOn = next
+                        host.showActionPill("share", if (next) "NFC on" else "NFC off")
+                        toggle { host.controls.setNfcEnabled(next) }
+                    },
+                ))
+            }
+            put("sync", QsTileData(
+                symbol = "refresh",
+                title = "Auto-sync",
+                subtitle = if (autoSyncOn) tr("uiOn") else tr("uiOffb5dc78ef"),
+                on = autoSyncOn,
+                onClick = {
+                    val next = !autoSyncOn
+                    autoSyncOn = next
+                    host.showActionPill("refresh", if (next) "Auto-sync on" else "Auto-sync off")
+                    toggle { host.controls.setAutoSyncEnabled(next) }
+                },
+            ))
             put("display", QsTileData(
                 symbol = "desktop_windows",
                 title = tr("uiDisplaySettings"),
@@ -708,7 +755,7 @@ internal class BookPanels(private val context: Context, private val host: BookHo
                     put(oem.id, QsTileData(
                         symbol = oem.symbol,
                         title = oem.label,
-                        subtitle = if (isOn) tr("uiOn") else if (oem.inActivePanel) "Phone tile" else "Available",
+                        subtitle = oemTileSubtitles[oem.id] ?: if (isOn) tr("uiOn") else if (oem.inActivePanel) "Phone tile" else "Available",
                         on = isOn,
                         onClick = {
                             oemTileStates = oemTileStates + (oem.id to !isOn)

@@ -26,6 +26,8 @@ internal object QuickSettingsLayout {
         "bluetooth",
         "airplane",
         "hotspot",
+        "nfc",
+        "sync",
         "location",
         "cast",
         "torch",
@@ -65,7 +67,7 @@ internal object QuickSettingsLayout {
     )
 
     fun categoryOf(id: String): QsCategory = when (id) {
-        "wifi", "mobile_data", "bluetooth", "airplane", "hotspot", "cast" -> QsCategory.CONNECTIVITY
+        "wifi", "mobile_data", "bluetooth", "airplane", "hotspot", "nfc", "sync", "cast" -> QsCategory.CONNECTIVITY
         "night_light", "extra_dim", "dark_mode", "auto_rotate", "display" -> QsCategory.DISPLAY
         "mic", "camera", "location", "lock" -> QsCategory.PRIVACY
         "accessibility", "color_inversion" -> QsCategory.ACCESSIBILITY
@@ -164,6 +166,8 @@ internal object QuickSettingsLayout {
             "airplane", "airplanemode" -> QsTileSpec("airplane", 1)
             "location" -> if (hasLocation) QsTileSpec("location", 1) else null
             "hotspot", "wifihotspot" -> QsTileSpec("hotspot", 1)
+            "nfc" -> QsTileSpec("nfc", 1)
+            "sync", "autosync" -> QsTileSpec("sync", 1)
             "battery", "saver", "powermode", "battery_saver" -> QsTileSpec("battery_saver", 1)
             "dnd", "zen" -> QsTileSpec("dnd", 1)
             "reduce_brightness", "extradim", "extra_dim" -> QsTileSpec("extra_dim", 1)

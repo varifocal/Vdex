@@ -367,16 +367,75 @@ internal class PlasmaSystemControls(
         return run(*arguments.toTypedArray())?.contains("failed", ignoreCase = true) == false
     }
 
-    fun setWifiEnabled(enabled: Boolean) = run("cmd", "wifi", "set-wifi-enabled", if (enabled) "enabled" else "disabled") != null
-    fun setAirplaneMode(enabled: Boolean) = run("cmd", "connectivity", "airplane-mode", if (enabled) "enable" else "disable") != null
+    fun setWifiEnabled(enabled: Boolean): Boolean {
+        val state = if (enabled) "enabled" else "disabled"
+        val svcState = if (enabled) "enable" else "disable"
+        return run("cmd", "wifi", "set-wifi-enabled", state) != null ||
+            run("svc", "wifi", svcState) != null
+    }
+
+    fun setAirplaneMode(enabled: Boolean): Boolean {
+        val cmdOk = run("cmd", "connectivity", "airplane-mode", if (enabled) "enable" else "disable") != null
+        val flag = if (enabled) "1" else "0"
+        val settingOk = run("settings", "put", "global", "airplane_mode_on", flag) != null
+        run("am", "broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", enabled.toString())
+        return cmdOk || settingOk
+    }
+
     fun setMobileData(enabled: Boolean): Boolean {
         val state = if (enabled) "enable" else "disable"
         return run("cmd", "phone", "data", state) != null || run("svc", "data", state) != null
     }
+
     fun setBluetooth(enabled: Boolean): Boolean {
         val state = if (enabled) "enable" else "disable"
         return run("cmd", "bluetooth_manager", state) != null || run("svc", "bluetooth", state) != null
     }
+
+    fun hotspotEnabled(): Boolean = runCatching {
+        val m = wifi.javaClass.getMethod("isWifiApEnabled")
+        (m.invoke(wifi) as? Boolean) == true
+    }.getOrElse {
+        val out = run("sh", "-c", "dumpsys wifi | grep -m 1 -E 'curState=Started|mWifiApState=13'").orEmpty()
+        out.isNotBlank()
+    }
+
+    fun setHotspotEnabled(enabled: Boolean): Boolean {
+        val currentlyOn = hotspotEnabled()
+        if (currentlyOn == enabled) return true
+        // Triggering the phone's own Hotspot QS tile preserves saved SSID/password across all OEMs.
+        if (run("cmd", "statusbar", "click-tile", "hotspot") != null) return true
+        return if (enabled) {
+            run("cmd", "wifi", "start-softap", "VdexHotspot", "open") != null
+        } else {
+            run("cmd", "wifi", "stop-softap") != null
+        }
+    }
+
+    fun hasNfc(): Boolean = runCatching {
+        context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_NFC)
+    }.getOrDefault(false)
+
+    fun nfcEnabled(): Boolean = runCatching {
+        val adapter = android.nfc.NfcAdapter.getDefaultAdapter(context)
+        adapter?.isEnabled == true
+    }.getOrDefault(false)
+
+    fun setNfcEnabled(enabled: Boolean): Boolean {
+        val state = if (enabled) "enable" else "disable"
+        return run("svc", "nfc", state) != null ||
+            run("cmd", "nfc", state) != null ||
+            run("cmd", "statusbar", "click-tile", "nfc") != null
+    }
+
+    fun autoSyncEnabled(): Boolean = runCatching {
+        android.content.ContentResolver.getMasterSyncAutomatically()
+    }.getOrDefault(false)
+
+    fun setAutoSyncEnabled(enabled: Boolean): Boolean = runCatching {
+        android.content.ContentResolver.setMasterSyncAutomatically(enabled)
+        true
+    }.getOrDefault(false)
     // endregion
 
     // region audio
@@ -544,7 +603,11 @@ internal class PlasmaSystemControls(
         )
     }
 
-    fun setBatterySaver(enabled: Boolean) = run("cmd", "power", "set-mode", if (enabled) "1" else "0") != null
+    fun setBatterySaver(enabled: Boolean): Boolean {
+        val flag = if (enabled) "1" else "0"
+        return run("cmd", "power", "set-mode", flag) != null ||
+            run("settings", "put", "global", "low_power", flag) != null
+    }
 
     fun setBrightness(level: Float) =
         run("settings", "put", "system", Settings.System.SCREEN_BRIGHTNESS, (level.coerceIn(0f, 1f) * 255).toInt().coerceAtLeast(1).toString()) != null
@@ -555,7 +618,11 @@ internal class PlasmaSystemControls(
 
     // region Book quick settings
     fun doNotDisturb(): Boolean = globalInt("zen_mode") != 0
-    fun setDoNotDisturb(enabled: Boolean) = run("cmd", "notification", "set_dnd", if (enabled) "priority" else "all") != null
+    fun setDoNotDisturb(enabled: Boolean): Boolean {
+        if (enabled) return run("cmd", "notification", "set_dnd", "priority") != null
+        return run("cmd", "notification", "set_dnd", "off") != null ||
+            run("cmd", "notification", "set_dnd", "all") != null
+    }
 
     /** Night Light / Reading Mode across AOSP, One UI, and MIUI/HyperOS. */
     fun nightLight(): Boolean {
@@ -918,8 +985,11 @@ internal class PlasmaSystemControls(
         else Settings.Secure.getInt(resolver, Settings.Secure.LOCATION_MODE, 0) != 0
     }.getOrDefault(false)
 
-    fun setLocationEnabled(enabled: Boolean): Boolean =
-        run("settings", "put", "secure", "location_mode", if (enabled) "3" else "0") != null
+    fun setLocationEnabled(enabled: Boolean): Boolean {
+        val cliOk = run("cmd", "location", "set-location-enabled", enabled.toString()) != null
+        val legacyOk = run("settings", "put", "secure", "location_mode", if (enabled) "3" else "0") != null
+        return cliOk || legacyOk
+    }
 
     data class OemQsTile(
         val id: String,
@@ -987,15 +1057,82 @@ internal class PlasmaSystemControls(
         return result.sortedWith(compareByDescending<OemQsTile> { it.inActivePanel }.thenBy { it.label.lowercase() })
     }
 
-    /** Triggers any installed OEM or third-party TileService via privileged `cmd statusbar click-tile`. */
+    data class LiveOemTileState(
+        val active: Boolean,
+        val subtitle: String? = null,
+    )
+
+    /**
+     * Triggers any installed OEM or third-party TileService via privileged `cmd statusbar click-tile`.
+     * When a tile is not yet pinned in SystemUI's active bar, temporarily registers it with
+     * `add-tile`, clicks it, and cleans up so every phone QS tile works with one tap.
+     */
     fun clickOemTile(component: String): Boolean {
         val raw = component.removePrefix("custom(").removeSuffix(")")
-        // Try both component form and custom(...) form across AOSP and One UI 8 SystemUI.
-        return run("cmd", "statusbar", "click-tile", raw) != null ||
-            run("cmd", "statusbar", "click-tile", "custom($raw)") != null
+        if (run("cmd", "statusbar", "click-tile", raw) != null) return true
+        if (run("cmd", "statusbar", "click-tile", "custom($raw)") != null) return true
+        // Fallback for unpinned TileServices: add -> click -> remove cleanly.
+        val added = run("cmd", "statusbar", "add-tile", raw) != null
+        if (added) {
+            val clicked = run("cmd", "statusbar", "click-tile", raw) != null ||
+                run("cmd", "statusbar", "click-tile", "custom($raw)") != null
+            run("cmd", "statusbar", "remove-tile", raw)
+            if (clicked) return true
+        }
+        return false
     }
 
-    /** Reads live ON/OFF state for known Samsung/AOSP OEM tiles when backed by system/global/secure settings. */
+    /**
+     * Batch-reads live ON/OFF state and secondary labels for all discovered phone QS tiles
+     * from SystemUI's QSTileHost dump in a single privileged call, with settings fallback.
+     */
+    fun readAllLiveOemTileStates(tiles: List<OemQsTile>): Map<String, LiveOemTileState> {
+        if (tiles.isEmpty()) return emptyMap()
+        val dump = run(
+            "sh", "-c",
+            "dumpsys activity service com.android.systemui/.SystemUIService 2>/dev/null | grep -E 'custom\\(|Tile\\.(state|label|secondaryLabel)=' | head -n 400",
+        ).orEmpty()
+        val byComp = HashMap<String, LiveOemTileState>()
+        if (dump.isNotBlank()) {
+            val customRe = Regex("""custom\(([^)]+)\)""")
+            val stateRe = Regex("""state=(\d+)""")
+            val subRe = Regex("""secondaryLabel=([^,\]]+)""")
+            var currentKey: String? = null
+            var curState = 0
+            var curSub: String? = null
+            fun flush() {
+                val k = currentKey ?: return
+                byComp[k.lowercase()] = LiveOemTileState(active = curState == 2, subtitle = curSub)
+            }
+            for (rawLine in dump.lineSequence()) {
+                val line = rawLine.trim()
+                val customMatch = customRe.find(line)
+                if (customMatch != null) {
+                    flush()
+                    currentKey = customMatch.groupValues[1]
+                    curState = 0
+                    curSub = null
+                    continue
+                }
+                if (currentKey == null) continue
+                stateRe.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { curState = it }
+                subRe.find(line)?.groupValues?.get(1)?.trim()
+                    ?.takeIf { it.isNotBlank() && it != "null" }?.let { curSub = it }
+            }
+            flush()
+        }
+        return tiles.associate { oem ->
+            val shortComp = if (oem.component.contains('/')) {
+                val parts = oem.component.split('/', limit = 2)
+                if (parts[1].startsWith(parts[0])) "${parts[0]}/${parts[1].removePrefix(parts[0])}" else oem.component
+            } else oem.component
+            val live = byComp[oem.component.lowercase()] ?: byComp[shortComp.lowercase()]
+            val state = live ?: LiveOemTileState(active = readOemTileState(oem.component))
+            oem.id to state
+        }
+    }
+
+    /** Reads live ON/OFF state for known OEM tiles when backed by system/global/secure settings. */
     fun readOemTileState(component: String): Boolean {
         val c = component.lowercase()
         return when {
@@ -1004,6 +1141,9 @@ internal class PlasmaSystemControls(
             "bluelight" in c || "eyecomfort" in c -> readSetting("system", "blue_light_filter") == "1"
             "extradim" in c || "reduce_bright" in c -> readSetting("secure", "reduce_bright_colors_activated") == "1"
             "mctileservice" in c || "inputshare" in c -> readSetting("system", "multi_control_enabled") == "1"
+            "hotspot" in c -> hotspotEnabled()
+            "nfc" in c -> nfcEnabled()
+            "sync" in c -> autoSyncEnabled()
             else -> false
         }
     }

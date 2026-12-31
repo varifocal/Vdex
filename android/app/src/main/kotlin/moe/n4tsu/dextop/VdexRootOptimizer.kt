@@ -42,6 +42,7 @@ internal object VdexRootOptimizer {
     private const val KEY_ENGAGED = "engaged"
     private const val KEY_DENSITY_CHANGED = "density_changed"
     private const val KEY_DEX_BRIDGE_APPLIED = "dex_bridge_applied"
+    private const val KEY_DEX_SUPPRESSED = "dex_suppressed"
     private const val KEY_SYSTEMUI_TAKEN_OVER = "systemui_taken_over"
     private const val KEY_FREEFORM_APPLIED = "freeform_applied"
     private const val KEY_POLICY_CONTROL_APPLIED = "policy_control_applied"
@@ -181,6 +182,16 @@ internal object VdexRootOptimizer {
                 appendLine("settings put global desktop_mode 1 2>/dev/null || true")
                 appendLine("settings put system dex_on_screen 1 2>/dev/null || true")
                 appendLine("cmd desktopmode toggle-desktop-mode 2>/dev/null || true")
+            } else if (!isSystemDex) {
+                // Keep Plasma completely independent of Samsung DeX: exit DeX underneath if active.
+                val hadDex = prefs.getString(KEY_SAVED_DESKTOP_MODE, "") == "1" ||
+                    prefs.getString(KEY_SAVED_DEX_ON_SCREEN, "") == "1"
+                if (isSamsung || hadDex) {
+                    appendLine("settings put global desktop_mode 0 2>/dev/null || true")
+                    appendLine("settings put system dex_on_screen 0 2>/dev/null || true")
+                    appendLine("am broadcast -a com.samsung.android.desktopmode.action.EXIT_DESKTOP_MODE 2>/dev/null || true")
+                    appendLine("am send-trim-memory com.sec.android.desktopmode.uiservice COMPLETE 2>/dev/null || true")
+                }
             }
         }
         val syncRes = RootSuBridge.executeScript(syncScript, timeoutSeconds = 10L)
@@ -189,6 +200,7 @@ internal object VdexRootOptimizer {
             .putBoolean(KEY_SYSTEMUI_TAKEN_OVER, wantSystemUiTakeover)
             .putBoolean(KEY_POLICY_CONTROL_APPLIED, wantSystemUiTakeover && Build.VERSION.SDK_INT <= 30)
             .putBoolean(KEY_DEX_BRIDGE_APPLIED, isSamsung && enableDexBridge && isSystemDex)
+            .putBoolean(KEY_DEX_SUPPRESSED, !isSystemDex && (prefs.getString(KEY_SAVED_DESKTOP_MODE, "") == "1" || prefs.getString(KEY_SAVED_DEX_ON_SCREEN, "") == "1"))
             .putStringSet(KEY_MUTATED_OEM_KEYS, mutatedOemKeys)
             .apply()
         OperationLog.i(
@@ -269,7 +281,7 @@ internal object VdexRootOptimizer {
             if (prefs.getBoolean(KEY_DENSITY_CHANGED, false)) {
                 appendLine("wm density reset -d 0 2>/dev/null || wm density reset 2>/dev/null || true")
             }
-            if (prefs.getBoolean(KEY_DEX_BRIDGE_APPLIED, false)) {
+            if (prefs.getBoolean(KEY_DEX_BRIDGE_APPLIED, false) || prefs.getBoolean(KEY_DEX_SUPPRESSED, false)) {
                 appendRestore("global", "desktop_mode", prefs.getString(KEY_SAVED_DESKTOP_MODE, null))
                 appendRestore("system", "dex_on_screen", prefs.getString(KEY_SAVED_DEX_ON_SCREEN, null))
             }
@@ -293,6 +305,7 @@ internal object VdexRootOptimizer {
                     .putBoolean(KEY_ENGAGED, false)
                     .putBoolean(KEY_DENSITY_CHANGED, false)
                     .putBoolean(KEY_DEX_BRIDGE_APPLIED, false)
+                    .putBoolean(KEY_DEX_SUPPRESSED, false)
                     .putBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
                     .putBoolean(KEY_FREEFORM_APPLIED, false)
                     .putBoolean(KEY_POLICY_CONTROL_APPLIED, false)

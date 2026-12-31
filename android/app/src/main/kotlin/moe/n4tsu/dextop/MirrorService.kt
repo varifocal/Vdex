@@ -3743,11 +3743,11 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 )
                 else -> moe.n4tsu.dextop.plasma.BookShell(
                     this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
-                    fullscreenAppDisplays = desktopEnvironment.fullscreenApplicationDisplays,
-                    passiveShellFocus = desktopEnvironment.passivePlasmaShellFocus,
-                    maxRateAppDisplays = desktopEnvironment.maxRateApplicationDisplays,
-                    applicationOverlay = desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null,
-                    privateAppDisplays = desktopEnvironment.privateApplicationDisplays,
+                    fullscreenAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.fullscreenApplicationDisplays,
+                    passiveShellFocus = if (rootNativeDisplay0Session) false else desktopEnvironment.passivePlasmaShellFocus,
+                    maxRateAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.maxRateApplicationDisplays,
+                    applicationOverlay = if (rootNativeDisplay0Session) false else (desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null),
+                    privateAppDisplays = if (rootNativeDisplay0Session) false else desktopEnvironment.privateApplicationDisplays,
                 )
             }).also {
                 plasmaShell = it
