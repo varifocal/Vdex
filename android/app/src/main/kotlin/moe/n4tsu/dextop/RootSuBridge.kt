@@ -22,6 +22,7 @@ internal object RootSuBridge {
     const val KEY_SU_ZERO_VIRTUAL_DISPLAY = "flutter.su_zero_virtual_display"
     const val KEY_SU_NATIVE_DEX_BRIDGE = "flutter.su_native_dex_bridge"
     const val KEY_SU_PERF_TUNING = "flutter.su_perf_tuning"
+    const val KEY_SU_SYSTEMUI_TAKEOVER = "flutter.su_systemui_takeover"
 
     private val SU_CANDIDATES = arrayOf(
         "/system/bin/su",
@@ -105,6 +106,19 @@ internal object RootSuBridge {
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_SU_PERF_TUNING, enabled)
+            .apply()
+    }
+
+    fun isSystemUiTakeoverEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SU_SYSTEMUI_TAKEOVER, true)
+
+    fun setSystemUiTakeoverEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SU_SYSTEMUI_TAKEOVER, enabled)
             .apply()
     }
 

@@ -2518,6 +2518,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
     override fun onServiceConnected() {
         RootSuBridge.syncPreferences(this)
+        VdexRootOptimizer.recoverIfDirty(this)
         if (serviceDestroyed) {
             Log.w(logTag, "Ignoring accessibility connection delivered after service destruction")
             return
@@ -3330,6 +3331,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         serviceMainHandler.removeCallbacksAndMessages(null)
         pauseLifecycleHandler.removeCallbacksAndMessages(null)
         clearPrivilegedInputRecovery()
+        if (rootNativeDisplay0Session) {
+            rootNativeDisplay0Session = false
+            VdexRootOptimizer.releaseDisplay0(this)
+        }
         stopPlasmaShell(restoreWindows = false)
         runCatching { autoOwnedDisplay?.attachment?.release() }
         autoOwnedDisplay = null
@@ -3681,8 +3686,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
         val wantPlasma = carShell || selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
         val perfMode = moe.n4tsu.dextop.plasma.PlasmaSettings.load(this).performanceMode
-        val wantNative = !carShell && (selection == moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE ||
-            (rootNativeDisplay0Session && selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM))
+        val wantNative = !carShell && selection == moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE
         val wantBook = !carShell && !wantNative
         val existing = plasmaShell
         if (!wantPlasma) {
@@ -3705,6 +3709,15 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             return true
         }
         stopSystemFreeform()
+        if (rootNativeDisplay0Session && existing != null) {
+            VdexRootOptimizer.engageDisplay0(
+                context = this,
+                selection = selection,
+                isSamsung = desktopEnvironment.id == "samsung_dex",
+                requestedDensityDpi = density,
+                stockDensityDpi = resources.displayMetrics.densityDpi,
+            )
+        }
         val existingIsAuto = existing is moe.n4tsu.dextop.plasma.DextopAutoShell
         val existingIsBook = existing is moe.n4tsu.dextop.plasma.BookShell
         val existingIsNative = existing is moe.n4tsu.dextop.plasma.NativeFreeformBookShell

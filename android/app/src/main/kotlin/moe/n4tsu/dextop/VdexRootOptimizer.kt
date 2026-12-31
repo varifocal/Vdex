@@ -11,23 +11,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Root-level (`uid 0`) higher-order desktop optimizer for Display 0 zero-VirtualDisplay sessions.
+ * Root-level (`uid 0`) desktop optimizer for Display 0 sessions.
  *
  * Responsibilities:
- * 1. Configures hardware Display 0 directly for native freeform desktop windowing
- *    (`wm set-display-windowing-mode -d 0 5`, `wm set-display-engagement-mode -d 0 3`).
- * 2. When `System DeX` is selected on Samsung devices, toggles Samsung's native desktop
- *    mode settings directly on Display 0 without creating a secondary VirtualDisplay.
- * 3. When `Vbook` / `Vbook Native` (Plasma) is selected on Display 0, hides Samsung's
- *    One UI taskbar so Vdex's dock owns the bottom edge cleanly.
- * 4. Applies reversible root performance optimizations:
- *    - Pins Vdex PID to `/dev/cpuset/top-app/cgroup.procs` and boosts nice priority (`-10`).
- *    - Disables Android 14-16 Phantom Process Killer for background desktop/Termux workloads.
- *    - Locks panel `min_refresh_rate` / `peak_refresh_rate` to the display's max Hz.
- *    - Optionally applies custom Display 0 density (`wm density <dpi> -d 0`) and trims OEM UI.
+ * 1. Temporary SystemUI chrome takeover for Plasma (`Vbook` / `Vbook Native`):
+ *    collapses and suppresses SystemUI status bar expansion/icons via
+ *    `cmd statusbar disable-for-setup true`, hides Samsung One UI taskbar,
+ *    Edge Panel, and gesture hint without killing `com.android.systemui`
+ *    (so WM Shell transitions and Keyguard never hang or watchdog-reboot).
+ * 2. Configures Display 0 native freeform windowing when running `Vbook Native`
+ *    or `System DeX` (`cmd window set-display-windowing-mode -d 0 5`).
+ * 3. Applies reversible root performance optimizations (top-app cpuset,
+ *    nice -10, Phantom Process Killer disable, max panel Hz lock, optional
+ *    Display 0 density override, and OEM UI memory trim).
  *
- * Every modified setting and Display 0 state is snapshotted before mutation and cleanly
- * restored on `release()`.
+ * Every modified setting and SystemUI state is snapshotted before mutation and
+ * restored on `releaseDisplay0()` or `recoverIfDirty()` after an unclean exit.
  */
 internal object VdexRootOptimizer {
     private const val TAG = "VdexRootOptimizer"
@@ -37,6 +36,8 @@ internal object VdexRootOptimizer {
     private const val KEY_DENSITY_CHANGED = "density_changed"
     private const val KEY_DEX_BRIDGE_APPLIED = "dex_bridge_applied"
     private const val KEY_TASKBAR_HIDDEN = "taskbar_hidden"
+    private const val KEY_SYSTEMUI_TAKEN_OVER = "systemui_taken_over"
+    private const val KEY_FREEFORM_APPLIED = "freeform_applied"
     private const val KEY_SAVED_FREEFORM = "saved_enable_freeform_support"
     private const val KEY_SAVED_RESIZABLE = "saved_force_resizable_activities"
     private const val KEY_SAVED_NON_RES_MW = "saved_enable_non_resizable_multi_window"
@@ -45,6 +46,8 @@ internal object VdexRootOptimizer {
     private const val KEY_SAVED_MIN_HZ = "saved_min_refresh_rate"
     private const val KEY_SAVED_PEAK_HZ = "saved_peak_refresh_rate"
     private const val KEY_SAVED_TASKBAR = "saved_task_bar"
+    private const val KEY_SAVED_EDGE_ENABLE = "saved_edge_enable"
+    private const val KEY_SAVED_GESTURE_HINT = "saved_navigation_bar_gesture_hint"
     private const val KEY_SAVED_DEX_ON_SCREEN = "saved_dex_on_screen"
     private const val KEY_SAVED_DESKTOP_MODE = "saved_desktop_mode"
 
@@ -54,10 +57,20 @@ internal object VdexRootOptimizer {
     private val engaged = AtomicBoolean(false)
 
     /**
-     * Synchronously applies Display 0 freeform windowing and optional Samsung DeX flags
-     * so the very first activity launch opens natively in desktop windowing mode, then
-     * runs heavier scheduler/refresh/trimming tweaks asynchronously.
+     * Restores SystemUI chrome and Display 0 settings if a previous session exited
+     * abnormally while root takeover was active.
      */
+    fun recoverIfDirty(context: Context) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val dirty = prefs.getBoolean(KEY_ENGAGED, false) || prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
+        if (!dirty || engaged.get()) return
+        executor.execute {
+            if (!RootSuBridge.probeRoot().rootGranted) return@execute
+            releaseDisplay0(appCtx)
+        }
+    }
+
     fun engageDisplay0(
         context: Context,
         selection: String,
@@ -71,7 +84,12 @@ internal object VdexRootOptimizer {
         val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val enableDexBridge = RootSuBridge.isNativeDexBridgeEnabled(appCtx)
         val enablePerf = RootSuBridge.isPerfTuningEnabled(appCtx)
+        val enableSystemUiTakeover = RootSuBridge.isSystemUiTakeoverEnabled(appCtx)
         val isSystemDex = selection == WindowManagerSelection.SYSTEM
+        val isBookCompositor = selection != WindowManagerSelection.SYSTEM &&
+            selection != WindowManagerSelection.DEXTOP_NATIVE
+        val wantSystemUiTakeover = !isSystemDex && enableSystemUiTakeover
+        val hadSystemUiTakeover = prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
 
         // Snapshot stock values once before mutating so crash recovery can restore them.
         if (engaged.compareAndSet(false, true) && !prefs.getBoolean(KEY_ENGAGED, false)) {
@@ -84,46 +102,66 @@ internal object VdexRootOptimizer {
                 .putString(KEY_SAVED_MIN_HZ, readSetting("system", "min_refresh_rate"))
                 .putString(KEY_SAVED_PEAK_HZ, readSetting("system", "peak_refresh_rate"))
                 .putString(KEY_SAVED_TASKBAR, readSetting("global", "task_bar"))
+                .putString(KEY_SAVED_EDGE_ENABLE, readSetting("secure", "edge_enable"))
+                .putString(KEY_SAVED_GESTURE_HINT, readSetting("global", "navigation_bar_gesture_hint"))
                 .putString(KEY_SAVED_DEX_ON_SCREEN, readSetting("system", "dex_on_screen"))
                 .putString(KEY_SAVED_DESKTOP_MODE, readSetting("global", "desktop_mode"))
                 .putBoolean(KEY_ENGAGED, true)
                 .apply()
         }
 
-        // 1. Synchronous Display 0 freeform desktop windowing activation (fast single su shell).
         val syncScript = buildString {
-            appendLine("settings put global enable_freeform_support 1")
-            appendLine("settings put global force_resizable_activities 1")
-            appendLine("settings put global enable_non_resizable_multi_window 1")
-            appendLine("settings put global override_desktop_mode_features 1")
-            if (Build.VERSION.SDK_INT >= 35) {
-                appendLine("wm set-display-engagement-mode -d 0 3 2>/dev/null || true")
+            if (!isBookCompositor) {
+                appendLine("settings put global enable_freeform_support 1")
+                appendLine("settings put global force_resizable_activities 1")
+                appendLine("settings put global enable_non_resizable_multi_window 1")
+                appendLine("settings put global override_desktop_mode_features 1")
+                if (Build.VERSION.SDK_INT >= 35) {
+                    appendLine("wm set-display-engagement-mode -d 0 3 2>/dev/null || true")
+                }
+                appendLine("cmd window set-display-windowing-mode -d 0 5 2>/dev/null || wm set-display-windowing-mode -d 0 5 2>/dev/null || true")
+            } else if (prefs.getBoolean(KEY_FREEFORM_APPLIED, false)) {
+                appendLine("cmd window set-display-windowing-mode -d 0 1 2>/dev/null || wm set-display-windowing-mode -d 0 1 2>/dev/null || true")
             }
-            appendLine("cmd window set-display-windowing-mode -d 0 5 2>/dev/null || wm set-display-windowing-mode -d 0 5 2>/dev/null || true")
+
+            if (wantSystemUiTakeover) {
+                // Suppress visible SystemUI bars and OEM chrome without killing SystemUI or WM Shell.
+                appendLine("cmd statusbar collapse 2>/dev/null || true")
+                appendLine("cmd statusbar disable-for-setup true 2>/dev/null || true")
+                appendLine("settings put global task_bar 0 2>/dev/null || true")
+                appendLine("settings put secure edge_enable 0 2>/dev/null || true")
+                appendLine("settings put global navigation_bar_gesture_hint 0 2>/dev/null || true")
+            } else if (hadSystemUiTakeover) {
+                appendLine("cmd statusbar disable-for-setup false 2>/dev/null || true")
+                appendRestore("global", "task_bar", prefs.getString(KEY_SAVED_TASKBAR, null))
+                appendRestore("secure", "edge_enable", prefs.getString(KEY_SAVED_EDGE_ENABLE, null))
+                appendRestore("global", "navigation_bar_gesture_hint", prefs.getString(KEY_SAVED_GESTURE_HINT, null))
+            }
+
             if (isSamsung && enableDexBridge) {
                 if (isSystemDex) {
-                    // Engage Samsung native on-device DeX / desktop mode flags on Display 0.
                     appendLine("settings put global desktop_mode 1 2>/dev/null || true")
                     appendLine("settings put system dex_on_screen 1 2>/dev/null || true")
                     appendLine("cmd desktopmode toggle-desktop-mode 2>/dev/null || true")
-                } else {
-                    // Running Vdex Plasma/Vbook Native on Display 0: hide Samsung taskbar so Vdex dock owns bottom edge.
+                } else if (!wantSystemUiTakeover) {
                     appendLine("settings put global task_bar 0 2>/dev/null || true")
                 }
             }
         }
         val syncRes = RootSuBridge.executeScript(syncScript, timeoutSeconds = 10L)
         prefs.edit()
+            .putBoolean(KEY_FREEFORM_APPLIED, !isBookCompositor)
+            .putBoolean(KEY_SYSTEMUI_TAKEN_OVER, wantSystemUiTakeover)
             .putBoolean(KEY_DEX_BRIDGE_APPLIED, isSamsung && enableDexBridge && isSystemDex)
-            .putBoolean(KEY_TASKBAR_HIDDEN, isSamsung && enableDexBridge && !isSystemDex)
+            .putBoolean(KEY_TASKBAR_HIDDEN, wantSystemUiTakeover || (isSamsung && enableDexBridge && !isSystemDex))
             .apply()
         OperationLog.i(
             appCtx,
             TAG,
-            "Display 0 native windowing applied selection=$selection samsung=$isSamsung dexBridge=$enableDexBridge rc=${syncRes.exitCode}",
+            "Display 0 engaged selection=$selection book=$isBookCompositor sysuiTakeover=$wantSystemUiTakeover rc=${syncRes.exitCode}",
         )
 
-        // 2. Async higher-level root performance & Display 0 tuning.
+        // Async higher-level root performance & Display 0 tuning.
         executor.execute {
             runCatching {
                 val asyncScript = buildString {
@@ -133,21 +171,17 @@ internal object VdexRootOptimizer {
                     }
                     if (enablePerf) {
                         val pid = Process.myPid()
-                        // Pin Vdex shell process to top-app cpuset and boost scheduling priority.
                         appendLine("echo $pid > /dev/cpuset/top-app/cgroup.procs 2>/dev/null || true")
                         appendLine("renice -n -10 -p $pid 2>/dev/null || true")
-                        // Disable Android 14-16 Phantom Process Killer for background desktop/Termux workloads.
                         appendLine("device_config set_sync_disabled_for_tests persistent 2>/dev/null || true")
                         appendLine("device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true")
                         appendLine("settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true")
-                        // Lock native panel refresh rate to max supported Hz.
                         val maxHz = detectMaxPanelHz(appCtx)
                         if (maxHz > 60f) {
                             val hzStr = maxHz.toInt().toString()
                             appendLine("settings put system min_refresh_rate $hzStr 2>/dev/null || true")
                             appendLine("settings put system peak_refresh_rate $hzStr 2>/dev/null || true")
                         }
-                        // Trim idle OEM launcher/Edge Panel memory caches.
                         appendLine("am send-trim-memory com.sec.android.app.launcher COMPLETE 2>/dev/null || true")
                         appendLine("am send-trim-memory com.samsung.android.app.cocktailbarservice COMPLETE 2>/dev/null || true")
                     }
@@ -163,20 +197,28 @@ internal object VdexRootOptimizer {
     }
 
     /**
-     * Restores Display 0 back to stock fullscreen windowing, stock density, refresh rate,
+     * Restores SystemUI chrome, Display 0 windowing mode, stock density, refresh rate,
      * Samsung taskbar/DeX state, and global settings.
      */
     fun releaseDisplay0(context: Context) {
         val appCtx = context.applicationContext
         val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val wasEngaged = engaged.getAndSet(false) || prefs.getBoolean(KEY_ENGAGED, false)
+        val wasEngaged = engaged.getAndSet(false) ||
+            prefs.getBoolean(KEY_ENGAGED, false) ||
+            prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
         if (!wasEngaged) return
 
         val script = buildString {
-            // Restore Display 0 windowing mode back to fullscreen (1).
-            appendLine("cmd window set-display-windowing-mode -d 0 1 2>/dev/null || wm set-display-windowing-mode -d 0 1 2>/dev/null || true")
-            if (Build.VERSION.SDK_INT >= 35) {
-                appendLine("wm set-display-engagement-mode -d 0 0 2>/dev/null || true")
+            if (prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)) {
+                appendLine("cmd statusbar disable-for-setup false 2>/dev/null || true")
+                appendRestore("secure", "edge_enable", prefs.getString(KEY_SAVED_EDGE_ENABLE, null))
+                appendRestore("global", "navigation_bar_gesture_hint", prefs.getString(KEY_SAVED_GESTURE_HINT, null))
+            }
+            if (prefs.getBoolean(KEY_FREEFORM_APPLIED, false)) {
+                appendLine("cmd window set-display-windowing-mode -d 0 1 2>/dev/null || wm set-display-windowing-mode -d 0 1 2>/dev/null || true")
+                if (Build.VERSION.SDK_INT >= 35) {
+                    appendLine("wm set-display-engagement-mode -d 0 0 2>/dev/null || true")
+                }
             }
             if (prefs.getBoolean(KEY_DENSITY_CHANGED, false)) {
                 appendLine("wm density reset -d 0 2>/dev/null || true")
@@ -205,8 +247,10 @@ internal object VdexRootOptimizer {
                     .putBoolean(KEY_DENSITY_CHANGED, false)
                     .putBoolean(KEY_DEX_BRIDGE_APPLIED, false)
                     .putBoolean(KEY_TASKBAR_HIDDEN, false)
+                    .putBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
+                    .putBoolean(KEY_FREEFORM_APPLIED, false)
                     .apply()
-                OperationLog.i(appCtx, TAG, "Display 0 root state and settings restored cleanly")
+                OperationLog.i(appCtx, TAG, "Display 0 root state and SystemUI chrome restored cleanly")
             }.onFailure {
                 Log.w(TAG, "releaseDisplay0 failed: ${it.message}")
             }

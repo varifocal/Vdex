@@ -327,11 +327,15 @@ internal fun VdexHomePage(
     var suPerfTuning by remember(suModeEnabled) {
         mutableStateOf(RootSuBridge.isPerfTuningEnabled(activity))
     }
+    var suSystemUiTakeover by remember(suModeEnabled) {
+        mutableStateOf(RootSuBridge.isSystemUiTakeoverEnabled(activity))
+    }
 
     val zeroVdActive = suModeEnabled && rootGranted && suZeroVd
     val modeLabel = when {
         zeroVdActive && wmMode == WindowManagerSelection.SYSTEM -> "SU Native DeX (Display 0)"
-        zeroVdActive -> "SU Native Plasma (Display 0)"
+        zeroVdActive && wmMode == WindowManagerSelection.DEXTOP_NATIVE -> "SU Native Freeform (Display 0)"
+        zeroVdActive -> "SU Plasma Takeover (Display 0)"
         wmMode == WindowManagerSelection.DEXTOP_NATIVE -> "Vbook Native"
         wmMode == WindowManagerSelection.SYSTEM -> "System DeX"
         else -> "Vbook"
@@ -427,9 +431,11 @@ internal fun VdexHomePage(
                 onSelect = onSelectWindowManager,
                 caption = when {
                     zeroVdActive && wmMode == WindowManagerSelection.SYSTEM ->
-                        "Zero-VirtualDisplay SU mode: drives native Samsung DeX and Display 0 freeform directly."
+                        "Display 0 SU mode: drives native Samsung DeX and Display 0 freeform directly."
+                    zeroVdActive && wmMode == WindowManagerSelection.DEXTOP_NATIVE ->
+                        "Zero-VirtualDisplay SU mode: runs native Display 0 freeform with Vdex dock and SystemUI chrome hidden."
                     zeroVdActive ->
-                        "Zero-VirtualDisplay SU mode: runs Vdex Plasma/Vbook dock directly on Display 0 with native freeform."
+                        "Display 0 Plasma takeover: runs Vdex's full Plasma compositor and titlebars straight on Display 0 with SystemUI chrome hidden."
                     wmMode == WindowManagerSelection.DEXTOP_NATIVE ->
                         "Uses Android's own freeform windows with the Vdex dock on top. Expect quirks."
                     wmMode == WindowManagerSelection.SYSTEM ->
@@ -462,6 +468,16 @@ internal fun VdexHomePage(
                         suZeroVd = checked
                         RootSuBridge.setZeroVirtualDisplayEnabled(activity, checked)
                         onStatusMessage(if (checked) "Zero-VirtualDisplay Display 0 enabled." else "Standard VirtualDisplay mode restored.")
+                    },
+                )
+                switchRow(
+                    title = "Temporary SystemUI takeover",
+                    summary = "Hide status bar, nav hints, One UI taskbar, and Edge Panel while Plasma owns Display 0 (safe, no SystemUI kill)",
+                    symbol = "visibility_off",
+                    checked = suSystemUiTakeover,
+                    onCheckedChange = { checked ->
+                        suSystemUiTakeover = checked
+                        RootSuBridge.setSystemUiTakeoverEnabled(activity, checked)
                     },
                 )
                 switchRow(
