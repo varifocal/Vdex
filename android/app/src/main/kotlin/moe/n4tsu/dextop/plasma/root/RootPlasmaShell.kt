@@ -4,6 +4,7 @@ import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.BatteryManager
@@ -40,9 +41,9 @@ import java.util.concurrent.Executors
  * Ground-up Root Plasma desktop environment with zero display mirroring.
  *
  * Runs directly on the target hardware display (no outer VirtualDisplay, no SurfaceView
- * or TextureView mirror). Launches [RootPlasmaActivity] as the native wallpaper backdrop
- * behind freeform Android apps and floats thin, non-focusable Compose Top Bar and Dock
- * strips above app windows while SystemUI chrome remains culled.
+ * or TextureView mirror). Uses `ITaskStackListener` + `WindowContainerTransaction` via
+ * [RootWindowController] for event-driven DeX-class freeform window management, floating
+ * Plasma titlebars pinned to live window bounds, snap previews, and multi-display resilience.
  */
 internal class RootPlasmaShell(
     private val service: Context,
@@ -56,7 +57,9 @@ internal class RootPlasmaShell(
 
     companion object {
         private const val TAG = "VdexRootPlasma"
-        private const val TASK_POLL_MS = 2_000L
+        private const val TASK_RECONCILE_LISTENER_MS = 6_000L
+        private const val TASK_RECONCILE_FALLBACK_MS = 2_000L
+        private const val TASK_SYNC_DEBOUNCE_MS = 60L
         private const val CLOCK_POLL_MS = 15_000L
     }
 
@@ -64,9 +67,9 @@ internal class RootPlasmaShell(
     private val wmExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "VdexRootPlasmaWM").apply { isDaemon = true }
     }
+    private val displayManager: DisplayManager = service.getSystemService(DisplayManager::class.java)
     private val displayContext: Context = service.createDisplayContext(
-        service.getSystemService(DisplayManager::class.java).getDisplay(displayId)
-            ?: error("Display $displayId is unavailable"),
+        displayManager.getDisplay(displayId) ?: error("Display $displayId is unavailable"),
     )
     private val layer = OverlayLayer(
         displayContext,
@@ -88,6 +91,7 @@ internal class RootPlasmaShell(
     private var width = displayWidth
     private var height = displayHeight
     private var running = false
+    private val titlebarHeightPx = layer.dp(32)
 
     private var state by mutableStateOf(
         RootPlasmaShellState(
@@ -103,12 +107,31 @@ internal class RootPlasmaShell(
     private var topBarView: ComposeView? = null
     private var dockView: ComposeView? = null
     private var popupView: ComposeView? = null
+    private var snapPreviewView: ComposeView? = null
+    private val titlebarViews = HashMap<Int, ComposeView>()
+    private val titlebarStates = HashMap<Int, androidx.compose.runtime.MutableState<RootPlasmaWindow>>()
 
-    private val taskPollRunnable = object : Runnable {
+    // Active drag tracking (primitive fields, zero per-move allocations).
+    private var dragTaskId = -1
+    private var dragStartBounds = Rect()
+    private var dragAccumDx = 0
+    private var dragAccumDy = 0
+    private var lastResizeDispatchMs = 0L
+
+    private val debouncedTaskSync = Runnable {
+        if (running) syncTasksAsync()
+    }
+
+    private val taskReconcileRunnable = object : Runnable {
         override fun run() {
             if (!running) return
             syncTasksAsync()
-            handler.postDelayed(this, TASK_POLL_MS)
+            val interval = if (windowController.hasLiveTaskStackListener) {
+                TASK_RECONCILE_LISTENER_MS
+            } else {
+                TASK_RECONCILE_FALLBACK_MS
+            }
+            handler.postDelayed(this, interval)
         }
     }
 
@@ -120,6 +143,28 @@ internal class RootPlasmaShell(
         }
     }
 
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = Unit
+
+        override fun onDisplayRemoved(id: Int) {
+            if (running && id == displayId) {
+                host.log("RootPlasmaShell target display=$displayId removed; stopping session")
+                host.stopSession()
+            }
+        }
+
+        override fun onDisplayChanged(id: Int) {
+            if (!running || id != displayId) return
+            val disp = displayManager.getDisplay(displayId) ?: return
+            val size = Point()
+            @Suppress("DEPRECATION")
+            disp.getRealSize(size)
+            if (size.x > 0 && size.y > 0 && (size.x != width || size.y != height)) {
+                onDisplayResized(size.x, size.y)
+            }
+        }
+    }
+
     override fun start() {
         if (running) return
         running = true
@@ -127,7 +172,7 @@ internal class RootPlasmaShell(
         VdexNativeBridge.tuneRenderThread()
         VdexNativeBridge.resetFrameStats()
 
-        // Launch the native wallpaper backdrop so the OEM launcher never leaks behind freeform apps.
+        displayManager.registerDisplayListener(displayListener, handler)
         launchBackdropActivity()
 
         topBarView = buildOverlayComposeView {
@@ -167,9 +212,17 @@ internal class RootPlasmaShell(
             SystemUiCuller.applyImmersiveChrome(view)
         }
 
+        wmExecutor.execute {
+            val registered = windowController.registerTaskListener {
+                handler.removeCallbacks(debouncedTaskSync)
+                handler.postDelayed(debouncedTaskSync, TASK_SYNC_DEBOUNCE_MS)
+            }
+            host.log("RootPlasmaShell ITaskStackListener registered=$registered")
+        }
+
         refreshTopBarSystemState()
         loadAppsAsync()
-        handler.post(taskPollRunnable)
+        handler.post(taskReconcileRunnable)
         handler.post(clockRunnable)
         host.log("RootPlasmaShell active display=$displayId ${width}x$height/$densityDpi (zero-mirror)")
     }
@@ -177,14 +230,19 @@ internal class RootPlasmaShell(
     override fun stop(restoreWindows: Boolean) {
         if (!running) return
         running = false
+        runCatching { displayManager.unregisterDisplayListener(displayListener) }
         handler.removeCallbacksAndMessages(null)
+        hideSnapPreview()
+        clearTitlebarOverlays()
         dismissPopups()
         layer.clear()
         topBarView = null
         dockView = null
         popupView = null
+        snapPreviewView = null
         lifecycleOwner.destroy()
         RootPlasmaActivity.activeInstance?.finish()
+        wmExecutor.execute { windowController.unregisterTaskListener() }
         wmExecutor.shutdownNow()
         val stats = VdexNativeBridge.snapshotFrameStats(16.67f)
         if (stats.sampleCount > 0) {
@@ -212,14 +270,16 @@ internal class RootPlasmaShell(
             PlasmaKeyboardShortcuts.Action.CYCLE_WINDOW_PREV -> { cycleFocusedWindow(forward = false); true }
             PlasmaKeyboardShortcuts.Action.SNAP_LEFT -> { snapFocusedWindow(VdexNativeBridge.SNAP_LEFT); true }
             PlasmaKeyboardShortcuts.Action.SNAP_RIGHT -> { snapFocusedWindow(VdexNativeBridge.SNAP_RIGHT); true }
-            PlasmaKeyboardShortcuts.Action.MAXIMIZE_FOCUSED -> { snapFocusedWindow(VdexNativeBridge.SNAP_MAXIMIZE); true }
-            PlasmaKeyboardShortcuts.Action.MINIMIZE_FOCUSED -> { launchBackdropActivity(); true }
+            PlasmaKeyboardShortcuts.Action.MAXIMIZE_FOCUSED -> { toggleMaximizeFocusedWindow(); true }
+            PlasmaKeyboardShortcuts.Action.MINIMIZE_FOCUSED -> { minimizeFocusedWindow(); true }
             PlasmaKeyboardShortcuts.Action.CLOSE_FOCUSED -> { closeFocusedWindow(); true }
         }
     }
 
     override fun onWindowsChanged() {
-        if (running) syncTasksAsync()
+        if (!running) return
+        handler.removeCallbacks(debouncedTaskSync)
+        handler.postDelayed(debouncedTaskSync, TASK_SYNC_DEBOUNCE_MS)
     }
 
     override fun onDisplayResized(newWidth: Int, newHeight: Int) {
@@ -232,12 +292,21 @@ internal class RootPlasmaShell(
             val dockTop = (height - state.dockHeightPx).coerceAtLeast(state.topBarHeightPx)
             layer.show(it, Rect(0, dockTop, width, height), focusable = false, title = "VdexRootDock")
         }
-        popupView?.let { layer.show(it, Rect(0, 0, width, height), focusable = true, title = "VdexRootPopup") }
+        popupView?.let { layer.show(it, Rect(0, 0, width, height), focusable = true, watchOutside = true, title = "VdexRootPopup") }
+        val newWork = currentWorkArea()
+        val currentWins = state.windows
+        wmExecutor.execute {
+            windowController.clampAllToWorkArea(currentWins, newWork)
+            syncTasksBlocking()
+        }
     }
 
     override fun reloadSettings() {
         refreshTopBarSystemState()
     }
+
+    private fun currentWorkArea(): Rect =
+        RootWorkspaceGeometry.workArea(width, height, state.topBarHeightPx, state.dockHeightPx)
 
     private fun launchBackdropActivity() {
         val intent = Intent(service, RootPlasmaActivity::class.java).apply {
@@ -247,16 +316,192 @@ internal class RootPlasmaShell(
         }
         runCatching {
             val opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
-            // Keep wallpaper backdrop full-screen even when display windowing mode is freeform (5).
             runCatching {
                 ActivityOptions::class.java
                     .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-                    .invoke(opts, 1)
+                    .invoke(opts, RootWindowController.WINDOWING_MODE_FULLSCREEN)
             }
             service.startActivity(intent, opts.toBundle())
         }.onFailure {
             Log.w(TAG, "failed launching RootPlasmaActivity backdrop: ${it.message}")
         }
+    }
+
+    private fun syncTitlebarOverlays(windows: List<RootPlasmaWindow>) {
+        val visibleById = HashMap<Int, RootPlasmaWindow>(windows.size)
+        for (w in windows) {
+            if (!w.minimized && (w.right - w.left) >= 160 && (w.bottom - w.top) >= 120) {
+                visibleById[w.taskId] = w
+            }
+        }
+
+        // Remove overlays for closed or minimized windows.
+        val staleIds = titlebarViews.keys.filter { !visibleById.containsKey(it) }
+        for (id in staleIds) {
+            titlebarViews.remove(id)?.let { layer.hide(it) }
+            titlebarStates.remove(id)
+        }
+
+        for ((taskId, win) in visibleById) {
+            val barRect = Rect(
+                win.left.coerceIn(0, (width - 160).coerceAtLeast(0)),
+                win.top.coerceIn(state.topBarHeightPx, (height - state.dockHeightPx - titlebarHeightPx).coerceAtLeast(state.topBarHeightPx)),
+                win.right.coerceIn(160, width),
+                (win.top + titlebarHeightPx).coerceIn(state.topBarHeightPx + titlebarHeightPx, height),
+            )
+            val existingState = titlebarStates[taskId]
+            val existingView = titlebarViews[taskId]
+            if (existingState != null && existingView != null) {
+                if (existingState.value != win) {
+                    existingState.value = win
+                }
+                if (dragTaskId != taskId) {
+                    layer.show(existingView, barRect, focusable = false, title = "VdexRootTitle_$taskId")
+                }
+            } else {
+                val winState = mutableStateOf(win)
+                titlebarStates[taskId] = winState
+                val view = buildOverlayComposeView {
+                    val current = winState.value
+                    RootWindowTitlebar(
+                        window = current,
+                        onFocus = {
+                            wmExecutor.execute {
+                                windowController.focusTask(current.taskId)
+                                syncTasksBlocking()
+                            }
+                        },
+                        onDragStart = { beginWindowDrag(current) },
+                        onDragDelta = { dx, dy -> stepWindowDrag(dx, dy) },
+                        onDragEnd = { finishWindowDrag() },
+                        onContextMenu = {
+                            openWindowContextMenu(current)
+                        },
+                        onMinimize = {
+                            wmExecutor.execute {
+                                val ok = windowController.minimizeTask(
+                                    current.taskId,
+                                    Rect(current.left, current.top, current.right, current.bottom),
+                                )
+                                if (!ok) {
+                                    handler.post { launchBackdropActivity() }
+                                }
+                                syncTasksBlocking()
+                            }
+                        },
+                        onToggleMaximize = {
+                            val work = currentWorkArea()
+                            wmExecutor.execute {
+                                windowController.toggleMaximize(
+                                    current.taskId,
+                                    Rect(current.left, current.top, current.right, current.bottom),
+                                    work,
+                                )
+                                syncTasksBlocking()
+                            }
+                        },
+                        onClose = {
+                            wmExecutor.execute {
+                                windowController.closeTask(current.taskId)
+                                syncTasksBlocking()
+                            }
+                        },
+                    )
+                }
+                titlebarViews[taskId] = view
+                layer.show(view, barRect, focusable = false, title = "VdexRootTitle_$taskId")
+                SystemUiCuller.applyImmersiveChrome(view)
+            }
+        }
+    }
+
+    private fun clearTitlebarOverlays() {
+        titlebarViews.values.forEach { layer.hide(it) }
+        titlebarViews.clear()
+        titlebarStates.clear()
+    }
+
+    private fun beginWindowDrag(win: RootPlasmaWindow) {
+        dragTaskId = win.taskId
+        dragStartBounds.set(win.left, win.top, win.right, win.bottom)
+        dragAccumDx = 0
+        dragAccumDy = 0
+        interaction.draggedTaskId = win.taskId
+        interaction.activeSnapZone = VdexNativeBridge.SNAP_NONE
+    }
+
+    private fun stepWindowDrag(dx: Int, dy: Int) {
+        val tid = dragTaskId
+        if (tid < 0) return
+        dragAccumDx += dx
+        dragAccumDy += dy
+        val work = currentWorkArea()
+        val moved = RootWorkspaceGeometry.clampDragBounds(dragStartBounds, dragAccumDx, dragAccumDy, work)
+        val ptrX = (moved.left + moved.right) / 2
+        val ptrY = moved.top
+        val zone = VdexNativeBridge.hitTestSnapZone(ptrX, ptrY, work.left, work.top, work.right, work.bottom, layer.dp(24))
+        if (zone != interaction.activeSnapZone) {
+            interaction.activeSnapZone = zone
+            updateSnapPreview(zone, work)
+        }
+
+        titlebarViews[tid]?.let { view ->
+            layer.show(
+                view,
+                Rect(moved.left, moved.top, moved.right, moved.top + titlebarHeightPx),
+                focusable = false,
+                title = "VdexRootTitle_$tid",
+            )
+        }
+
+        // Throttle live WM resize transactions (~30Hz during active drag) to avoid flooding Binder.
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastResizeDispatchMs >= 32L) {
+            lastResizeDispatchMs = now
+            val snapshotRect = Rect(moved)
+            wmExecutor.execute { windowController.resizeTask(tid, snapshotRect) }
+        }
+    }
+
+    private fun finishWindowDrag() {
+        val tid = dragTaskId
+        if (tid < 0) return
+        val work = currentWorkArea()
+        val zone = interaction.activeSnapZone
+        val startCopy = Rect(dragStartBounds)
+        val moved = RootWorkspaceGeometry.clampDragBounds(startCopy, dragAccumDx, dragAccumDy, work)
+
+        dragTaskId = -1
+        dragAccumDx = 0
+        dragAccumDy = 0
+        interaction.resetDrag()
+        hideSnapPreview()
+
+        wmExecutor.execute {
+            if (zone != VdexNativeBridge.SNAP_NONE) {
+                windowController.snapTask(tid, startCopy, work, zone)
+            } else {
+                windowController.resizeTask(tid, moved)
+                windowController.focusTask(tid)
+            }
+            syncTasksBlocking()
+        }
+    }
+
+    private fun updateSnapPreview(snapZone: Int, workArea: Rect) {
+        val previewRect = RootWorkspaceGeometry.snapBounds(workArea, snapZone)
+        if (previewRect == null) {
+            hideSnapPreview()
+            return
+        }
+        val view = snapPreviewView ?: buildOverlayComposeView { RootSnapPreviewBox() }.also {
+            snapPreviewView = it
+        }
+        layer.show(view, previewRect, touchable = false, focusable = false, title = "VdexRootSnapPreview")
+    }
+
+    private fun hideSnapPreview() {
+        snapPreviewView?.let { layer.hide(it) }
     }
 
     private fun toggleLauncher() {
@@ -284,6 +529,19 @@ internal class RootPlasmaShell(
         syncPopupOverlay()
     }
 
+    private fun openWindowContextMenu(win: RootPlasmaWindow) {
+        state = state.copy(
+            launcherOpen = false,
+            qsOpen = false,
+            contextMenu = RootPlasmaContextMenuState(
+                title = win.label,
+                packageName = win.packageName,
+                taskId = win.taskId,
+            ),
+        )
+        syncPopupOverlay()
+    }
+
     private fun handleDockMiddleClick(entry: RootPlasmaAppEntry) {
         if (entry.runningTaskId >= 0) {
             wmExecutor.execute {
@@ -298,7 +556,9 @@ internal class RootPlasmaShell(
     private fun handleContextMenuAction(action: String) {
         val menu = state.contextMenu ?: return
         dismissPopups()
-        val work = RootWorkspaceGeometry.workArea(width, height, state.topBarHeightPx, state.dockHeightPx)
+        val work = currentWorkArea()
+        val curWin = state.windows.firstOrNull { it.taskId == menu.taskId }
+        val curBounds = curWin?.let { Rect(it.left, it.top, it.right, it.bottom) } ?: Rect()
         wmExecutor.execute {
             when (action) {
                 "open" -> {
@@ -308,18 +568,8 @@ internal class RootPlasmaShell(
                         windowController.launchApp(menu.packageName, work, state.windows.size)
                     }
                 }
-                "snap_left" -> {
-                    RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_LEFT)?.let { bounds ->
-                        windowController.resizeTask(menu.taskId, bounds)
-                        windowController.focusTask(menu.taskId)
-                    }
-                }
-                "snap_right" -> {
-                    RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_RIGHT)?.let { bounds ->
-                        windowController.resizeTask(menu.taskId, bounds)
-                        windowController.focusTask(menu.taskId)
-                    }
-                }
+                "snap_left" -> windowController.snapTask(menu.taskId, curBounds, work, VdexNativeBridge.SNAP_LEFT)
+                "snap_right" -> windowController.snapTask(menu.taskId, curBounds, work, VdexNativeBridge.SNAP_RIGHT)
                 "close" -> windowController.closeTask(menu.taskId)
             }
             syncTasksBlocking()
@@ -340,11 +590,30 @@ internal class RootPlasmaShell(
 
     private fun snapFocusedWindow(snapZone: Int) {
         val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
-        val work = RootWorkspaceGeometry.workArea(width, height, state.topBarHeightPx, state.dockHeightPx)
-        val bounds = RootWorkspaceGeometry.snapBounds(work, snapZone) ?: return
+        val work = currentWorkArea()
+        val curBounds = Rect(focused.left, focused.top, focused.right, focused.bottom)
         wmExecutor.execute {
-            windowController.resizeTask(focused.taskId, bounds)
-            windowController.focusTask(focused.taskId)
+            windowController.snapTask(focused.taskId, curBounds, work, snapZone)
+            syncTasksBlocking()
+        }
+    }
+
+    private fun toggleMaximizeFocusedWindow() {
+        val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
+        val work = currentWorkArea()
+        val curBounds = Rect(focused.left, focused.top, focused.right, focused.bottom)
+        wmExecutor.execute {
+            windowController.toggleMaximize(focused.taskId, curBounds, work)
+            syncTasksBlocking()
+        }
+    }
+
+    private fun minimizeFocusedWindow() {
+        val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
+        val curBounds = Rect(focused.left, focused.top, focused.right, focused.bottom)
+        wmExecutor.execute {
+            val ok = windowController.minimizeTask(focused.taskId, curBounds)
+            if (!ok) handler.post { launchBackdropActivity() }
             syncTasksBlocking()
         }
     }
@@ -420,7 +689,7 @@ internal class RootPlasmaShell(
     }
 
     private fun handleDockClick(entry: RootPlasmaAppEntry) {
-        val work = RootWorkspaceGeometry.workArea(width, height, state.topBarHeightPx, state.dockHeightPx)
+        val work = currentWorkArea()
         val cascadeIdx = state.windows.size
         wmExecutor.execute {
             if (entry.runningTaskId >= 0) {
@@ -448,11 +717,12 @@ internal class RootPlasmaShell(
     }
 
     private fun syncTasksBlocking() {
-        val tasks = runCatching { windowController.queryTasks(service.packageName) }.getOrDefault(emptyList())
+        val work = currentWorkArea()
+        val tasks = runCatching { windowController.queryTasks(service.packageName, work) }.getOrDefault(emptyList())
         handler.post {
             if (!running) return@post
             val activeTitle = tasks.firstOrNull { it.focused }?.label
-                ?: tasks.firstOrNull()?.label
+                ?: tasks.firstOrNull { !it.minimized }?.label
                 ?: "Desktop"
             val baseDock = if (state.allApps.isNotEmpty()) state.allApps.take(6) else state.dockApps
             val mergedDock = mergeDockApps(baseDock, tasks)
@@ -468,6 +738,7 @@ internal class RootPlasmaShell(
                     ),
                 )
             }
+            syncTitlebarOverlays(tasks)
         }
     }
 
