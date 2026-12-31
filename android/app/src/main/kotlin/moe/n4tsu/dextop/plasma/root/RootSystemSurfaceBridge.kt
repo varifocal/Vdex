@@ -26,6 +26,10 @@ internal class RootSystemSurfaceBridge(
     @Volatile
     private var cachedOemTiles: List<PlasmaSystemControls.OemQsTile> = emptyList()
 
+    private val cachedTimeFormat: java.text.DateFormat by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        DateFormat.getTimeFormat(context.applicationContext)
+    }
+
     data class SystemSnapshot(
         val wifiConnected: Boolean,
         val wifiSsid: String,
@@ -213,9 +217,12 @@ internal class RootSystemSurfaceBridge(
     }
 
     fun readNotifications(): List<RootNotificationItem> {
-        val fmt = DateFormat.getTimeFormat(context)
-        return NotificationCenter.all().map { n ->
-            toRootNotification(n, fmt.format(Date(n.time)))
+        val list = NotificationCenter.all()
+        if (list.isEmpty()) return emptyList()
+        return synchronized(cachedTimeFormat) {
+            list.map { n ->
+                toRootNotification(n, cachedTimeFormat.format(Date(n.time)))
+            }
         }
     }
 

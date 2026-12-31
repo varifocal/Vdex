@@ -17,6 +17,7 @@ import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import moe.n4tsu.dextop.plasma.DextopNotification
@@ -61,6 +62,10 @@ class RootPlasmaActivity : ComponentActivity() {
     private var systemBridge: RootSystemSurfaceBridge? = null
     private var metricsThread: HandlerThread? = null
     private var running = false
+    private val dateFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+    private val timeFormat: java.text.DateFormat by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        DateFormat.getTimeFormat(applicationContext)
+    }
 
     private val hideVolumeOsd = Runnable {
         if (shellState.volumeOsd.visible) {
@@ -144,17 +149,14 @@ class RootPlasmaActivity : ComponentActivity() {
         setContentView(
             ComposeView(this).apply {
                 setContent {
-                    RootPlasmaDesktopHost(
-                        state = shellState,
-                        interaction = interaction,
-                        showChrome = !backdropOnly,
-                        onToggleLauncher = { togglePanel(RootPlasmaPanel.LAUNCHER) },
-                        onToggleNotifications = { togglePanel(RootPlasmaPanel.NOTIFICATIONS) },
-                        onToggleQs = { togglePanel(RootPlasmaPanel.QUICK_SETTINGS) },
-                        onTogglePowerMenu = { togglePanel(RootPlasmaPanel.POWER_MENU) },
-                        onShowDesktop = { dismissAllPanels() },
-                        onAppClick = { entry -> launchOrFocus(entry) },
-                        onAppContextMenu = { entry ->
+                    val onToggleLauncher = remember { { togglePanel(RootPlasmaPanel.LAUNCHER) } }
+                    val onToggleNotifications = remember { { togglePanel(RootPlasmaPanel.NOTIFICATIONS) } }
+                    val onToggleQs = remember { { togglePanel(RootPlasmaPanel.QUICK_SETTINGS) } }
+                    val onTogglePowerMenu = remember { { togglePanel(RootPlasmaPanel.POWER_MENU) } }
+                    val onShowDesktop = remember { { dismissAllPanels() } }
+                    val onAppClick = remember { { entry: RootPlasmaAppEntry -> launchOrFocus(entry) } }
+                    val onAppContextMenu = remember {
+                        { entry: RootPlasmaAppEntry ->
                             shellState = shellState.copy(
                                 activePanel = RootPlasmaPanel.NONE,
                                 contextMenu = RootPlasmaContextMenuState(
@@ -164,15 +166,19 @@ class RootPlasmaActivity : ComponentActivity() {
                                     pinned = pinnedPackages.contains(entry.packageName),
                                 ),
                             )
-                        },
-                        onAppMiddleClick = { entry ->
+                        }
+                    }
+                    val onAppMiddleClick = remember {
+                        { entry: RootPlasmaAppEntry ->
                             if (entry.runningTaskId >= 0) {
                                 bgExecutor.execute { wmCtrl.closeTask(entry.runningTaskId) }
                             } else {
                                 launchOrFocus(entry)
                             }
-                        },
-                        onDesktopContextMenu = { x, y ->
+                        }
+                    }
+                    val onDesktopContextMenu = remember {
+                        { x: Float, y: Float ->
                             shellState = shellState.copy(
                                 activePanel = RootPlasmaPanel.NONE,
                                 contextMenu = RootPlasmaContextMenuState(
@@ -181,60 +187,115 @@ class RootPlasmaActivity : ComponentActivity() {
                                     anchorY = y.toInt(),
                                 ),
                             )
-                        },
-                        onContextMenuAction = { action -> handleContextMenuAction(action) },
-                        onLauncherQueryChange = { q -> shellState = shellState.copy(launcherQuery = q) },
-                        onLauncherFilterChange = { runningOnly ->
-                            shellState = shellState.copy(launcherFilterRunningOnly = runningOnly)
-                        },
-                        onLaunchApp = { entry ->
+                        }
+                    }
+                    val onContextMenuAction = remember { { action: String -> handleContextMenuAction(action) } }
+                    val onLauncherQueryChange = remember { { q: String -> shellState = shellState.copy(launcherQuery = q) } }
+                    val onLauncherFilterChange = remember {
+                        { runningOnly: Boolean -> shellState = shellState.copy(launcherFilterRunningOnly = runningOnly) }
+                    }
+                    val onLaunchApp = remember {
+                        { entry: RootPlasmaAppEntry ->
                             shellState = shellState.copy(
                                 activePanel = RootPlasmaPanel.NONE,
                                 launcherQuery = "",
                                 contextMenu = null,
                             )
                             launchOrFocus(entry)
-                        },
-                        onPinToggle = { entry -> togglePinPackage(entry.packageName) },
-                        onToggleQsTile = { tile -> handleToggleQsTile(tile) },
-                        onBrightnessChange = { lvl ->
+                        }
+                    }
+                    val onPinToggle = remember { { entry: RootPlasmaAppEntry -> togglePinPackage(entry.packageName) } }
+                    val onToggleQsTile = remember { { tile: RootQsTileState -> handleToggleQsTile(tile) } }
+                    val onBrightnessChange = remember {
+                        { lvl: Float ->
                             shellState = shellState.copy(qs = shellState.qs.copy(brightness = lvl))
                             bgExecutor.execute { sysBridge.setBrightness(lvl) }
-                        },
-                        onVolumeChange = { stream, lvl ->
+                        }
+                    }
+                    val onVolumeChange = remember {
+                        { stream: Int, lvl: Float ->
                             updateLocalVolume(stream, lvl)
                             bgExecutor.execute { sysBridge.setVolume(stream, lvl) }
-                        },
-                        onMediaKey = { code -> bgExecutor.execute { sysBridge.sendMediaKey(code) } },
-                        onScreenshot = {
+                        }
+                    }
+                    val onMediaKey = remember { { code: Int -> bgExecutor.execute { sysBridge.sendMediaKey(code) } } }
+                    val onScreenshot = remember {
+                        {
                             dismissAllPanels()
                             bgExecutor.execute { sysBridge.takeScreenshot(targetDisplayId) }
-                        },
-                        onToggleRecord = {
+                        }
+                    }
+                    val onToggleRecord = remember {
+                        {
                             bgExecutor.execute {
                                 sysBridge.toggleScreenRecord()
                                 refreshSystemSnapshotAsync()
                             }
-                        },
-                        onDismissNotification = { key ->
-                            bgExecutor.execute { sysBridge.dismissNotification(key) }
-                            refreshNotifications()
-                        },
-                        onClearAllNotifications = {
-                            bgExecutor.execute { sysBridge.clearAllNotifications() }
-                            refreshNotifications()
-                        },
-                        onDismissHeadsUp = { shellState = shellState.copy(headsUp = null) },
-                        onLockScreen = {
+                        }
+                    }
+                    val onDismissNotification = remember {
+                        { key: String ->
+                            bgExecutor.execute {
+                                sysBridge.dismissNotification(key)
+                                refreshNotifications()
+                            }
+                        }
+                    }
+                    val onClearAllNotifications = remember {
+                        {
+                            bgExecutor.execute {
+                                sysBridge.clearAllNotifications()
+                                refreshNotifications()
+                            }
+                        }
+                    }
+                    val onDismissHeadsUp = remember { { shellState = shellState.copy(headsUp = null) } }
+                    val onLockScreen = remember {
+                        {
                             dismissAllPanels()
                             bgExecutor.execute { sysBridge.lockScreen() }
-                        },
-                        onReboot = { recovery ->
+                        }
+                    }
+                    val onReboot = remember {
+                        { recovery: Boolean ->
                             dismissAllPanels()
                             bgExecutor.execute { sysBridge.rebootDevice(recovery) }
-                        },
-                        onDismissOverlays = { dismissAllPanels() },
-                        onExitSession = { finish() },
+                        }
+                    }
+                    val onDismissOverlays = remember { { dismissAllPanels() } }
+                    val onExitSession = remember { { finish() } }
+
+                    RootPlasmaDesktopHost(
+                        state = shellState,
+                        interaction = interaction,
+                        showChrome = !backdropOnly,
+                        onToggleLauncher = onToggleLauncher,
+                        onToggleNotifications = onToggleNotifications,
+                        onToggleQs = onToggleQs,
+                        onTogglePowerMenu = onTogglePowerMenu,
+                        onShowDesktop = onShowDesktop,
+                        onAppClick = onAppClick,
+                        onAppContextMenu = onAppContextMenu,
+                        onAppMiddleClick = onAppMiddleClick,
+                        onDesktopContextMenu = onDesktopContextMenu,
+                        onContextMenuAction = onContextMenuAction,
+                        onLauncherQueryChange = onLauncherQueryChange,
+                        onLauncherFilterChange = onLauncherFilterChange,
+                        onLaunchApp = onLaunchApp,
+                        onPinToggle = onPinToggle,
+                        onToggleQsTile = onToggleQsTile,
+                        onBrightnessChange = onBrightnessChange,
+                        onVolumeChange = onVolumeChange,
+                        onMediaKey = onMediaKey,
+                        onScreenshot = onScreenshot,
+                        onToggleRecord = onToggleRecord,
+                        onDismissNotification = onDismissNotification,
+                        onClearAllNotifications = onClearAllNotifications,
+                        onDismissHeadsUp = onDismissHeadsUp,
+                        onLockScreen = onLockScreen,
+                        onReboot = onReboot,
+                        onDismissOverlays = onDismissOverlays,
+                        onExitSession = onExitSession,
                     )
                 }
             }
@@ -413,11 +474,18 @@ class RootPlasmaActivity : ComponentActivity() {
 
     private fun refreshNotifications() {
         val sysBridge = systemBridge ?: return
-        val list = sysBridge.readNotifications()
-        shellState = shellState.copy(
-            notifications = list,
-            topBar = shellState.topBar.copy(notificationCount = list.size),
-        )
+        bgExecutor.execute {
+            val list = sysBridge.readNotifications()
+            mainHandler.post {
+                if (isDestroyed) return@post
+                if (shellState.notifications != list || shellState.topBar.notificationCount != list.size) {
+                    shellState = shellState.copy(
+                        notifications = list,
+                        topBar = shellState.topBar.copy(notificationCount = list.size),
+                    )
+                }
+            }
+        }
     }
 
     private fun togglePinPackage(packageName: String) {
@@ -513,29 +581,34 @@ class RootPlasmaActivity : ComponentActivity() {
     }
 
     private fun refreshStatusBar() {
-        val now = Date()
-        val clock = DateFormat.getTimeFormat(this).format(now)
-        val date = SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(now)
-        val batteryIntent = runCatching {
-            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull()
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
-        val pct = if (level >= 0) (level * 100) / scale else 100
-        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL
+        bgExecutor.execute {
+            val now = Date()
+            val clock = synchronized(timeFormat) { timeFormat.format(now) }
+            val date = synchronized(dateFormat) { dateFormat.format(now) }
+            val batteryIntent = runCatching {
+                applicationContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+            val pct = if (level >= 0) (level * 100) / scale else 100
+            val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
 
-        val cur = shellState.topBar
-        if (cur.clockText != clock || cur.dateText != date || cur.batteryPct != pct || cur.charging != charging) {
-            shellState = shellState.copy(
-                topBar = cur.copy(
-                    clockText = clock,
-                    dateText = date,
-                    batteryPct = pct,
-                    charging = charging,
-                )
-            )
+            mainHandler.post {
+                if (isDestroyed) return@post
+                val cur = shellState.topBar
+                if (cur.clockText != clock || cur.dateText != date || cur.batteryPct != pct || cur.charging != charging) {
+                    shellState = shellState.copy(
+                        topBar = cur.copy(
+                            clockText = clock,
+                            dateText = date,
+                            batteryPct = pct,
+                            charging = charging,
+                        )
+                    )
+                }
+            }
         }
     }
 }

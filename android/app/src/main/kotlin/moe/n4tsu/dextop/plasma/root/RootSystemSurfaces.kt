@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,13 +29,13 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,7 +68,10 @@ internal fun RootPlasmaQsPanel(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scrollState = rememberScrollState()
+    var showAllStreams by remember { mutableStateOf(false) }
+    val corePairs = remember(qs.tiles) { qs.tiles.chunked(2) }
+    val oemPairs = remember(qs.oemTiles) { qs.oemTiles.chunked(2) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -79,10 +83,11 @@ internal fun RootPlasmaQsPanel(
             ),
         contentAlignment = Alignment.TopEnd,
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .padding(top = metrics.topBarHeight + 8.dp, end = 12.dp, bottom = metrics.dockHeight + 8.dp)
                 .width(metrics.qsWidth)
+                .graphicsLayer {}
                 .clip(PanelOuterShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, PanelOuterShape)
@@ -90,198 +95,197 @@ internal fun RootPlasmaQsPanel(
                     key = "qs_panel_body",
                     cursor = PointerIcon.Default,
                     onPrimaryClick = {},
-                )
-                .verticalScroll(scrollState)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                ),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = "Quick Settings",
-                        color = tokens.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "${topBar.dateText}  ·  ${topBar.batteryPct}%${if (topBar.charging) " charging" else ""}",
-                        color = tokens.textSecondary,
-                        fontSize = 12.sp,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    QsActionChip(
-                        idKey = "qs_power_btn",
-                        label = "Power",
-                        tokens = tokens,
-                        onClick = onOpenPowerMenu,
-                    )
-                    QsActionChip(
-                        idKey = "qs_exit_btn",
-                        label = "Exit",
-                        destructive = true,
-                        tokens = tokens,
-                        onClick = onExitSession,
-                    )
-                }
-            }
-
-            // Compact Brightness + Media sliders (expandable to Ring + Alarm) so QS tiles sit above the fold
-            var showAllStreams by remember { mutableStateOf(false) }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(CardShape)
-                    .background(tokens.cardBg)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
-                QsSliderRow("Bright", qs.brightness, tokens, onBrightnessChange)
+            item(key = "qs_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    QsSliderRow(
-                        label = "Media",
-                        value = qs.mediaVolume,
-                        tokens = tokens,
-                        onValueChange = { onVolumeChange(AudioManager.STREAM_MUSIC, it) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    QsActionChip(
-                        idKey = "qs_more_audio",
-                        label = if (showAllStreams) "Less" else "More",
-                        tokens = tokens,
-                        onClick = { showAllStreams = !showAllStreams },
-                    )
-                }
-                if (showAllStreams) {
-                    QsSliderRow(
-                        label = "Ring",
-                        value = qs.ringVolume,
-                        tokens = tokens,
-                        onValueChange = { onVolumeChange(AudioManager.STREAM_RING, it) },
-                    )
-                    QsSliderRow(
-                        label = "Alarm",
-                        value = qs.alarmVolume,
-                        tokens = tokens,
-                        onValueChange = { onVolumeChange(AudioManager.STREAM_ALARM, it) },
-                    )
+                    Column {
+                        Text(
+                            text = "Quick Settings",
+                            color = tokens.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${topBar.dateText}  ·  ${topBar.batteryPct}%${if (topBar.charging) " charging" else ""}",
+                            color = tokens.textSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        QsActionChip(
+                            idKey = "qs_power_btn",
+                            label = "Power",
+                            tokens = tokens,
+                            onClick = onOpenPowerMenu,
+                        )
+                        QsActionChip(
+                            idKey = "qs_exit_btn",
+                            label = "Exit",
+                            destructive = true,
+                            tokens = tokens,
+                            onClick = onExitSession,
+                        )
+                    }
                 }
             }
 
-            // Compact media playback controls when media metadata is available
-            if (qs.mediaTitle != null) {
-                Row(
+            item(key = "qs_sliders") {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CardShape)
                         .background(tokens.cardBg)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = qs.mediaTitle,
-                            color = tokens.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    QsSliderRow("Bright", qs.brightness, tokens, onBrightnessChange)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        QsSliderRow(
+                            label = "Media",
+                            value = qs.mediaVolume,
+                            tokens = tokens,
+                            onValueChange = { onVolumeChange(AudioManager.STREAM_MUSIC, it) },
+                            modifier = Modifier.weight(1f),
                         )
-                        if (!qs.mediaArtist.isNullOrBlank()) {
+                        QsActionChip(
+                            idKey = "qs_more_audio",
+                            label = if (showAllStreams) "Less" else "More",
+                            tokens = tokens,
+                            onClick = { showAllStreams = !showAllStreams },
+                        )
+                    }
+                    if (showAllStreams) {
+                        QsSliderRow(
+                            label = "Ring",
+                            value = qs.ringVolume,
+                            tokens = tokens,
+                            onValueChange = { onVolumeChange(AudioManager.STREAM_RING, it) },
+                        )
+                        QsSliderRow(
+                            label = "Alarm",
+                            value = qs.alarmVolume,
+                            tokens = tokens,
+                            onValueChange = { onVolumeChange(AudioManager.STREAM_ALARM, it) },
+                        )
+                    }
+                }
+            }
+
+            if (qs.mediaTitle != null) {
+                item(key = "qs_media") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CardShape)
+                            .background(tokens.cardBg)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = qs.mediaArtist,
-                                color = tokens.textSecondary,
-                                fontSize = 11.sp,
+                                text = qs.mediaTitle,
+                                color = tokens.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (!qs.mediaArtist.isNullOrBlank()) {
+                                Text(
+                                    text = qs.mediaArtist,
+                                    color = tokens.textSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        QsActionChip("media_prev", "Prev", tokens) { onMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
-                        QsActionChip("media_pp", if (qs.mediaPlaying) "Pause" else "Play", tokens) {
-                            onMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            QsActionChip("media_prev", "Prev", tokens) { onMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
+                            QsActionChip("media_pp", if (qs.mediaPlaying) "Pause" else "Play", tokens) {
+                                onMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                            }
+                            QsActionChip("media_next", "Next", tokens) { onMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
                         }
-                        QsActionChip("media_next", "Next", tokens) { onMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
                     }
                 }
             }
 
-            // Core 2-column AOSP QS tiles
-            QsTileTwoColumnGrid(
-                tiles = qs.tiles,
-                tokens = tokens,
-                onToggleTile = onToggleTile,
-            )
-
-            // Live-synced OEM / third-party tiles when discovered
-            if (qs.oemTiles.isNotEmpty()) {
-                Text(
-                    text = "Device Tiles",
-                    color = tokens.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(top = 2.dp, start = 4.dp),
-                )
-                QsTileTwoColumnGrid(
-                    tiles = qs.oemTiles,
-                    tokens = tokens,
-                    onToggleTile = onToggleTile,
-                )
+            items(items = corePairs, key = { pair -> "core_${pair[0].id}" }) { pair ->
+                QsTilePairRow(pair = pair, tokens = tokens, onToggleTile = onToggleTile)
             }
 
-            // Capture & recording footer
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(SmallPillShape)
-                        .background(tokens.cardBg)
-                        .plasmaUnifiedPointer(
-                            key = "qs_screenshot",
-                            cursor = PointerIcon.Hand,
-                            onPrimaryClick = onScreenshot,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
+            if (oemPairs.isNotEmpty()) {
+                item(key = "qs_oem_header") {
                     Text(
-                        text = "Screenshot",
-                        color = tokens.textPrimary,
+                        text = "Device Tiles",
+                        color = tokens.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 2.dp, start = 4.dp),
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(SmallPillShape)
-                        .background(if (qs.screenRecording) tokens.destructiveBg else tokens.cardBg)
-                        .plasmaUnifiedPointer(
-                            key = "qs_record",
-                            cursor = PointerIcon.Hand,
-                            onPrimaryClick = onToggleRecord,
-                        ),
-                    contentAlignment = Alignment.Center,
+                items(items = oemPairs, key = { pair -> "oem_${pair[0].id}" }) { pair ->
+                    QsTilePairRow(pair = pair, tokens = tokens, onToggleTile = onToggleTile)
+                }
+            }
+
+            item(key = "qs_footer") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = if (qs.screenRecording) "Stop Rec" else "Screen Record",
-                        color = if (qs.screenRecording) tokens.destructiveText else tokens.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(SmallPillShape)
+                            .background(tokens.cardBg)
+                            .plasmaUnifiedPointer(
+                                key = "qs_screenshot",
+                                cursor = PointerIcon.Hand,
+                                onPrimaryClick = onScreenshot,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Screenshot",
+                            color = tokens.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(SmallPillShape)
+                            .background(if (qs.screenRecording) tokens.destructiveBg else tokens.cardBg)
+                            .plasmaUnifiedPointer(
+                                key = "qs_record",
+                                cursor = PointerIcon.Hand,
+                                onPrimaryClick = onToggleRecord,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (qs.screenRecording) "Stop Rec" else "Screen Record",
+                            color = if (qs.screenRecording) tokens.destructiveText else tokens.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }
@@ -289,42 +293,34 @@ internal fun RootPlasmaQsPanel(
 }
 
 @Composable
-private fun QsTileTwoColumnGrid(
-    tiles: List<RootQsTileState>,
+private fun QsTilePairRow(
+    pair: List<RootQsTileState>,
     tokens: RootPlasmaTokens,
     onToggleTile: (RootQsTileState) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        var i = 0
-        while (i < tiles.size) {
-            val left = tiles[i]
-            val right = tiles.getOrNull(i + 1)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                key(left.id) {
-                    QsTilePill(
-                        tile = left,
-                        tokens = tokens,
-                        onClick = { onToggleTile(left) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (right != null) {
-                    key(right.id) {
-                        QsTilePill(
-                            tile = right,
-                            tokens = tokens,
-                            onClick = { onToggleTile(right) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-            i += 2
+    val left = pair[0]
+    val right = pair.getOrNull(1)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val onLeft = remember(left, onToggleTile) { { onToggleTile(left) } }
+        QsTilePill(
+            tile = left,
+            tokens = tokens,
+            onClick = onLeft,
+            modifier = Modifier.weight(1f),
+        )
+        if (right != null) {
+            val onRight = remember(right, onToggleTile) { { onToggleTile(right) } }
+            QsTilePill(
+                tile = right,
+                tokens = tokens,
+                onClick = onRight,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
@@ -488,6 +484,7 @@ internal fun RootNotificationPanel(
                 .padding(top = metrics.topBarHeight + 8.dp, bottom = metrics.dockHeight + 8.dp)
                 .width(metrics.notifWidth)
                 .heightIn(min = 200.dp, max = 460.dp)
+                .graphicsLayer {}
                 .clip(PanelOuterShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, PanelOuterShape)
@@ -747,6 +744,7 @@ internal fun RootPowerMenuSheet(
             modifier = Modifier
                 .padding(top = metrics.topBarHeight + 8.dp, bottom = metrics.dockHeight + 12.dp)
                 .width(metrics.powerWidth)
+                .graphicsLayer {}
                 .clip(PanelOuterShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, PanelOuterShape)

@@ -1,6 +1,7 @@
 package moe.n4tsu.dextop.plasma.root
 
 import android.app.ActivityOptions
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -9,6 +10,7 @@ import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.format.DateFormat
@@ -106,8 +108,14 @@ internal class RootPlasmaShell(
     private var width = displayWidth
     private var height = displayHeight
     private var running = false
+    private var screenAwake = true
+    private var screenReceiverRegistered = false
     private val titlebarHeightPx = layer.dp(32)
     private val pinnedPackages = LinkedHashSet<String>()
+    private val dateFormat = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+    private val timeFormat: java.text.DateFormat by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        DateFormat.getTimeFormat(service.applicationContext)
+    }
 
     private var state by mutableStateOf(
         RootPlasmaShellState(
@@ -172,7 +180,7 @@ internal class RootPlasmaShell(
 
     private val taskReconcileRunnable = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running || !screenAwake) return
             syncTasksAsync()
             val interval = if (windowController.hasLiveTaskStackListener) {
                 TASK_RECONCILE_LISTENER_MS
@@ -185,9 +193,29 @@ internal class RootPlasmaShell(
 
     private val clockRunnable = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running || !screenAwake) return
             refreshTopBarSystemState()
             handler.postDelayed(this, CLOCK_POLL_MS)
+        }
+    }
+
+    private val screenPowerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!running) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenAwake = false
+                    handler.removeCallbacks(taskReconcileRunnable)
+                    handler.removeCallbacks(clockRunnable)
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenAwake = true
+                    handler.removeCallbacks(taskReconcileRunnable)
+                    handler.removeCallbacks(clockRunnable)
+                    handler.post(clockRunnable)
+                    handler.post(taskReconcileRunnable)
+                }
+            }
         }
     }
 
@@ -221,12 +249,14 @@ internal class RootPlasmaShell(
         VdexNativeBridge.resetFrameStats()
 
         displayManager.registerDisplayListener(displayListener, handler)
+        registerScreenPowerReceiver()
         NotificationCenter.addListener(notifListener)
         NotificationCenter.addPopupListener(headsUpListener)
         launchBackdropActivity()
 
         topBarView = buildOverlayComposeView {
             val tokens = rememberRootPlasmaTokens(state.darkTheme)
+            val metrics = rememberRootAdaptiveMetrics()
             RootPlasmaTopBar(
                 state = state.topBar,
                 tokens = tokens,
@@ -234,6 +264,7 @@ internal class RootPlasmaShell(
                 onToggleNotifications = { togglePanel(RootPlasmaPanel.NOTIFICATIONS) },
                 onToggleQs = { togglePanel(RootPlasmaPanel.QUICK_SETTINGS) },
                 onTogglePowerMenu = { togglePanel(RootPlasmaPanel.POWER_MENU) },
+                compact = metrics.compact,
             )
         }.also { view ->
             layer.show(
@@ -289,6 +320,7 @@ internal class RootPlasmaShell(
     override fun stop(restoreWindows: Boolean) {
         if (!running) return
         running = false
+        unregisterScreenPowerReceiver()
         runCatching { displayManager.unregisterDisplayListener(displayListener) }
         NotificationCenter.removeListener(notifListener)
         NotificationCenter.removePopupListener(headsUpListener)
@@ -939,11 +971,18 @@ internal class RootPlasmaShell(
     }
 
     private fun refreshNotifications() {
-        val list = systemBridge.readNotifications()
-        state = state.copy(
-            notifications = list,
-            topBar = state.topBar.copy(notificationCount = list.size),
-        )
+        sysExecutor.execute {
+            val list = systemBridge.readNotifications()
+            handler.post {
+                if (!running) return@post
+                if (state.notifications != list || state.topBar.notificationCount != list.size) {
+                    state = state.copy(
+                        notifications = list,
+                        topBar = state.topBar.copy(notificationCount = list.size),
+                    )
+                }
+            }
+        }
     }
 
     private fun loadAppsAsync() {
@@ -1030,30 +1069,57 @@ internal class RootPlasmaShell(
     }
 
     private fun refreshTopBarSystemState() {
-        val now = Date()
-        val clock = DateFormat.getTimeFormat(service).format(now)
-        val date = SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(now)
-        val batteryIntent = runCatching {
-            service.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull()
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
-        val pct = if (level >= 0) (level * 100) / scale else 100
-        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL
+        sysExecutor.execute {
+            val now = Date()
+            val clock = synchronized(timeFormat) { timeFormat.format(now) }
+            val date = synchronized(dateFormat) { dateFormat.format(now) }
+            val batteryIntent = runCatching {
+                service.applicationContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+            val pct = if (level >= 0) (level * 100) / scale else 100
+            val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
 
-        val cur = state.topBar
-        if (cur.clockText != clock || cur.dateText != date || cur.batteryPct != pct || cur.charging != charging) {
-            state = state.copy(
-                topBar = cur.copy(
-                    clockText = clock,
-                    dateText = date,
-                    batteryPct = pct,
-                    charging = charging,
-                )
-            )
+            handler.post {
+                if (!running) return@post
+                val cur = state.topBar
+                if (cur.clockText != clock || cur.dateText != date || cur.batteryPct != pct || cur.charging != charging) {
+                    state = state.copy(
+                        topBar = cur.copy(
+                            clockText = clock,
+                            dateText = date,
+                            batteryPct = pct,
+                            charging = charging,
+                        )
+                    )
+                }
+            }
         }
+    }
+
+    private fun registerScreenPowerReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                service.applicationContext.registerReceiver(screenPowerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                service.applicationContext.registerReceiver(screenPowerReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenPowerReceiver() {
+        if (!screenReceiverRegistered) return
+        screenReceiverRegistered = false
+        runCatching { service.applicationContext.unregisterReceiver(screenPowerReceiver) }
     }
 
     private fun buildOverlayComposeView(content: @androidx.compose.runtime.Composable () -> Unit): ComposeView {

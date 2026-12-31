@@ -1,6 +1,5 @@
 package moe.n4tsu.dextop.plasma.root
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -35,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -82,12 +82,14 @@ internal fun RootPlasmaTopBar(
     onToggleNotifications: () -> Unit,
     onToggleQs: () -> Unit,
     onTogglePowerMenu: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(36.dp)
+            .graphicsLayer {}
             .background(tokens.barBg)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -116,14 +118,16 @@ internal fun RootPlasmaTopBar(
                     maxLines = 1,
                 )
             }
-            Text(
-                text = state.activeTitle,
-                color = tokens.textSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 220.dp),
-            )
+            if (!compact) {
+                Text(
+                    text = state.activeTitle,
+                    color = tokens.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 220.dp),
+                )
+            }
         }
 
         // Center clock + notification count + AOSP privacy indicators
@@ -246,27 +250,39 @@ internal fun RootPlasmaTopBar(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // Vector power glyph avoids missing-font tofu across OEM ROMs.
-                Canvas(modifier = Modifier.size(12.dp)) {
-                    val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                    val inset = 1.5.dp.toPx()
-                    drawArc(
-                        color = tokens.textPrimary,
-                        startAngle = -55f,
-                        sweepAngle = 290f,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                        style = stroke,
-                    )
-                    drawLine(
-                        color = tokens.textPrimary,
-                        start = Offset(size.width / 2f, 0.5.dp.toPx()),
-                        end = Offset(size.width / 2f, size.height * 0.48f),
-                        strokeWidth = 1.8.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                }
+                // Vector power glyph avoids missing-font tofu across OEM ROMs; geometry cached per size.
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .drawWithCache {
+                            val strokePx = 1.8.dp.toPx()
+                            val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            val inset = 1.5.dp.toPx()
+                            val arcTopLeft = Offset(inset, inset)
+                            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                            val lineStart = Offset(size.width / 2f, 0.5.dp.toPx())
+                            val lineEnd = Offset(size.width / 2f, size.height * 0.48f)
+                            val glyphColor = tokens.textPrimary
+                            onDrawBehind {
+                                drawArc(
+                                    color = glyphColor,
+                                    startAngle = -55f,
+                                    sweepAngle = 290f,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = stroke,
+                                )
+                                drawLine(
+                                    color = glyphColor,
+                                    start = lineStart,
+                                    end = lineEnd,
+                                    strokeWidth = strokePx,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        },
+                )
             }
         }
     }
@@ -295,6 +311,7 @@ internal fun RootPlasmaDock(
     ) {
         Row(
             modifier = Modifier
+                .graphicsLayer {}
                 .clip(DockContainerShape)
                 .background(tokens.dockBg)
                 .border(1.dp, tokens.border, DockContainerShape)
@@ -478,6 +495,7 @@ internal fun RootPlasmaLauncherSheet(
                 .widthIn(max = metrics.launcherMaxWidth)
                 .fillMaxWidth()
                 .height(metrics.launcherHeight)
+                .graphicsLayer {}
                 .clip(SheetShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, SheetShape)
@@ -549,6 +567,8 @@ internal fun RootPlasmaLauncherSheet(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 items(items = filtered, key = { it.packageName }) { app ->
+                    val onLaunchApp = remember(app, onLaunch) { { onLaunch(app) } }
+                    val onPinApp = remember(app, onPinToggle) { { _: Float, _: Float -> onPinToggle(app) } }
                     Box(
                         modifier = Modifier
                             .heightIn(min = 50.dp)
@@ -557,8 +577,8 @@ internal fun RootPlasmaLauncherSheet(
                             .plasmaUnifiedPointer(
                                 key = "launcher_${app.packageName}",
                                 cursor = PointerIcon.Hand,
-                                onPrimaryClick = { onLaunch(app) },
-                                onContextMenu = { _, _ -> onPinToggle(app) },
+                                onPrimaryClick = onLaunchApp,
+                                onContextMenu = onPinApp,
                             )
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         contentAlignment = Alignment.CenterStart,
@@ -772,6 +792,7 @@ internal fun RootPlasmaDesktopHost(
                 onToggleNotifications = onToggleNotifications,
                 onToggleQs = onToggleQs,
                 onTogglePowerMenu = onTogglePowerMenu,
+                compact = metrics.compact,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 

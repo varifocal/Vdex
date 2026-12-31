@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
@@ -176,10 +177,10 @@ internal object PlasmaWallpaperProvider {
             if (cropped !== decoded.first && !decoded.first.isRecycled) {
                 decoded.first.recycle()
             }
-            Triple(cropped, decoded.second, decoded.third)
+            Triple(promoteHardwareBitmap(cropped), decoded.second, decoded.third)
         } else {
             val gradient = renderMaterialYouFallback(appCtx, w, h)
-            Triple(gradient, Source.WALLPAPER_COLORS_GRADIENT, "WallpaperColors")
+            Triple(promoteHardwareBitmap(gradient), Source.WALLPAPER_COLORS_GRADIENT, "WallpaperColors")
         }
 
         val snapshot = WallpaperSnapshot(
@@ -211,7 +212,7 @@ internal object PlasmaWallpaperProvider {
         return sample.coerceAtLeast(1)
     }
 
-    /** Scales and center-crops [source] to exact [targetWidth] x [targetHeight]. */
+    /** Scales and center-crops [source] to exact [targetWidth] x [targetHeight] in one pass. */
     internal fun centerCropExact(source: Bitmap, targetWidth: Int, targetHeight: Int): Bitmap {
         if (source.width == targetWidth && source.height == targetHeight) return source
         val scale = maxOf(targetWidth / source.width.toFloat(), targetHeight / source.height.toFloat())
@@ -219,13 +220,26 @@ internal object PlasmaWallpaperProvider {
         val cropH = (targetHeight / scale).roundToInt().coerceIn(1, source.height)
         val left = ((source.width - cropW) / 2).coerceAtLeast(0)
         val top = ((source.height - cropH) / 2).coerceAtLeast(0)
-        val cut = Bitmap.createBitmap(source, left, top, cropW, cropH)
-        if (cut.width == targetWidth && cut.height == targetHeight) {
-            return cut
+        val out = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        canvas.drawBitmap(
+            source,
+            Rect(left, top, left + cropW, top + cropH),
+            Rect(0, 0, targetWidth, targetHeight),
+            paint,
+        )
+        return out
+    }
+
+    /** Moves immutable wallpaper bitmaps into GPU hardware memory on API 28+ to drop CPU heap copy. */
+    private fun promoteHardwareBitmap(bitmap: Bitmap): Bitmap {
+        if (Build.VERSION.SDK_INT < 28 || bitmap.config == Bitmap.Config.HARDWARE) return bitmap
+        val hw = runCatching { bitmap.copy(Bitmap.Config.HARDWARE, false) }.getOrNull() ?: return bitmap
+        if (hw !== bitmap && !bitmap.isRecycled) {
+            bitmap.recycle()
         }
-        val scaled = Bitmap.createScaledBitmap(cut, targetWidth, targetHeight, true)
-        if (scaled !== cut) cut.recycle()
-        return scaled
+        return hw
     }
 
     private fun decodeFileSampled(file: File, reqWidth: Int, reqHeight: Int): Bitmap? {
