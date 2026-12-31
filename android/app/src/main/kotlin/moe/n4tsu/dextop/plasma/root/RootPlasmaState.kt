@@ -36,15 +36,82 @@ internal data class RootPlasmaTopBarState(
     val batteryPct: Int = 100,
     val charging: Boolean = false,
     val wifiConnected: Boolean = true,
+    val wifiSsid: String = "",
+    val bluetoothOn: Boolean = false,
+    val dndActive: Boolean = false,
+    val airplaneOn: Boolean = false,
+    val micBlocked: Boolean = false,
+    val cameraBlocked: Boolean = false,
+    val notificationCount: Int = 0,
     val activeTitle: String = "Desktop",
     val openWindowCount: Int = 0,
 )
+
+@Immutable
+internal data class RootQsTileState(
+    val id: String,
+    val label: String,
+    val subtitle: String = "",
+    val active: Boolean = false,
+    val available: Boolean = true,
+    val oemComponent: String? = null,
+)
+
+@Immutable
+internal data class RootQsState(
+    val tiles: List<RootQsTileState> = emptyList(),
+    val oemTiles: List<RootQsTileState> = emptyList(),
+    val brightness: Float = 0.65f,
+    val mediaVolume: Float = 0.5f,
+    val ringVolume: Float = 0.5f,
+    val alarmVolume: Float = 0.7f,
+    val mediaTitle: String? = null,
+    val mediaArtist: String? = null,
+    val mediaPlaying: Boolean = false,
+    val screenRecording: Boolean = false,
+)
+
+@Immutable
+internal data class RootNotificationItem(
+    val key: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val timeText: String,
+    val clearable: Boolean = true,
+    val ongoing: Boolean = false,
+)
+
+@Immutable
+internal data class RootHeadsUpState(
+    val key: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+)
+
+@Immutable
+internal data class RootVolumeOsdState(
+    val visible: Boolean = false,
+    val streamLabel: String = "Media",
+    val level: Float = 0.5f,
+    val muted: Boolean = false,
+)
+
+internal enum class RootPlasmaPanel {
+    NONE,
+    LAUNCHER,
+    QUICK_SETTINGS,
+    NOTIFICATIONS,
+    POWER_MENU,
+}
 
 @Immutable
 internal data class RootPlasmaContextMenuState(
     val title: String,
     val packageName: String? = null,
     val taskId: Int = -1,
+    val pinned: Boolean = false,
     val anchorX: Int = 0,
     val anchorY: Int = 0,
 )
@@ -59,11 +126,24 @@ internal data class RootPlasmaShellState(
     val windows: List<RootPlasmaWindow> = emptyList(),
     val dockApps: List<RootPlasmaAppEntry> = emptyList(),
     val allApps: List<RootPlasmaAppEntry> = emptyList(),
-    val launcherOpen: Boolean = false,
-    val qsOpen: Boolean = false,
+    val activePanel: RootPlasmaPanel = RootPlasmaPanel.NONE,
+    val launcherQuery: String = "",
+    val launcherFilterRunningOnly: Boolean = false,
     val contextMenu: RootPlasmaContextMenuState? = null,
     val topBar: RootPlasmaTopBarState = RootPlasmaTopBarState(),
-)
+    val qs: RootQsState = RootQsState(),
+    val notifications: List<RootNotificationItem> = emptyList(),
+    val headsUp: RootHeadsUpState? = null,
+    val volumeOsd: RootVolumeOsdState = RootVolumeOsdState(),
+    val darkTheme: Boolean = true,
+    val dockAutoHide: Boolean = false,
+) {
+    val launcherOpen: Boolean get() = activePanel == RootPlasmaPanel.LAUNCHER
+    val qsOpen: Boolean get() = activePanel == RootPlasmaPanel.QUICK_SETTINGS
+    val notificationsOpen: Boolean get() = activePanel == RootPlasmaPanel.NOTIFICATIONS
+    val powerMenuOpen: Boolean get() = activePanel == RootPlasmaPanel.POWER_MENU
+    val hasAnyPopup: Boolean get() = activePanel != RootPlasmaPanel.NONE || contextMenu != null
+}
 
 /**
  * Isolated high-frequency drag/hover state. Read inside `Modifier.offset { ... }` or
