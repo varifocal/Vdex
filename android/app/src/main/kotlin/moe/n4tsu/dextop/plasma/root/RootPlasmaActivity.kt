@@ -2,6 +2,7 @@ package moe.n4tsu.dextop.plasma.root
 
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import moe.n4tsu.dextop.plasma.DextopNotification
+import moe.n4tsu.dextop.plasma.NotificationCenter
 import moe.n4tsu.dextop.plasma.SystemUiCuller
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -27,10 +30,9 @@ import java.util.concurrent.Executors
 /**
  * Zero-mirroring Root Plasma desktop host Activity.
  *
- * When started by [RootPlasmaShell] with [EXTRA_BACKDROP_ONLY]=true, renders only
- * Plasma's native wallpaper behind freeform Android apps while [RootPlasmaShell]
- * floats Top Bar and Dock overlays above apps. When started standalone (e.g., offscreen
- * verification), hosts the full Root Plasma desktop directly on the assigned display.
+ * Renders the full-screen native wallpaper backdrop when hosted behind [RootPlasmaShell]
+ * overlays (`EXTRA_BACKDROP_ONLY = true`), or hosts the complete AOSP SystemUI replacement
+ * suite (Top Bar, Dock, Launcher, QS, Notifications, Power Menu, Volume OSD) standalone.
  */
 class RootPlasmaActivity : ComponentActivity() {
     companion object {
@@ -38,6 +40,8 @@ class RootPlasmaActivity : ComponentActivity() {
         const val EXTRA_BACKDROP_ONLY = "vdex_backdrop_only"
         const val EXTRA_TARGET_DISPLAY_ID = "vdex_target_display_id"
         const val EXTRA_LAUNCH_APPS = "vdex_launch_apps"
+        const val EXTRA_INITIAL_PANEL = "vdex_initial_panel"
+        const val EXTRA_LIGHT_THEME = "vdex_light_theme"
 
         @Volatile
         internal var activeInstance: RootPlasmaActivity? = null
@@ -50,11 +54,44 @@ class RootPlasmaActivity : ComponentActivity() {
 
     private var shellState by mutableStateOf(RootPlasmaShellState())
     private val interaction = RootPlasmaInteractionState()
+    private val pinnedPackages = LinkedHashSet<String>()
     private var backdropOnly = false
     private var targetDisplayId = Display.DEFAULT_DISPLAY
     private var controller: RootWindowController? = null
+    private var systemBridge: RootSystemSurfaceBridge? = null
     private var metricsThread: HandlerThread? = null
     private var running = false
+
+    private val hideVolumeOsd = Runnable {
+        if (shellState.volumeOsd.visible) {
+            shellState = shellState.copy(volumeOsd = shellState.volumeOsd.copy(visible = false))
+        }
+    }
+    private val hideHeadsUp = Runnable {
+        if (shellState.headsUp != null) {
+            shellState = shellState.copy(headsUp = null)
+        }
+    }
+
+    private val notifListener: () -> Unit = {
+        mainHandler.post { if (running && !backdropOnly) refreshNotifications() }
+    }
+    private val headsUpListener: (DextopNotification) -> Unit = { item ->
+        mainHandler.post {
+            if (running && !backdropOnly && !shellState.notificationsOpen) {
+                shellState = shellState.copy(
+                    headsUp = RootHeadsUpState(
+                        key = item.key,
+                        appName = item.app.ifBlank { item.owner.substringAfterLast('.') },
+                        title = item.title.ifBlank { item.app },
+                        text = item.text,
+                    )
+                )
+                mainHandler.removeCallbacks(hideHeadsUp)
+                mainHandler.postDelayed(hideHeadsUp, 3_500L)
+            }
+        }
+    }
 
     // Receives real hardware UI+RenderThread durations only when frames are drawn (0 idle wakeups).
     private val frameMetricsListener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
@@ -78,13 +115,15 @@ class RootPlasmaActivity : ComponentActivity() {
         backdropOnly = intent?.getBooleanExtra(EXTRA_BACKDROP_ONLY, false) ?: false
         val actualDisplay = display?.displayId ?: Display.DEFAULT_DISPLAY
         targetDisplayId = intent?.getIntExtra(EXTRA_TARGET_DISPLAY_ID, actualDisplay) ?: actualDisplay
+        val lightTheme = intent?.getBooleanExtra(EXTRA_LIGHT_THEME, false) ?: false
+        val initialPanel = parseInitialPanel(intent?.getStringExtra(EXTRA_INITIAL_PANEL))
 
         SystemUiCuller.applyImmersiveChrome(window)
         VdexNativeBridge.tuneRenderThread()
         VdexNativeBridge.resetFrameStats()
 
         val dm = resources.displayMetrics
-        val topBarPx = (34f * dm.density).toInt()
+        val topBarPx = (36f * dm.density).toInt()
         val dockPx = (78f * dm.density).toInt()
 
         shellState = shellState.copy(
@@ -93,10 +132,14 @@ class RootPlasmaActivity : ComponentActivity() {
             displayHeight = dm.heightPixels,
             topBarHeightPx = topBarPx,
             dockHeightPx = dockPx,
+            darkTheme = !lightTheme,
+            activePanel = initialPanel,
         )
 
         val wmCtrl = RootWindowController(applicationContext, targetDisplayId)
+        val sysBridge = RootSystemSurfaceBridge(applicationContext)
         controller = wmCtrl
+        systemBridge = sysBridge
 
         setContentView(
             ComposeView(this).apply {
@@ -105,43 +148,33 @@ class RootPlasmaActivity : ComponentActivity() {
                         state = shellState,
                         interaction = interaction,
                         showChrome = !backdropOnly,
-                        onToggleLauncher = {
-                            shellState = shellState.copy(
-                                launcherOpen = !shellState.launcherOpen,
-                                qsOpen = false,
-                                contextMenu = null,
-                            )
-                        },
-                        onToggleQs = {
-                            shellState = shellState.copy(
-                                qsOpen = !shellState.qsOpen,
-                                launcherOpen = false,
-                                contextMenu = null,
-                            )
-                        },
+                        onToggleLauncher = { togglePanel(RootPlasmaPanel.LAUNCHER) },
+                        onToggleNotifications = { togglePanel(RootPlasmaPanel.NOTIFICATIONS) },
+                        onToggleQs = { togglePanel(RootPlasmaPanel.QUICK_SETTINGS) },
+                        onTogglePowerMenu = { togglePanel(RootPlasmaPanel.POWER_MENU) },
+                        onShowDesktop = { dismissAllPanels() },
                         onAppClick = { entry -> launchOrFocus(entry) },
                         onAppContextMenu = { entry ->
                             shellState = shellState.copy(
-                                launcherOpen = false,
-                                qsOpen = false,
+                                activePanel = RootPlasmaPanel.NONE,
                                 contextMenu = RootPlasmaContextMenuState(
                                     title = entry.label,
                                     packageName = entry.packageName,
                                     taskId = entry.runningTaskId,
+                                    pinned = pinnedPackages.contains(entry.packageName),
                                 ),
                             )
                         },
                         onAppMiddleClick = { entry ->
                             if (entry.runningTaskId >= 0) {
-                                bgExecutor.execute { controller?.closeTask(entry.runningTaskId) }
+                                bgExecutor.execute { wmCtrl.closeTask(entry.runningTaskId) }
                             } else {
                                 launchOrFocus(entry)
                             }
                         },
                         onDesktopContextMenu = { x, y ->
                             shellState = shellState.copy(
-                                launcherOpen = false,
-                                qsOpen = false,
+                                activePanel = RootPlasmaPanel.NONE,
                                 contextMenu = RootPlasmaContextMenuState(
                                     title = "Desktop",
                                     anchorX = x.toInt(),
@@ -150,19 +183,57 @@ class RootPlasmaActivity : ComponentActivity() {
                             )
                         },
                         onContextMenuAction = { action -> handleContextMenuAction(action) },
+                        onLauncherQueryChange = { q -> shellState = shellState.copy(launcherQuery = q) },
+                        onLauncherFilterChange = { runningOnly ->
+                            shellState = shellState.copy(launcherFilterRunningOnly = runningOnly)
+                        },
                         onLaunchApp = { entry ->
-                            shellState = shellState.copy(launcherOpen = false, contextMenu = null)
+                            shellState = shellState.copy(
+                                activePanel = RootPlasmaPanel.NONE,
+                                launcherQuery = "",
+                                contextMenu = null,
+                            )
                             launchOrFocus(entry)
                         },
-                        onDismissOverlays = {
-                            if (shellState.launcherOpen || shellState.qsOpen || shellState.contextMenu != null) {
-                                shellState = shellState.copy(
-                                    launcherOpen = false,
-                                    qsOpen = false,
-                                    contextMenu = null,
-                                )
+                        onPinToggle = { entry -> togglePinPackage(entry.packageName) },
+                        onToggleQsTile = { tile -> handleToggleQsTile(tile) },
+                        onBrightnessChange = { lvl ->
+                            shellState = shellState.copy(qs = shellState.qs.copy(brightness = lvl))
+                            bgExecutor.execute { sysBridge.setBrightness(lvl) }
+                        },
+                        onVolumeChange = { stream, lvl ->
+                            updateLocalVolume(stream, lvl)
+                            bgExecutor.execute { sysBridge.setVolume(stream, lvl) }
+                        },
+                        onMediaKey = { code -> bgExecutor.execute { sysBridge.sendMediaKey(code) } },
+                        onScreenshot = {
+                            dismissAllPanels()
+                            bgExecutor.execute { sysBridge.takeScreenshot(targetDisplayId) }
+                        },
+                        onToggleRecord = {
+                            bgExecutor.execute {
+                                sysBridge.toggleScreenRecord()
+                                refreshSystemSnapshotAsync()
                             }
                         },
+                        onDismissNotification = { key ->
+                            bgExecutor.execute { sysBridge.dismissNotification(key) }
+                            refreshNotifications()
+                        },
+                        onClearAllNotifications = {
+                            bgExecutor.execute { sysBridge.clearAllNotifications() }
+                            refreshNotifications()
+                        },
+                        onDismissHeadsUp = { shellState = shellState.copy(headsUp = null) },
+                        onLockScreen = {
+                            dismissAllPanels()
+                            bgExecutor.execute { sysBridge.lockScreen() }
+                        },
+                        onReboot = { recovery ->
+                            dismissAllPanels()
+                            bgExecutor.execute { sysBridge.rebootDevice(recovery) }
+                        },
+                        onDismissOverlays = { dismissAllPanels() },
                         onExitSession = { finish() },
                     )
                 }
@@ -170,16 +241,18 @@ class RootPlasmaActivity : ComponentActivity() {
         )
 
         if (!backdropOnly) {
+            NotificationCenter.addListener(notifListener)
+            NotificationCenter.addPopupListener(headsUpListener)
             refreshStatusBar()
+            refreshNotifications()
             loadAppsAsync(wmCtrl)
+            refreshSystemSnapshotAsync()
         }
 
         val initialApps = intent?.getStringExtra(EXTRA_LAUNCH_APPS)
         if (!initialApps.isNullOrBlank()) {
             val packages = initialApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-            mainHandler.postDelayed({
-                launchInitialApps(wmCtrl, packages)
-            }, 400L)
+            mainHandler.postDelayed({ launchInitialApps(wmCtrl, packages) }, 400L)
         }
     }
 
@@ -214,18 +287,18 @@ class RootPlasmaActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!backdropOnly) {
-            val overlayOpen = shellState.launcherOpen || shellState.qsOpen || shellState.contextMenu != null
-            when (PlasmaKeyboardShortcuts.resolve(event, overlayOpen)) {
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+            ) {
+                showVolumeOsdAsync()
+            }
+            when (PlasmaKeyboardShortcuts.resolve(event, shellState.hasAnyPopup)) {
                 PlasmaKeyboardShortcuts.Action.TOGGLE_LAUNCHER -> {
-                    shellState = shellState.copy(
-                        launcherOpen = !shellState.launcherOpen,
-                        qsOpen = false,
-                        contextMenu = null,
-                    )
+                    togglePanel(RootPlasmaPanel.LAUNCHER)
                     return true
                 }
                 PlasmaKeyboardShortcuts.Action.DISMISS_OVERLAYS -> {
-                    shellState = shellState.copy(launcherOpen = false, qsOpen = false, contextMenu = null)
+                    dismissAllPanels()
                     return true
                 }
                 else -> Unit
@@ -234,9 +307,137 @@ class RootPlasmaActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onDestroy() {
+        running = false
+        NotificationCenter.removeListener(notifListener)
+        NotificationCenter.removePopupListener(headsUpListener)
+        runCatching { window.removeOnFrameMetricsAvailableListener(frameMetricsListener) }
+        metricsThread?.quitSafely()
+        metricsThread = null
+        mainHandler.removeCallbacksAndMessages(null)
+        bgExecutor.shutdownNow()
+        if (activeInstance === this) activeInstance = null
+        super.onDestroy()
+    }
+
+    private fun parseInitialPanel(raw: String?): RootPlasmaPanel = when (raw?.lowercase()) {
+        "launcher" -> RootPlasmaPanel.LAUNCHER
+        "qs", "quick_settings" -> RootPlasmaPanel.QUICK_SETTINGS
+        "notifications", "notifs" -> RootPlasmaPanel.NOTIFICATIONS
+        "power", "power_menu" -> RootPlasmaPanel.POWER_MENU
+        else -> RootPlasmaPanel.NONE
+    }
+
+    private fun togglePanel(target: RootPlasmaPanel) {
+        val next = if (shellState.activePanel == target) RootPlasmaPanel.NONE else target
+        shellState = shellState.copy(
+            activePanel = next,
+            contextMenu = null,
+            launcherQuery = if (next == RootPlasmaPanel.LAUNCHER) shellState.launcherQuery else "",
+        )
+        if (next == RootPlasmaPanel.QUICK_SETTINGS) {
+            refreshSystemSnapshotAsync()
+        } else if (next == RootPlasmaPanel.NOTIFICATIONS) {
+            refreshNotifications()
+        }
+    }
+
+    private fun dismissAllPanels() {
+        if (shellState.hasAnyPopup) {
+            shellState = shellState.copy(
+                activePanel = RootPlasmaPanel.NONE,
+                contextMenu = null,
+                launcherQuery = "",
+            )
+        }
+    }
+
+    private fun handleToggleQsTile(tile: RootQsTileState) {
+        if (tile.id == "dark_theme") {
+            shellState = shellState.copy(darkTheme = !shellState.darkTheme)
+        }
+        val sysBridge = systemBridge ?: return
+        bgExecutor.execute {
+            sysBridge.toggleTile(tile)
+            refreshSystemSnapshotAsync()
+        }
+    }
+
+    private fun updateLocalVolume(stream: Int, level: Float) {
+        val cur = shellState.qs
+        val nextQs = when (stream) {
+            AudioManager.STREAM_RING -> cur.copy(ringVolume = level)
+            AudioManager.STREAM_ALARM -> cur.copy(alarmVolume = level)
+            else -> cur.copy(mediaVolume = level)
+        }
+        shellState = shellState.copy(qs = nextQs)
+    }
+
+    private fun showVolumeOsdAsync() {
+        val sysBridge = systemBridge ?: return
+        bgExecutor.execute {
+            val osd = sysBridge.readMediaVolume()
+            mainHandler.post {
+                if (!running) return@post
+                shellState = shellState.copy(volumeOsd = osd)
+                mainHandler.removeCallbacks(hideVolumeOsd)
+                mainHandler.postDelayed(hideVolumeOsd, 2_200L)
+            }
+        }
+    }
+
+    private fun refreshSystemSnapshotAsync() {
+        val sysBridge = systemBridge ?: return
+        val dark = shellState.darkTheme
+        bgExecutor.execute {
+            val snap = runCatching { sysBridge.readFullSnapshot(dark) }.getOrNull() ?: return@execute
+            mainHandler.post {
+                if (isDestroyed) return@post
+                shellState = shellState.copy(
+                    qs = snap.qs,
+                    topBar = shellState.topBar.copy(
+                        wifiConnected = snap.wifiConnected,
+                        wifiSsid = snap.wifiSsid,
+                        bluetoothOn = snap.bluetoothOn,
+                        dndActive = snap.dndActive,
+                        airplaneOn = snap.airplaneOn,
+                        micBlocked = snap.micBlocked,
+                        cameraBlocked = snap.cameraBlocked,
+                        batteryPct = snap.batteryPct,
+                        charging = snap.charging,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun refreshNotifications() {
+        val sysBridge = systemBridge ?: return
+        val list = sysBridge.readNotifications()
+        shellState = shellState.copy(
+            notifications = list,
+            topBar = shellState.topBar.copy(notificationCount = list.size),
+        )
+    }
+
+    private fun togglePinPackage(packageName: String) {
+        if (!pinnedPackages.remove(packageName)) {
+            pinnedPackages.add(packageName)
+        }
+        val byPkg = shellState.allApps.associateBy { it.packageName }
+        val dock = pinnedPackages.mapNotNull { byPkg[it] }
+        if (dock.isNotEmpty()) {
+            shellState = shellState.copy(dockApps = dock)
+        }
+    }
+
     private fun handleContextMenuAction(action: String) {
         val menu = shellState.contextMenu ?: return
         shellState = shellState.copy(contextMenu = null)
+        if (action == "pin" && menu.packageName != null) {
+            togglePinPackage(menu.packageName)
+            return
+        }
         val wmCtrl = controller ?: return
         val work = RootWorkspaceGeometry.workArea(
             shellState.displayWidth,
@@ -260,17 +461,6 @@ class RootPlasmaActivity : ComponentActivity() {
                 "close" -> wmCtrl.closeTask(menu.taskId)
             }
         }
-    }
-
-    override fun onDestroy() {
-        running = false
-        runCatching { window.removeOnFrameMetricsAvailableListener(frameMetricsListener) }
-        metricsThread?.quitSafely()
-        metricsThread = null
-        mainHandler.removeCallbacksAndMessages(null)
-        bgExecutor.shutdownNow()
-        if (activeInstance === this) activeInstance = null
-        super.onDestroy()
     }
 
     private fun launchInitialApps(wmCtrl: RootWindowController, packages: List<String>) {
@@ -310,10 +500,13 @@ class RootPlasmaActivity : ComponentActivity() {
     private fun loadAppsAsync(wmCtrl: RootWindowController) {
         bgExecutor.execute {
             val apps = wmCtrl.loadLaunchableApps()
-            val pinned = apps.take(6)
+            val initialPinned = apps.take(6)
             mainHandler.post {
                 if (!isDestroyed) {
-                    shellState = shellState.copy(allApps = apps, dockApps = pinned)
+                    if (pinnedPackages.isEmpty()) {
+                        initialPinned.forEach { pinnedPackages.add(it.packageName) }
+                    }
+                    shellState = shellState.copy(allApps = apps, dockApps = initialPinned)
                 }
             }
         }

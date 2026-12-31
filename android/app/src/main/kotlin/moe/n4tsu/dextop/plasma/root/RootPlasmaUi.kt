@@ -1,7 +1,9 @@
 package moe.n4tsu.dextop.plasma.root
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,13 +18,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -31,43 +35,60 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import moe.n4tsu.dextop.plasma.PlasmaWallpaperLayer
 
-private val BarSurfaceColor = Color(0xCC11141B)
-private val DockSurfaceColor = Color(0xD9151922)
-private val PanelSurfaceColor = Color(0xEB161B24)
-private val SurfaceBorderColor = Color(0x28FFFFFF)
-private val AccentColor = Color(0xFF8AB4F8)
-private val TextPrimary = Color(0xFFF2F4F8)
-private val TextSecondary = Color(0xFFAAB2C2)
-private val ChipBgColor = Color(0x22FFFFFF)
-private val ActiveChipBgColor = Color(0x3D8AB4F8)
-
 private val TopBarPillShape = RoundedCornerShape(14.dp)
-private val DockContainerShape = RoundedCornerShape(22.dp)
-private val DockItemShape = RoundedCornerShape(14.dp)
-private val SheetShape = RoundedCornerShape(24.dp)
+private val DockContainerShape = RoundedCornerShape(24.dp)
+private val DockItemShape = RoundedCornerShape(16.dp)
+private val SheetShape = RoundedCornerShape(26.dp)
+private val SearchBarShape = RoundedCornerShape(18.dp)
+
+@Composable
+internal fun rememberRootPlasmaTokens(dark: Boolean): RootPlasmaTokens {
+    val ctx = LocalContext.current
+    return remember(ctx, dark) { RootPlasmaTheme.tokens(ctx, dark) }
+}
+
+@Composable
+internal fun rememberRootAdaptiveMetrics(): RootAdaptiveMetrics {
+    val cfg = LocalConfiguration.current
+    return remember(cfg.screenWidthDp, cfg.screenHeightDp) {
+        RootPlasmaTheme.adaptiveMetrics(cfg.screenWidthDp, cfg.screenHeightDp)
+    }
+}
 
 @Composable
 internal fun RootPlasmaTopBar(
     state: RootPlasmaTopBarState,
+    tokens: RootPlasmaTokens,
     onToggleLauncher: () -> Unit,
+    onToggleNotifications: () -> Unit,
     onToggleQs: () -> Unit,
+    onTogglePowerMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
-            .background(BarSurfaceColor)
+            .height(36.dp)
+            .background(tokens.barBg)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -79,7 +100,7 @@ internal fun RootPlasmaTopBar(
             Box(
                 modifier = Modifier
                     .clip(TopBarPillShape)
-                    .background(ActiveChipBgColor)
+                    .background(tokens.chipActiveBg)
                     .plasmaUnifiedPointer(
                         key = "topbar_plasma",
                         cursor = PointerIcon.Hand,
@@ -89,7 +110,7 @@ internal fun RootPlasmaTopBar(
             ) {
                 Text(
                     text = "Plasma",
-                    color = TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -97,57 +118,156 @@ internal fun RootPlasmaTopBar(
             }
             Text(
                 text = state.activeTitle,
-                color = TextSecondary,
+                color = tokens.textSecondary,
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 260.dp),
+                modifier = Modifier.widthIn(max = 220.dp),
             )
         }
 
-        Text(
-            text = state.clockText,
-            color = TextPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-
+        // Center clock + notification count + AOSP privacy indicators
         Row(
             modifier = Modifier
                 .clip(TopBarPillShape)
-                .background(ChipBgColor)
+                .background(if (state.notificationCount > 0) tokens.chipBg else Color.Transparent)
                 .plasmaUnifiedPointer(
-                    key = "topbar_qs",
+                    key = "topbar_clock_notifs",
                     cursor = PointerIcon.Hand,
-                    onPrimaryClick = onToggleQs,
+                    onPrimaryClick = onToggleNotifications,
                 )
-                .padding(horizontal = 12.dp, vertical = 5.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (state.openWindowCount > 0) {
+            Text(
+                text = state.clockText,
+                color = tokens.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            if (state.notificationCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(tokens.accent)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = state.notificationCount.toString(),
+                        color = tokens.onAccent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            if (!state.micBlocked || !state.cameraBlocked) {
+                // Subtle privacy status dot when privacy sensors are monitored
+                if (state.micBlocked || state.cameraBlocked) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(tokens.privacyGreen),
+                    )
+                }
+            }
+        }
+
+        // Right status capsule (QS trigger) + quick Power pill
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(TopBarPillShape)
+                    .background(tokens.chipBg)
+                    .plasmaUnifiedPointer(
+                        key = "topbar_qs",
+                        cursor = PointerIcon.Hand,
+                        onPrimaryClick = onToggleQs,
+                    )
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                if (state.openWindowCount > 0) {
+                    Text(
+                        text = "${state.openWindowCount}w",
+                        color = tokens.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+                if (state.dndActive) {
+                    Text(
+                        text = "DND",
+                        color = tokens.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+                if (state.bluetoothOn) {
+                    Text(
+                        text = "BT",
+                        color = tokens.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
                 Text(
-                    text = "${state.openWindowCount} win",
-                    color = AccentColor,
+                    text = if (state.airplaneOn) "Airplane" else if (state.wifiConnected) "Wi-Fi" else "Off",
+                    color = tokens.textPrimary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+                Text(
+                    text = if (state.charging) "${state.batteryPct}%+" else "${state.batteryPct}%",
+                    color = tokens.textPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                 )
             }
-            Text(
-                text = if (state.wifiConnected) "Wi-Fi" else "Offline",
-                color = TextPrimary,
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
-            Text(
-                text = if (state.charging) "${state.batteryPct}%+" else "${state.batteryPct}%",
-                color = TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
+
+            Box(
+                modifier = Modifier
+                    .clip(TopBarPillShape)
+                    .background(tokens.chipBg)
+                    .plasmaUnifiedPointer(
+                        key = "topbar_power",
+                        cursor = PointerIcon.Hand,
+                        onPrimaryClick = onTogglePowerMenu,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Vector power glyph avoids missing-font tofu across OEM ROMs.
+                Canvas(modifier = Modifier.size(12.dp)) {
+                    val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                    val inset = 1.5.dp.toPx()
+                    drawArc(
+                        color = tokens.textPrimary,
+                        startAngle = -55f,
+                        sweepAngle = 290f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                        style = stroke,
+                    )
+                    drawLine(
+                        color = tokens.textPrimary,
+                        start = Offset(size.width / 2f, 0.5.dp.toPx()),
+                        end = Offset(size.width / 2f, size.height * 0.48f),
+                        strokeWidth = 1.8.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
         }
     }
 }
@@ -157,7 +277,9 @@ internal fun RootPlasmaDock(
     items: List<RootPlasmaAppEntry>,
     launcherOpen: Boolean,
     interaction: RootPlasmaInteractionState,
+    tokens: RootPlasmaTokens,
     onToggleLauncher: () -> Unit,
+    onShowDesktop: () -> Unit = {},
     onAppClick: (RootPlasmaAppEntry) -> Unit,
     onAppContextMenu: (RootPlasmaAppEntry) -> Unit = {},
     onAppMiddleClick: (RootPlasmaAppEntry) -> Unit = {},
@@ -174,8 +296,8 @@ internal fun RootPlasmaDock(
         Row(
             modifier = Modifier
                 .clip(DockContainerShape)
-                .background(DockSurfaceColor)
-                .border(1.dp, SurfaceBorderColor, DockContainerShape)
+                .background(tokens.dockBg)
+                .border(1.dp, tokens.border, DockContainerShape)
                 .horizontalScroll(scrollState)
                 .plasmaUnifiedPointer(
                     key = "dock_scroll_container",
@@ -183,7 +305,9 @@ internal fun RootPlasmaDock(
                     onScroll = { dx, dy ->
                         val deltaPx = ((if (dx != 0f) dx else dy) * 72f).toInt()
                         if (deltaPx != 0) {
-                            scope.launch { scrollState.scrollTo((scrollState.value + deltaPx).coerceIn(0, scrollState.maxValue)) }
+                            scope.launch {
+                                scrollState.scrollTo((scrollState.value + deltaPx).coerceIn(0, scrollState.maxValue))
+                            }
                         }
                     },
                 )
@@ -196,9 +320,11 @@ internal fun RootPlasmaDock(
                 badge = "Apps",
                 active = launcherOpen,
                 running = false,
+                tokens = tokens,
                 scaleProvider = { if (interaction.hoveredDockIndex == -2) 1.06f else 1f },
                 onHoverChanged = { hovered ->
-                    interaction.hoveredDockIndex = if (hovered) -2 else if (interaction.hoveredDockIndex == -2) -1 else interaction.hoveredDockIndex
+                    interaction.hoveredDockIndex =
+                        if (hovered) -2 else if (interaction.hoveredDockIndex == -2) -1 else interaction.hoveredDockIndex
                 },
                 onPrimaryClick = onToggleLauncher,
                 onContextMenu = onToggleLauncher,
@@ -212,7 +338,8 @@ internal fun RootPlasmaDock(
                     val onMiddleEntry = remember(entry) { { onAppMiddleClick(entry) } }
                     val onHoverEntry = remember(index, interaction) {
                         { hovered: Boolean ->
-                            interaction.hoveredDockIndex = if (hovered) index else if (interaction.hoveredDockIndex == index) -1 else interaction.hoveredDockIndex
+                            interaction.hoveredDockIndex =
+                                if (hovered) index else if (interaction.hoveredDockIndex == index) -1 else interaction.hoveredDockIndex
                         }
                     }
                     val scaleFn = remember(index, interaction) {
@@ -220,9 +347,10 @@ internal fun RootPlasmaDock(
                     }
                     DockButton(
                         idKey = entry.packageName,
-                        badge = remember(entry.label) { entry.label.take(8) },
+                        badge = entry.label,
                         active = entry.focused,
                         running = entry.runningTaskId >= 0,
+                        tokens = tokens,
                         scaleProvider = scaleFn,
                         onHoverChanged = onHoverEntry,
                         onPrimaryClick = onClickEntry,
@@ -231,6 +359,22 @@ internal fun RootPlasmaDock(
                     )
                 }
             }
+
+            DockButton(
+                idKey = "__show_desktop__",
+                badge = "Desk",
+                active = false,
+                running = false,
+                tokens = tokens,
+                scaleProvider = { if (interaction.hoveredDockIndex == -3) 1.06f else 1f },
+                onHoverChanged = { hovered ->
+                    interaction.hoveredDockIndex =
+                        if (hovered) -3 else if (interaction.hoveredDockIndex == -3) -1 else interaction.hoveredDockIndex
+                },
+                onPrimaryClick = onShowDesktop,
+                onContextMenu = onShowDesktop,
+                onMiddleClick = {},
+            )
         }
     }
 }
@@ -241,6 +385,7 @@ private fun DockButton(
     badge: String,
     active: Boolean,
     running: Boolean,
+    tokens: RootPlasmaTokens,
     scaleProvider: () -> Float,
     onHoverChanged: (Boolean) -> Unit,
     onPrimaryClick: () -> Unit,
@@ -256,7 +401,7 @@ private fun DockButton(
                 scaleY = s
             }
             .clip(DockItemShape)
-            .background(if (active) ActiveChipBgColor else ChipBgColor)
+            .background(if (active) tokens.chipActiveBg else tokens.chipBg)
             .plasmaUnifiedPointer(
                 key = idKey,
                 cursor = PointerIcon.Hand,
@@ -271,11 +416,12 @@ private fun DockButton(
     ) {
         Text(
             text = badge,
-            color = TextPrimary,
+            color = tokens.textPrimary,
             fontSize = 12.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 88.dp),
         )
         Spacer(modifier = Modifier.height(4.dp))
         Box(
@@ -284,8 +430,8 @@ private fun DockButton(
                 .clip(CircleShape)
                 .background(
                     when {
-                        active -> AccentColor
-                        running -> TextSecondary
+                        active -> tokens.accent
+                        running -> tokens.textSecondary
                         else -> Color.Transparent
                     }
                 ),
@@ -296,14 +442,29 @@ private fun DockButton(
 @Composable
 internal fun RootPlasmaLauncherSheet(
     apps: List<RootPlasmaAppEntry>,
+    query: String,
+    runningOnly: Boolean,
+    tokens: RootPlasmaTokens,
+    metrics: RootAdaptiveMetrics,
+    onQueryChange: (String) -> Unit,
+    onFilterChange: (Boolean) -> Unit,
     onLaunch: (RootPlasmaAppEntry) -> Unit,
+    onPinToggle: (RootPlasmaAppEntry) -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val filtered = remember(apps, query, runningOnly) {
+        val q = query.trim().lowercase()
+        apps.filter { app ->
+            (!runningOnly || app.runningTaskId >= 0) &&
+                (q.isEmpty() || app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q))
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0x55000000))
+            .background(tokens.scrim)
             .plasmaUnifiedPointer(
                 key = "launcher_scrim",
                 cursor = PointerIcon.Default,
@@ -311,67 +472,105 @@ internal fun RootPlasmaLauncherSheet(
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .padding(bottom = 78.dp, start = 24.dp, end = 24.dp)
-                .widthIn(max = 640.dp)
-                .height(380.dp)
+                .padding(bottom = metrics.dockHeight + 10.dp, start = 16.dp, end = 16.dp)
+                .widthIn(max = metrics.launcherMaxWidth)
+                .fillMaxWidth()
+                .height(metrics.launcherHeight)
                 .clip(SheetShape)
-                .background(PanelSurfaceColor)
-                .border(1.dp, SurfaceBorderColor, SheetShape),
+                .background(tokens.sheetBg)
+                .border(1.dp, tokens.border, SheetShape)
+                .plasmaUnifiedPointer(
+                    key = "launcher_body",
+                    cursor = PointerIcon.Default,
+                    onPrimaryClick = {},
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clip(SearchBarShape)
+                        .background(tokens.cardBg)
+                        .border(1.dp, tokens.border, SearchBarShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        text = "Applications",
-                        color = TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "${apps.size} installed",
-                        color = TextSecondary,
-                        fontSize = 12.sp,
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search ${apps.size} applications…",
+                            color = tokens.textSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = tokens.textPrimary, fontSize = 13.sp),
+                        cursorBrush = SolidColor(tokens.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { filtered.firstOrNull()?.let(onLaunch) },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Spacer(modifier = Modifier.height(12.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 112.dp),
-                    contentPadding = PaddingValues(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(items = apps, key = { it.packageName }) { app ->
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(DockItemShape)
-                                .background(ChipBgColor)
-                                .plasmaUnifiedPointer(
-                                    key = app.packageName,
-                                    cursor = PointerIcon.Hand,
-                                    onPrimaryClick = { onLaunch(app) },
-                                )
-                                .padding(horizontal = 10.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Text(
-                                text = app.label,
-                                color = TextPrimary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+
+                FilterPill(
+                    idKey = "filter_all",
+                    label = "All",
+                    selected = !runningOnly,
+                    tokens = tokens,
+                    onClick = { onFilterChange(false) },
+                )
+                FilterPill(
+                    idKey = "filter_running",
+                    label = "Running",
+                    selected = runningOnly,
+                    tokens = tokens,
+                    onClick = { onFilterChange(true) },
+                )
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(metrics.launcherColumns),
+                contentPadding = PaddingValues(2.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(items = filtered, key = { it.packageName }) { app ->
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 50.dp)
+                            .clip(DockItemShape)
+                            .background(if (app.runningTaskId >= 0) tokens.cardActiveBg else tokens.cardBg)
+                            .plasmaUnifiedPointer(
+                                key = "launcher_${app.packageName}",
+                                cursor = PointerIcon.Hand,
+                                onPrimaryClick = { onLaunch(app) },
+                                onContextMenu = { _, _ -> onPinToggle(app) },
                             )
-                        }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = app.label,
+                            color = tokens.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -380,108 +579,54 @@ internal fun RootPlasmaLauncherSheet(
 }
 
 @Composable
-internal fun RootPlasmaQsSheet(
-    topBar: RootPlasmaTopBarState,
-    onDismiss: () -> Unit,
-    onExitSession: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun FilterPill(
+    idKey: String,
+    label: String,
+    selected: Boolean,
+    tokens: RootPlasmaTokens,
+    onClick: () -> Unit,
 ) {
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0x44000000))
+        modifier = Modifier
+            .heightIn(min = 44.dp)
+            .clip(SearchBarShape)
+            .background(if (selected) tokens.chipActiveBg else tokens.cardBg)
             .plasmaUnifiedPointer(
-                key = "qs_scrim",
-                cursor = PointerIcon.Default,
-                onPrimaryClick = onDismiss,
-            ),
-        contentAlignment = Alignment.TopEnd,
+                key = idKey,
+                cursor = PointerIcon.Hand,
+                onPrimaryClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 44.dp, end = 14.dp)
-                .width(296.dp)
-                .clip(SheetShape)
-                .background(PanelSurfaceColor)
-                .border(1.dp, SurfaceBorderColor, SheetShape),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "Quick Settings",
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "${topBar.dateText}  ·  Battery ${topBar.batteryPct}%",
-                    color = TextSecondary,
-                    fontSize = 12.sp,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(DockItemShape)
-                            .background(ActiveChipBgColor)
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (topBar.wifiConnected) "Wi-Fi On" else "Wi-Fi Off",
-                            color = TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(DockItemShape)
-                            .background(Color(0x44F28B82))
-                            .plasmaUnifiedPointer(
-                                key = "qs_exit_plasma",
-                                cursor = PointerIcon.Hand,
-                                onPrimaryClick = onExitSession,
-                            )
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Exit Plasma",
-                            color = TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-        }
+        Text(
+            text = label,
+            color = tokens.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }
 
 @Composable
 internal fun RootPlasmaContextMenuSheet(
     menu: RootPlasmaContextMenuState,
+    tokens: RootPlasmaTokens,
     onDismiss: () -> Unit,
     onOpenOrFocus: () -> Unit,
+    onTogglePin: () -> Unit = {},
     onSnapLeft: () -> Unit,
     onSnapRight: () -> Unit,
     onCloseTask: () -> Unit,
     onOpenLauncher: () -> Unit,
+    onOpenPowerMenu: () -> Unit = {},
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0x33000000))
+            .background(tokens.scrim)
             .plasmaUnifiedPointer(
                 key = "ctx_scrim",
                 cursor = PointerIcon.Default,
@@ -492,16 +637,16 @@ internal fun RootPlasmaContextMenuSheet(
     ) {
         Column(
             modifier = Modifier
-                .width(248.dp)
+                .width(264.dp)
                 .clip(SheetShape)
-                .background(PanelSurfaceColor)
-                .border(1.dp, SurfaceBorderColor, SheetShape)
-                .padding(12.dp),
+                .background(tokens.sheetBg)
+                .border(1.dp, tokens.border, SheetShape)
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = menu.title,
-                color = TextPrimary,
+                color = tokens.textPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -509,15 +654,25 @@ internal fun RootPlasmaContextMenuSheet(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
             if (menu.packageName != null) {
-                ContextMenuRow(label = if (menu.taskId >= 0) "Focus window" else "Open app", onClick = onOpenOrFocus)
+                ContextMenuRow(
+                    label = if (menu.taskId >= 0) "Focus window" else "Open app",
+                    tokens = tokens,
+                    onClick = onOpenOrFocus,
+                )
+                ContextMenuRow(
+                    label = if (menu.pinned) "Unpin from dock" else "Pin to dock",
+                    tokens = tokens,
+                    onClick = onTogglePin,
+                )
                 if (menu.taskId >= 0) {
-                    ContextMenuRow(label = "Snap left half", onClick = onSnapLeft)
-                    ContextMenuRow(label = "Snap right half", onClick = onSnapRight)
-                    ContextMenuRow(label = "Close window", destructive = true, onClick = onCloseTask)
+                    ContextMenuRow(label = "Snap left half", tokens = tokens, onClick = onSnapLeft)
+                    ContextMenuRow(label = "Snap right half", tokens = tokens, onClick = onSnapRight)
+                    ContextMenuRow(label = "Close window", destructive = true, tokens = tokens, onClick = onCloseTask)
                 }
             } else {
-                ContextMenuRow(label = "Applications", onClick = onOpenLauncher)
-                ContextMenuRow(label = "Exit Plasma", destructive = true, onClick = onExitSession)
+                ContextMenuRow(label = "Applications", tokens = tokens, onClick = onOpenLauncher)
+                ContextMenuRow(label = "Power & Session", tokens = tokens, onClick = onOpenPowerMenu)
+                ContextMenuRow(label = "Exit Plasma", destructive = true, tokens = tokens, onClick = onExitSession)
             }
         }
     }
@@ -526,15 +681,16 @@ internal fun RootPlasmaContextMenuSheet(
 @Composable
 private fun ContextMenuRow(
     label: String,
+    tokens: RootPlasmaTokens,
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(DockItemShape)
-            .background(if (destructive) Color(0x33F28B82) else ChipBgColor)
+            .background(if (destructive) tokens.destructiveBg else tokens.cardBg)
             .plasmaUnifiedPointer(
                 key = label,
                 cursor = PointerIcon.Hand,
@@ -545,7 +701,7 @@ private fun ContextMenuRow(
     ) {
         Text(
             text = label,
-            color = TextPrimary,
+            color = if (destructive) tokens.destructiveText else tokens.textPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
@@ -553,9 +709,8 @@ private fun ContextMenuRow(
 }
 
 /**
- * Full-bleed Root Plasma desktop host surface (wallpaper backdrop + optional chrome).
- * When hosted as the wallpaper backdrop under MirrorService overlays, `showChrome = false`
- * avoids double-drawing the Top Bar and Dock.
+ * Full-bleed Root Plasma desktop host surface combining native wallpaper with all AOSP
+ * SystemUI replacement surfaces (Top Bar, Dock, Launcher, QS, Notifications, Power Menu, OSD).
  */
 @Composable
 internal fun RootPlasmaDesktopHost(
@@ -563,17 +718,37 @@ internal fun RootPlasmaDesktopHost(
     interaction: RootPlasmaInteractionState,
     showChrome: Boolean,
     onToggleLauncher: () -> Unit,
+    onToggleNotifications: () -> Unit = {},
     onToggleQs: () -> Unit,
+    onTogglePowerMenu: () -> Unit = {},
+    onShowDesktop: () -> Unit = {},
     onAppClick: (RootPlasmaAppEntry) -> Unit,
     onAppContextMenu: (RootPlasmaAppEntry) -> Unit = {},
     onAppMiddleClick: (RootPlasmaAppEntry) -> Unit = {},
     onDesktopContextMenu: (x: Float, y: Float) -> Unit = { _, _ -> },
     onContextMenuAction: (action: String) -> Unit = {},
+    onLauncherQueryChange: (String) -> Unit = {},
+    onLauncherFilterChange: (Boolean) -> Unit = {},
     onLaunchApp: (RootPlasmaAppEntry) -> Unit,
+    onPinToggle: (RootPlasmaAppEntry) -> Unit = {},
+    onToggleQsTile: (RootQsTileState) -> Unit = {},
+    onBrightnessChange: (Float) -> Unit = {},
+    onVolumeChange: (stream: Int, level: Float) -> Unit = { _, _ -> },
+    onMediaKey: (Int) -> Unit = {},
+    onScreenshot: () -> Unit = {},
+    onToggleRecord: () -> Unit = {},
+    onDismissNotification: (String) -> Unit = {},
+    onClearAllNotifications: () -> Unit = {},
+    onDismissHeadsUp: () -> Unit = {},
+    onLockScreen: () -> Unit = {},
+    onReboot: (recovery: Boolean) -> Unit = {},
     onDismissOverlays: () -> Unit,
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tokens = rememberRootPlasmaTokens(state.darkTheme)
+    val metrics = rememberRootAdaptiveMetrics()
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -585,15 +760,18 @@ internal fun RootPlasmaDesktopHost(
             ),
     ) {
         PlasmaWallpaperLayer(
-            dimAlpha = 0.08f,
+            dimAlpha = if (state.darkTheme) 0.08f else 0.03f,
             modifier = Modifier.fillMaxSize(),
         )
 
         if (showChrome) {
             RootPlasmaTopBar(
                 state = state.topBar,
+                tokens = tokens,
                 onToggleLauncher = onToggleLauncher,
+                onToggleNotifications = onToggleNotifications,
                 onToggleQs = onToggleQs,
+                onTogglePowerMenu = onTogglePowerMenu,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
@@ -601,37 +779,96 @@ internal fun RootPlasmaDesktopHost(
                 items = state.dockApps,
                 launcherOpen = state.launcherOpen,
                 interaction = interaction,
+                tokens = tokens,
                 onToggleLauncher = onToggleLauncher,
+                onShowDesktop = onShowDesktop,
                 onAppClick = onAppClick,
                 onAppContextMenu = onAppContextMenu,
                 onAppMiddleClick = onAppMiddleClick,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
+            state.headsUp?.let { hu ->
+                RootHeadsUpPill(
+                    headsUp = hu,
+                    tokens = tokens,
+                    onDismiss = onDismissHeadsUp,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
+
+            if (state.volumeOsd.visible) {
+                RootVolumeOsdPill(
+                    osd = state.volumeOsd,
+                    tokens = tokens,
+                    onChange = { lvl -> onVolumeChange(android.media.AudioManager.STREAM_MUSIC, lvl) },
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
+
             val menu = state.contextMenu
             if (menu != null) {
                 RootPlasmaContextMenuSheet(
                     menu = menu,
+                    tokens = tokens,
                     onDismiss = onDismissOverlays,
                     onOpenOrFocus = { onContextMenuAction("open") },
+                    onTogglePin = { onContextMenuAction("pin") },
                     onSnapLeft = { onContextMenuAction("snap_left") },
                     onSnapRight = { onContextMenuAction("snap_right") },
                     onCloseTask = { onContextMenuAction("close") },
                     onOpenLauncher = onToggleLauncher,
+                    onOpenPowerMenu = onTogglePowerMenu,
                     onExitSession = onExitSession,
                 )
-            } else if (state.launcherOpen) {
-                RootPlasmaLauncherSheet(
-                    apps = state.allApps,
-                    onLaunch = onLaunchApp,
-                    onDismiss = onDismissOverlays,
-                )
-            } else if (state.qsOpen) {
-                RootPlasmaQsSheet(
-                    topBar = state.topBar,
-                    onDismiss = onDismissOverlays,
-                    onExitSession = onExitSession,
-                )
+            } else {
+                when (state.activePanel) {
+                    RootPlasmaPanel.NONE -> Unit
+                    RootPlasmaPanel.LAUNCHER -> RootPlasmaLauncherSheet(
+                        apps = state.allApps,
+                        query = state.launcherQuery,
+                        runningOnly = state.launcherFilterRunningOnly,
+                        tokens = tokens,
+                        metrics = metrics,
+                        onQueryChange = onLauncherQueryChange,
+                        onFilterChange = onLauncherFilterChange,
+                        onLaunch = onLaunchApp,
+                        onPinToggle = onPinToggle,
+                        onDismiss = onDismissOverlays,
+                    )
+                    RootPlasmaPanel.QUICK_SETTINGS -> RootPlasmaQsPanel(
+                        topBar = state.topBar,
+                        qs = state.qs,
+                        tokens = tokens,
+                        metrics = metrics,
+                        onToggleTile = onToggleQsTile,
+                        onBrightnessChange = onBrightnessChange,
+                        onVolumeChange = onVolumeChange,
+                        onMediaKey = onMediaKey,
+                        onScreenshot = onScreenshot,
+                        onToggleRecord = onToggleRecord,
+                        onOpenPowerMenu = onTogglePowerMenu,
+                        onExitSession = onExitSession,
+                        onDismiss = onDismissOverlays,
+                    )
+                    RootPlasmaPanel.NOTIFICATIONS -> RootNotificationPanel(
+                        notifications = state.notifications,
+                        tokens = tokens,
+                        metrics = metrics,
+                        onDismissItem = onDismissNotification,
+                        onClearAll = onClearAllNotifications,
+                        onDismissPanel = onDismissOverlays,
+                    )
+                    RootPlasmaPanel.POWER_MENU -> RootPowerMenuSheet(
+                        tokens = tokens,
+                        metrics = metrics,
+                        onSoftExit = onExitSession,
+                        onLockScreen = onLockScreen,
+                        onScreenshot = onScreenshot,
+                        onReboot = onReboot,
+                        onDismiss = onDismissOverlays,
+                    )
+                }
             }
         }
     }
