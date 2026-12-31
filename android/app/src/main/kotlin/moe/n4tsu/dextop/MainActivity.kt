@@ -175,6 +175,8 @@ open class MainActivity : ComponentActivity() {
     private var showExperimentalNativeDialog by mutableStateOf(false)
     private var activeTab by mutableStateOf("vdex")
     private var sessionSystemBarsHidden = false
+    private var rootGranted by mutableStateOf(false)
+    private var suModeEnabled by mutableStateOf(false)
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
         if (requestCode == shizukuPermissionCode) {
@@ -208,6 +210,8 @@ open class MainActivity : ComponentActivity() {
             instance = this
             phoneTaskId = taskId
         }
+        suModeEnabled = RootSuBridge.isSuModeEnabled(this)
+        if (suModeEnabled) probeRootAsync(silent = true)
         runCatching { Shizuku.addRequestPermissionResultListener(permissionListener) }
         VdexAssetCache.prewarmSymbols()
         DextopShortcuts.publish(this)
@@ -296,6 +300,7 @@ open class MainActivity : ComponentActivity() {
             overlay = Settings.canDrawOverlays(this),
             notifications = DextopNotificationListener.isConnected(),
             accessibility = isAccessibilityServiceEnabled(),
+            suActive = suModeEnabled && rootGranted,
         )
     }
 
@@ -465,10 +470,50 @@ open class MainActivity : ComponentActivity() {
         refreshTick++
     }
 
+    private fun probeRootAsync(silent: Boolean = false, enableOnGrant: Boolean = false) {
+        bgExecutor.execute {
+            val res = RootSuBridge.probeRoot()
+            if (res.rootGranted && enableOnGrant && !hasGrantedPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
+                RootSuBridge.execute("pm", "grant", packageName, Manifest.permission.WRITE_SECURE_SETTINGS)
+            }
+            runOnUiThread {
+                rootGranted = res.rootGranted
+                if (enableOnGrant) {
+                    if (res.rootGranted) {
+                        RootSuBridge.setSuModeEnabled(this, true)
+                        suModeEnabled = true
+                        statusMessage = "Root (SU) mode enabled. Zero-VirtualDisplay Display 0 ready."
+                    } else {
+                        RootSuBridge.setSuModeEnabled(this, false)
+                        suModeEnabled = false
+                        statusMessage = "Root access denied or su binary not found."
+                    }
+                } else if (!silent) {
+                    statusMessage = if (res.rootGranted) "Root (uid 0) verified."
+                    else "Root (su) unavailable."
+                }
+                refreshTick++
+            }
+        }
+    }
+
+    private fun toggleSuMode(enabled: Boolean) {
+        if (enabled) {
+            statusMessage = "Requesting Superuser (su) access..."
+            probeRootAsync(silent = false, enableOnGrant = true)
+        } else {
+            RootSuBridge.setSuModeEnabled(this, false)
+            suModeEnabled = false
+            statusMessage = "Switched back to standard Shizuku mode."
+            refreshTick++
+        }
+    }
+
     private fun startDesktopSession(width: Int, height: Int, density: Int, onStarted: (() -> Unit)? = null) {
         val (binder, granted) = shizukuStatus()
-        if (!binder || !granted) {
-            statusMessage = if (!binder) "Start Shizuku first, then try again."
+        val hasRoot = RootSuBridge.isSuModeActive()
+        if (!hasRoot && (!binder || !granted)) {
+            statusMessage = if (!binder) "Start Shizuku (or enable SU mode) first, then try again."
             else "Give Vdex the okay in Shizuku first."
             requestShizukuPermission()
             return
@@ -909,6 +954,9 @@ open class MainActivity : ComponentActivity() {
                         onRestart = ::restartDesktopSession,
                         onStop = ::stopDesktopSession,
                         onSelectWindowManager = ::requestWindowManagerChange,
+                        suModeEnabled = suModeEnabled,
+                        rootGranted = rootGranted,
+                        onToggleSuMode = ::toggleSuMode,
                         onStatusMessage = { msg -> runOnUiThread { statusMessage = msg } },
                     )
                     "display" -> DisplaySettingsPage(cPrefs = cPrefs, fPrefs = fPrefs, presets = presets)

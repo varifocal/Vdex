@@ -63,6 +63,7 @@ import moe.n4tsu.dextop.plasma.IconPackManager
 import moe.n4tsu.dextop.plasma.M3ExpressiveMotion
 import moe.n4tsu.dextop.plasma.PlasmaSettings
 import moe.n4tsu.dextop.plasma.Sym
+import moe.n4tsu.dextop.RootSuBridge
 import moe.n4tsu.dextop.plasma.WindowManagerSelection
 
 internal data class PermissionSnapshot(
@@ -73,9 +74,10 @@ internal data class PermissionSnapshot(
     val overlay: Boolean,
     val notifications: Boolean,
     val accessibility: Boolean,
+    val suActive: Boolean = false,
 ) {
     val allCoreReady: Boolean
-        get() = shizukuGranted && secureSettings && overlay
+        get() = (shizukuGranted || suActive) && secureSettings && overlay
 }
 
 internal data class PermissionActions(
@@ -305,6 +307,9 @@ internal fun VdexHomePage(
     onRestart: () -> Unit,
     onStop: () -> Unit,
     onSelectWindowManager: (String) -> Unit,
+    suModeEnabled: Boolean = false,
+    rootGranted: Boolean = false,
+    onToggleSuMode: (Boolean) -> Unit = {},
     onStatusMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -313,10 +318,22 @@ internal fun VdexHomePage(
     var externalMode by remember {
         mutableStateOf(fPrefs.getString("flutter.external_display_mode", "off") ?: "off")
     }
+    var suZeroVd by remember(suModeEnabled) {
+        mutableStateOf(RootSuBridge.isZeroVirtualDisplayEnabled(activity))
+    }
+    var suDexBridge by remember(suModeEnabled) {
+        mutableStateOf(RootSuBridge.isNativeDexBridgeEnabled(activity))
+    }
+    var suPerfTuning by remember(suModeEnabled) {
+        mutableStateOf(RootSuBridge.isPerfTuningEnabled(activity))
+    }
 
-    val modeLabel = when (wmMode) {
-        WindowManagerSelection.DEXTOP_NATIVE -> "Vbook Native"
-        WindowManagerSelection.SYSTEM -> "System DeX"
+    val zeroVdActive = suModeEnabled && rootGranted && suZeroVd
+    val modeLabel = when {
+        zeroVdActive && wmMode == WindowManagerSelection.SYSTEM -> "SU Native DeX (Display 0)"
+        zeroVdActive -> "SU Native Plasma (Display 0)"
+        wmMode == WindowManagerSelection.DEXTOP_NATIVE -> "Vbook Native"
+        wmMode == WindowManagerSelection.SYSTEM -> "System DeX"
         else -> "Vbook"
     }
     val title = when (sessionState) {
@@ -408,12 +425,66 @@ internal fun VdexHomePage(
                 ),
                 selected = wmMode,
                 onSelect = onSelectWindowManager,
-                caption = when (wmMode) {
-                    WindowManagerSelection.DEXTOP_NATIVE -> "Uses Android's own freeform windows with the Vdex dock on top. Expect quirks."
-                    WindowManagerSelection.SYSTEM -> "Lets Samsung DeX or stock Android handle windows."
-                    else -> "The sweet spot: each app gets its own 90 Hz virtual display and Vdex chrome."
+                caption = when {
+                    zeroVdActive && wmMode == WindowManagerSelection.SYSTEM ->
+                        "Zero-VirtualDisplay SU mode: drives native Samsung DeX and Display 0 freeform directly."
+                    zeroVdActive ->
+                        "Zero-VirtualDisplay SU mode: runs Vdex Plasma/Vbook dock directly on Display 0 with native freeform."
+                    wmMode == WindowManagerSelection.DEXTOP_NATIVE ->
+                        "Uses Android's own freeform windows with the Vdex dock on top. Expect quirks."
+                    wmMode == WindowManagerSelection.SYSTEM ->
+                        "Lets Samsung DeX or stock Android handle windows."
+                    else ->
+                        "The sweet spot: each app gets its own 90 Hz virtual display and Vdex chrome."
                 },
             )
+        }
+
+        SettingsGroup("Superuser (SU) optimization") {
+            switchRow(
+                title = "Root (SU) mode",
+                summary = when {
+                    suModeEnabled && rootGranted -> "Active (uid 0) · direct root commands and Display 0 control"
+                    suModeEnabled -> "Waiting for root (su) verification"
+                    else -> "Use KernelSU/Magisk root for zero-VirtualDisplay DeX, Plasma, and scheduler tuning"
+                },
+                symbol = "shield",
+                checked = suModeEnabled,
+                onCheckedChange = onToggleSuMode,
+            )
+            if (suModeEnabled) {
+                switchRow(
+                    title = "Zero Virtual Display (Display 0)",
+                    summary = "Skip VirtualDisplay and SurfaceView mirroring; run Native DeX or Plasma straight on Display 0",
+                    symbol = "desktop_windows",
+                    checked = suZeroVd,
+                    onCheckedChange = { checked ->
+                        suZeroVd = checked
+                        RootSuBridge.setZeroVirtualDisplayEnabled(activity, checked)
+                        onStatusMessage(if (checked) "Zero-VirtualDisplay Display 0 enabled." else "Standard VirtualDisplay mode restored.")
+                    },
+                )
+                switchRow(
+                    title = "Native Samsung DeX & taskbar bridge",
+                    summary = "Apply Display 0 freeform windowing and native Samsung DeX flags via root",
+                    symbol = "tune",
+                    checked = suDexBridge,
+                    onCheckedChange = { checked ->
+                        suDexBridge = checked
+                        RootSuBridge.setNativeDexBridgeEnabled(activity, checked)
+                    },
+                )
+                switchRow(
+                    title = "Root scheduler & compositor tuning",
+                    summary = "Pin Vdex to top-app cpuset, disable Phantom Process Killer, and lock max panel refresh rate",
+                    symbol = "speed",
+                    checked = suPerfTuning,
+                    onCheckedChange = { checked ->
+                        suPerfTuning = checked
+                        RootSuBridge.setPerfTuningEnabled(activity, checked)
+                    },
+                )
+            }
         }
 
         SettingsGroup("Monitors & shortcuts") {
