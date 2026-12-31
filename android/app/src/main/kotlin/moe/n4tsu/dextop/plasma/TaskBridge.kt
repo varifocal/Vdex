@@ -391,8 +391,8 @@ internal class TaskBridge(
         private fun objectField(target: Any, name: String): Any? =
             runCatching { target.javaClass.getField(name).get(target) }.getOrNull()
 
-        private val ROOT_HEADER_RE = Regex("(?:RootTask|Stack)\s+id=(\d+).*?displayId=(\d+)")
-        private val TASK_LINE_RE = Regex("taskId=(\d+):\s*([A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+)\s+bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\](.*)")
+        private val ROOT_HEADER_RE = Regex("""(?:RootTask|Stack)\s+id=(\d+).*?displayId=(\d+)""")
+        private val TASK_LINE_RE = Regex("""taskId=(\d+):\s*([A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+)\s+bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\](.*)""")
 
         /**
          * Parses `am stack list` output across Android 9-16+ (both `Stack id=` and `RootTask id=`)
