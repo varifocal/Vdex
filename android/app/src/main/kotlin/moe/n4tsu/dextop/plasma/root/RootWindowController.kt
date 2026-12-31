@@ -10,14 +10,15 @@ import android.util.Log
 import moe.n4tsu.dextop.RootSuBridge
 import moe.n4tsu.dextop.plasma.TaskBridge
 import moe.n4tsu.dextop.plasma.TaskSnapshot
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Direct AOSP system-API window & task controller for [RootPlasmaShell].
+ * Universal AOSP system-API window & task manager for [RootPlasmaShell].
  *
- * Launches apps natively onto the target hardware display in freeform windowing mode
- * (zero outer VirtualDisplay, zero SurfaceView/TextureView mirroring) and manages
- * task focus, bounds, maximize, and close off the main thread.
+ * Drives real Android freeform tasks via `IActivityTaskManager`, `WindowContainerTransaction`,
+ * `ITaskStackListener`, and `ActivityOptions` freeform bounds, with universal `am`/`cmd window`
+ * fallbacks when hidden Binder signatures vary across Android releases or OEM skins.
  */
 internal class RootWindowController(
     private val context: Context,
@@ -27,13 +28,37 @@ internal class RootWindowController(
 ) {
     companion object {
         private const val TAG = "VdexRootWM"
-        private const val WINDOWING_MODE_FREEFORM = 5
+        const val WINDOWING_MODE_FULLSCREEN = 1
+        const val WINDOWING_MODE_FREEFORM = 5
     }
 
     private val bridge: TaskBridge? = privilegedService?.let { svc ->
         TaskBridge(svc, TAG) { args -> privilegedCommand?.invoke(args) }
     }
     private val cachedSnapshots = ConcurrentHashMap<Int, TaskSnapshot>()
+    private val restoreBounds = ConcurrentHashMap<Int, Rect>()
+    private val minimizedTasks: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap())
+
+    @Volatile
+    private var taskStackListenerToken: Any? = null
+
+    val hasLiveTaskStackListener: Boolean
+        get() = taskStackListenerToken != null
+
+    /** Registers an event-driven `ITaskStackListener` via Binder when available. */
+    fun registerTaskListener(onChanged: () -> Unit): Boolean {
+        if (taskStackListenerToken != null) return true
+        val b = bridge ?: return false
+        val listener = runCatching { b.registerTaskStackListener(onChanged) }.getOrNull()
+        taskStackListenerToken = listener
+        return listener != null
+    }
+
+    fun unregisterTaskListener() {
+        val token = taskStackListenerToken ?: return
+        taskStackListenerToken = null
+        runCatching { bridge?.unregisterTaskStackListener(token) }
+    }
 
     /** Launches [packageName] natively onto [displayId] in freeform bounds inside [workArea]. */
     fun launchApp(
@@ -68,19 +93,26 @@ internal class RootWindowController(
     }
 
     /** Queries visible user tasks currently hosted on [displayId], excluding Vdex's own backdrop. */
-    fun queryTasks(excludePackage: String = context.packageName): List<RootPlasmaWindow> {
+    fun queryTasks(
+        excludePackage: String = context.packageName,
+        workArea: Rect? = null,
+    ): List<RootPlasmaWindow> {
         val rawTasks: List<TaskSnapshot> = bridge?.let { runCatching { it.tasks(displayId) }.getOrNull() }
             ?: parseTasksFromShell(displayId)
         cachedSnapshots.clear()
-        if (rawTasks.isEmpty()) return emptyList()
 
+        val liveIds = HashSet<Int>(rawTasks.size)
         val pm = context.packageManager
         val windows = ArrayList<RootPlasmaWindow>(rawTasks.size)
+
         for (task in rawTasks) {
             cachedSnapshots[task.taskId] = task
+            liveIds.add(task.taskId)
             if (task.packageName == excludePackage) continue
             val label = task.label?.takeIf { it.isNotBlank() } ?: resolveAppLabel(pm, task.packageName)
             val b = task.bounds
+            val isMin = minimizedTasks.contains(task.taskId)
+            val isMax = workArea != null && RootWorkspaceGeometry.isEffectivelyMaximized(b, workArea)
             windows.add(
                 RootPlasmaWindow(
                     taskId = task.taskId,
@@ -90,15 +122,22 @@ internal class RootWindowController(
                     top = b.top,
                     right = b.right,
                     bottom = b.bottom,
-                    focused = task.focused,
+                    focused = task.focused && !isMin,
+                    maximized = isMax,
+                    minimized = isMin,
                 )
             )
         }
+
+        // Prune stale restore/minimized entries for closed tasks.
+        restoreBounds.keys.retainAll(liveIds)
+        minimizedTasks.retainAll(liveIds)
         return windows
     }
 
     fun focusTask(taskId: Int): Boolean {
         if (taskId < 0) return false
+        val wasMinimized = minimizedTasks.remove(taskId)
         val b = bridge
         val snap = cachedSnapshots[taskId]
         val viaBridge = if (b != null && snap != null) {
@@ -106,8 +145,28 @@ internal class RootWindowController(
         } else {
             false
         }
-        if (viaBridge) return true
-        return runPrivileged("am", "task", "focus", taskId.toString()) != null
+        val ok = viaBridge || focusViaShell(snap)
+        if (wasMinimized) {
+            restoreBounds[taskId]?.let { saved ->
+                if (!saved.isEmpty) resizeTask(taskId, saved)
+            }
+        }
+        return ok
+    }
+
+    private fun focusViaShell(snap: TaskSnapshot?): Boolean {
+        val comp = snap?.component?.flattenToShortString()
+            ?: snap?.packageName?.takeIf { it.isNotBlank() }?.let { pkg ->
+                context.packageManager.getLaunchIntentForPackage(pkg)?.component?.flattenToShortString()
+            }
+            ?: return false
+        return runPrivileged(
+            "am", "start",
+            "--display", displayId.toString(),
+            "--windowingMode", WINDOWING_MODE_FREEFORM.toString(),
+            "--activity-reorder-to-front",
+            "-n", comp,
+        ) != null
     }
 
     fun resizeTask(taskId: Int, bounds: Rect): Boolean {
@@ -130,8 +189,99 @@ internal class RootWindowController(
         ) != null
     }
 
+    /**
+     * Applies multiple task bound updates atomically via `WindowContainerTransaction` when
+     * `TaskBridge`'s organizer controller is available, or in one batched shell script otherwise.
+     */
+    fun applyBatchBounds(updates: List<Pair<Int, Rect>>): Boolean {
+        if (updates.isEmpty()) return true
+        val b = bridge
+        if (b != null) {
+            val paired = updates.mapNotNull { (id, rect) ->
+                val snap = cachedSnapshots[id] ?: return@mapNotNull null
+                snap to rect
+            }
+            if (paired.size == updates.size && runCatching { b.applyBatchBounds(paired) }.getOrDefault(false)) {
+                return true
+            }
+        }
+
+        val script = buildString {
+            for ((id, r) in updates) {
+                appendLine("(am task resize $id ${r.left} ${r.top} ${r.right} ${r.bottom} 2>/dev/null || true) &")
+            }
+            appendLine("wait")
+        }
+        if (RootSuBridge.isSuModeActive()) {
+            return RootSuBridge.executeScript(script, timeoutSeconds = 6L).succeeded
+        }
+        return updates.all { (id, r) -> resizeTask(id, r) }
+    }
+
+    /** Toggles between maximized [workArea] and the task's remembered freeform bounds. */
+    fun toggleMaximize(taskId: Int, currentBounds: Rect, workArea: Rect): Boolean {
+        if (taskId < 0) return false
+        minimizedTasks.remove(taskId)
+        val currentlyMax = RootWorkspaceGeometry.isEffectivelyMaximized(currentBounds, workArea)
+        val target = if (currentlyMax) {
+            restoreBounds.remove(taskId)?.takeIf { !it.isEmpty }
+                ?: RootWorkspaceGeometry.cascadeBounds(workArea, taskId % 4)
+        } else {
+            if (!currentBounds.isEmpty) {
+                restoreBounds[taskId] = Rect(currentBounds)
+            }
+            Rect(workArea)
+        }
+        val resized = resizeTask(taskId, target)
+        focusTask(taskId)
+        return resized
+    }
+
+    /** Snaps [taskId] to [snapZone] while remembering pre-snap bounds for later restore. */
+    fun snapTask(taskId: Int, currentBounds: Rect, workArea: Rect, snapZone: Int): Boolean {
+        if (taskId < 0) return false
+        val target = RootWorkspaceGeometry.snapBounds(workArea, snapZone) ?: return false
+        if (!currentBounds.isEmpty && !RootWorkspaceGeometry.isEffectivelyMaximized(currentBounds, workArea)) {
+            restoreBounds.putIfAbsent(taskId, Rect(currentBounds))
+        }
+        minimizedTasks.remove(taskId)
+        val ok = resizeTask(taskId, target)
+        focusTask(taskId)
+        return ok
+    }
+
+    /** Tiles two windows side-by-side atomically using [applyBatchBounds]. */
+    fun tileSideBySide(leftTaskId: Int, rightTaskId: Int, workArea: Rect): Boolean {
+        val leftRect = RootWorkspaceGeometry.snapBounds(workArea, VdexNativeBridge.SNAP_LEFT) ?: return false
+        val rightRect = RootWorkspaceGeometry.snapBounds(workArea, VdexNativeBridge.SNAP_RIGHT) ?: return false
+        minimizedTasks.remove(leftTaskId)
+        minimizedTasks.remove(rightTaskId)
+        return applyBatchBounds(listOf(leftTaskId to leftRect, rightTaskId to rightRect))
+    }
+
+    /** Minimizes [taskId] behind the Plasma backdrop while keeping it live in the dock. */
+    fun minimizeTask(taskId: Int, currentBounds: Rect): Boolean {
+        if (taskId < 0) return false
+        if (!currentBounds.isEmpty) {
+            restoreBounds[taskId] = Rect(currentBounds)
+        }
+        minimizedTasks.add(taskId)
+        val b = bridge
+        val snap = cachedSnapshots[taskId]
+        if (b != null && snap != null && runCatching { b.sendToBack(snap) }.getOrDefault(false)) {
+            return true
+        }
+        return false
+    }
+
+    fun isMinimized(taskId: Int): Boolean = minimizedTasks.contains(taskId)
+
+    fun savedRestoreBounds(taskId: Int): Rect? = restoreBounds[taskId]?.let(::Rect)
+
     fun closeTask(taskId: Int): Boolean {
         if (taskId < 0) return false
+        minimizedTasks.remove(taskId)
+        restoreBounds.remove(taskId)
         val b = bridge
         val snap = cachedSnapshots[taskId]
         val viaBridge = if (b != null && snap != null) {
@@ -140,7 +290,28 @@ internal class RootWindowController(
             false
         }
         if (viaBridge) return true
-        return runPrivileged("am", "task", "remove", taskId.toString()) != null
+        // Android 10-16 AOSP ActivityManagerShellCommand uses `am stack remove <taskId>`.
+        if (runPrivileged("am", "stack", "remove", taskId.toString()) != null) return true
+        val pkg = snap?.packageName
+        if (!pkg.isNullOrBlank()) {
+            return runPrivileged("am", "force-stop", pkg) != null
+        }
+        return false
+    }
+
+    /** Clamps all open freeform windows back inside [workArea] after display rotation or resize. */
+    fun clampAllToWorkArea(windows: List<RootPlasmaWindow>, workArea: Rect): Boolean {
+        val updates = ArrayList<Pair<Int, Rect>>()
+        for (w in windows) {
+            if (w.minimized) continue
+            val cur = Rect(w.left, w.top, w.right, w.bottom)
+            if (cur.isEmpty) continue
+            val clamped = RootWorkspaceGeometry.clampToWorkArea(cur, workArea)
+            if (clamped != cur) {
+                updates.add(w.taskId to clamped)
+            }
+        }
+        return applyBatchBounds(updates)
     }
 
     /** Queries launchable installed apps sorted by label (off the main thread). */
@@ -192,8 +363,12 @@ internal class RootWindowController(
         return null
     }
 
-    private fun parseTasksFromShell(targetDisplayId: Int): List<TaskSnapshot> {
+    internal fun parseTasksFromShell(targetDisplayId: Int): List<TaskSnapshot> {
         val output = runPrivileged("am", "stack", "list") ?: return emptyList()
+        return parseStackListOutput(output, targetDisplayId)
+    }
+
+    internal fun parseStackListOutput(output: String, targetDisplayId: Int): List<TaskSnapshot> {
         val tasks = ArrayList<TaskSnapshot>()
         var currentDisplay = -1
         val displayRegex = Regex("""displayId=(\d+)""")

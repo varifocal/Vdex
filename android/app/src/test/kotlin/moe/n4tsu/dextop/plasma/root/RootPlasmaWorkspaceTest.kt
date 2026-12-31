@@ -52,8 +52,8 @@ class RootPlasmaWorkspaceTest {
             VdexNativeBridge.hitTestSnapZone(640, 300, work.left, work.top, work.right, work.bottom, 24),
         )
 
-        val leftHalf = RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_LEFT)
-        val rightHalf = RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_RIGHT)
+        val leftHalf = RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_LEFT, gapPx = 0)
+        val rightHalf = RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_RIGHT, gapPx = 0)
         val maxRect = RootWorkspaceGeometry.snapBounds(work, VdexNativeBridge.SNAP_MAXIMIZE)
         assertEquals(Rect(0, 48, 640, 640), leftHalf)
         assertEquals(Rect(640, 48, 1280, 640), rightHalf)

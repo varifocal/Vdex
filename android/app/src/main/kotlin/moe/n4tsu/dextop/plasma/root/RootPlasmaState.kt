@@ -87,6 +87,14 @@ internal class RootPlasmaInteractionState {
 
 /** Pure integer workspace geometry helpers for zero-mirroring AOSP freeform placement. */
 internal object RootWorkspaceGeometry {
+    const val MIN_WINDOW_WIDTH_PX = 320
+    const val MIN_WINDOW_HEIGHT_PX = 240
+
+    const val EDGE_LEFT = 1 shl 0
+    const val EDGE_TOP = 1 shl 1
+    const val EDGE_RIGHT = 1 shl 2
+    const val EDGE_BOTTOM = 1 shl 3
+
     fun workArea(
         displayWidth: Int,
         displayHeight: Int,
@@ -102,8 +110,8 @@ internal object RootWorkspaceGeometry {
     }
 
     fun cascadeBounds(workArea: Rect, index: Int): Rect {
-        val workW = workArea.width().coerceAtLeast(320)
-        val workH = workArea.height().coerceAtLeast(240)
+        val workW = workArea.width().coerceAtLeast(MIN_WINDOW_WIDTH_PX)
+        val workH = workArea.height().coerceAtLeast(MIN_WINDOW_HEIGHT_PX)
         val winW = ((workW * 64) / 100).coerceIn(360.coerceAtMost(workW), workW)
         val winH = ((workH * 78) / 100).coerceIn(280.coerceAtMost(workH), workH)
 
@@ -118,13 +126,77 @@ internal object RootWorkspaceGeometry {
         return Rect(left, top, left + winW, top + winH)
     }
 
-    fun snapBounds(workArea: Rect, snapZone: Int): Rect? {
+    fun snapBounds(workArea: Rect, snapZone: Int, gapPx: Int = 6): Rect? {
         val midX = (workArea.left + workArea.right) / 2
+        val halfGap = (gapPx / 2).coerceAtLeast(0)
         return when (snapZone) {
-            VdexNativeBridge.SNAP_LEFT -> Rect(workArea.left, workArea.top, midX, workArea.bottom)
-            VdexNativeBridge.SNAP_RIGHT -> Rect(midX, workArea.top, workArea.right, workArea.bottom)
+            VdexNativeBridge.SNAP_LEFT -> Rect(workArea.left, workArea.top, (midX - halfGap).coerceAtLeast(workArea.left + MIN_WINDOW_WIDTH_PX), workArea.bottom)
+            VdexNativeBridge.SNAP_RIGHT -> Rect((midX + halfGap).coerceAtMost(workArea.right - MIN_WINDOW_WIDTH_PX), workArea.top, workArea.right, workArea.bottom)
             VdexNativeBridge.SNAP_MAXIMIZE -> Rect(workArea)
             else -> null
         }
+    }
+
+    /** Translates [startBounds] by ([dx], [dy]) while keeping the titlebar reachable inside [workArea]. */
+    fun clampDragBounds(
+        startBounds: Rect,
+        dx: Int,
+        dy: Int,
+        workArea: Rect,
+        minVisibleTitlePx: Int = 96,
+    ): Rect {
+        val w = startBounds.width().coerceAtLeast(MIN_WINDOW_WIDTH_PX)
+        val h = startBounds.height().coerceAtLeast(MIN_WINDOW_HEIGHT_PX)
+        val minLeft = workArea.left - (w - minVisibleTitlePx).coerceAtLeast(0)
+        val maxLeft = (workArea.right - minVisibleTitlePx).coerceAtLeast(workArea.left)
+        val minTop = workArea.top
+        val maxTop = (workArea.bottom - 48).coerceAtLeast(workArea.top)
+        val newLeft = (startBounds.left + dx).coerceIn(minLeft, maxLeft)
+        val newTop = (startBounds.top + dy).coerceIn(minTop, maxTop)
+        return Rect(newLeft, newTop, newLeft + w, newTop + h)
+    }
+
+    /** Applies an 8-way edge/corner resize clamped to minimum size and [workArea]. */
+    fun clampResizeBounds(
+        startBounds: Rect,
+        edgeMask: Int,
+        dx: Int,
+        dy: Int,
+        workArea: Rect,
+    ): Rect {
+        var left = startBounds.left
+        var top = startBounds.top
+        var right = startBounds.right
+        var bottom = startBounds.bottom
+
+        if ((edgeMask and EDGE_LEFT) != 0) {
+            left = (left + dx).coerceIn(workArea.left, right - MIN_WINDOW_WIDTH_PX)
+        }
+        if ((edgeMask and EDGE_RIGHT) != 0) {
+            right = (right + dx).coerceIn(left + MIN_WINDOW_WIDTH_PX, workArea.right)
+        }
+        if ((edgeMask and EDGE_TOP) != 0) {
+            top = (top + dy).coerceIn(workArea.top, bottom - MIN_WINDOW_HEIGHT_PX)
+        }
+        if ((edgeMask and EDGE_BOTTOM) != 0) {
+            bottom = (bottom + dy).coerceIn(top + MIN_WINDOW_HEIGHT_PX, workArea.bottom)
+        }
+        return Rect(left, top, right, bottom)
+    }
+
+    fun isEffectivelyMaximized(bounds: Rect, workArea: Rect, tolerancePx: Int = 20): Boolean {
+        return kotlin.math.abs(bounds.left - workArea.left) <= tolerancePx &&
+            kotlin.math.abs(bounds.top - workArea.top) <= tolerancePx &&
+            kotlin.math.abs(bounds.right - workArea.right) <= tolerancePx &&
+            kotlin.math.abs(bounds.bottom - workArea.bottom) <= tolerancePx
+    }
+
+    /** Clamps an existing window back inside a rotated/resized [workArea]. */
+    fun clampToWorkArea(bounds: Rect, workArea: Rect): Rect {
+        val w = bounds.width().coerceIn(MIN_WINDOW_WIDTH_PX.coerceAtMost(workArea.width()), workArea.width())
+        val h = bounds.height().coerceIn(MIN_WINDOW_HEIGHT_PX.coerceAtMost(workArea.height()), workArea.height())
+        val left = bounds.left.coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
+        val top = bounds.top.coerceIn(workArea.top, (workArea.bottom - h).coerceAtLeast(workArea.top))
+        return Rect(left, top, left + w, top + h)
     }
 }

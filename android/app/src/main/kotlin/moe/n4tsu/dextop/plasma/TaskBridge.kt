@@ -221,7 +221,7 @@ internal class TaskBridge(
             true
         }.onFailure { log("close", it) }.getOrDefault(false)
         if (binderOk) return true
-        if (runShell("am", "task", "remove", task.taskId.toString()) != null) return true
+        if (runShell("am", "stack", "remove", task.taskId.toString()) != null) return true
         if (task.packageName.isNotBlank()) {
             return runShell("am", "force-stop", task.packageName) != null
         }
