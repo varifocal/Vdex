@@ -1359,6 +1359,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var secureDisplay = false
     private var showSystemDecorations = false
     private var autoOnlySession = false
+    private var rootNativeDisplay0Session = false
     private var forceFreeformSession = false
     private val windowDiagnosticExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "Dextop-window-diagnostics").apply { isDaemon = true }
@@ -2516,6 +2517,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     override fun onServiceConnected() {
+        RootSuBridge.syncPreferences(this)
         if (serviceDestroyed) {
             Log.w(logTag, "Ignoring accessibility connection delivered after service destruction")
             return
@@ -3550,12 +3552,57 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             createHeadlessDisplay()
             return
         }
+        if (shouldUseRootNativeDisplay0()) {
+            startRootNativeDisplay0Session()
+            return
+        }
         addWindow()
         pending = null
         active = true
         startHostDisplayMonitor()
         setPhoneNavigationDisabled(true)
         Log.i(logTag, "start direct ${targetWidth}x$targetHeight/$density")
+    }
+
+    private fun shouldUseRootNativeDisplay0(): Boolean =
+        !autoOnlySession && !laptopModeActive && RootSuBridge.isZeroVirtualDisplayActive(this)
+
+    private fun startRootNativeDisplay0Session() {
+        rootNativeDisplay0Session = true
+        pending = null
+        active = true
+        targetDisplayId = Display.DEFAULT_DISPLAY
+        mirrorDisplayId = Display.DEFAULT_DISPLAY
+        val dm = resources.displayMetrics
+        val stockDensity = dm.densityDpi
+        targetWidth = maxOf(dm.widthPixels, dm.heightPixels)
+        targetHeight = minOf(dm.widthPixels, dm.heightPixels)
+        val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
+        VdexRootOptimizer.engageDisplay0(
+            context = this,
+            selection = selection,
+            isSamsung = desktopEnvironment.id == "samsung_dex",
+            requestedDensityDpi = density,
+            stockDensityDpi = stockDensity,
+        )
+        sessionJournal.running(Display.DEFAULT_DISPLAY)
+        applyWindowManagerSelection("root_native_display0")
+        OperationLog.i(
+            this,
+            "RootNativeDisplay0",
+            "Display 0 zero-VirtualDisplay session active selection=$selection ${targetWidth}x$targetHeight/$density"
+        )
+        completeStart(
+            Result.success(
+                mapOf(
+                    "displayId" to Display.DEFAULT_DISPLAY,
+                    "width" to targetWidth,
+                    "height" to targetHeight,
+                    "density" to density,
+                    "mode" to "root_native_display0",
+                )
+            )
+        )
     }
 
     private val plasmaHost = object : moe.n4tsu.dextop.plasma.DesktopShell.Host {
@@ -3634,13 +3681,24 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
         val wantPlasma = carShell || selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
         val perfMode = moe.n4tsu.dextop.plasma.PlasmaSettings.load(this).performanceMode
-        val wantNative = !carShell && selection == moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE
+        val wantNative = !carShell && (selection == moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE ||
+            (rootNativeDisplay0Session && selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM))
         val wantBook = !carShell && !wantNative
         val existing = plasmaShell
         if (!wantPlasma) {
             if (existing != null) {
                 stopPlasmaShell(restoreWindows = true)
-                launchHome()
+                if (rootNativeDisplay0Session) {
+                    VdexRootOptimizer.engageDisplay0(
+                        context = this,
+                        selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM,
+                        isSamsung = desktopEnvironment.id == "samsung_dex",
+                        requestedDensityDpi = density,
+                        stockDensityDpi = resources.displayMetrics.densityDpi,
+                    )
+                } else {
+                    launchHome()
+                }
                 OperationLog.i(this, "PlasmaShell", "switched to system window manager reason=$reason")
             }
             startSystemFreeform()
@@ -14972,6 +15030,11 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             .onFailure { Log.e(logTag, "physical input restoration failed", it) }
         restoreDextopSwipeIme()
 
+        val wasRootDisplay0 = rootNativeDisplay0Session
+        rootNativeDisplay0Session = false
+        if (wasRootDisplay0) {
+            VdexRootOptimizer.releaseDisplay0(this)
+        }
         VdexPerfBoost.release(this, privilegedAccess)
         stopSystemFreeform()
         stopPlasmaShell(restoreWindows = false)
@@ -15005,6 +15068,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // Settings.Global is only a request to OverlayDisplayAdapter.  Do not
         // restore the phone/DeX environment or mark the session finished until
         // the display manager has observed the requested display disappear.
+        if (wasRootDisplay0) {
+            finishStop(wasActive, cleanupGeneration)
+            return
+        }
         releasePhoneOwnedDisplay("session_stop")
         clearOverlayDisplayRequestTwice("session_stop display=$displayBeingRemoved")
         awaitStoppedDisplay(
