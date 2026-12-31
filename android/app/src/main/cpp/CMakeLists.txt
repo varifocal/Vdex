@@ -70,3 +70,29 @@ target_link_options(vdex_panicd PRIVATE
     -pie
     -Wl,--gc-sections
 )
+
+# Lean C11 JNI helper for Root Plasma frame pacing metrics and zero-alloc geometry.
+add_library(vdex_native SHARED vdex_native.c)
+
+set_target_properties(vdex_native PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
+
+target_compile_options(vdex_native PRIVATE
+    -O3
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Werror
+    -fvisibility=hidden
+    -ffunction-sections
+    -fdata-sections
+)
+
+target_link_options(vdex_native PRIVATE
+    -Wl,--gc-sections
+)
+
+target_link_libraries(vdex_native log)
