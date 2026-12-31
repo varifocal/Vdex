@@ -209,6 +209,16 @@ internal object VdexRootOptimizer {
             "Display 0 engaged selection=$selection book=$isBookCompositor sysuiTakeover=$wantSystemUiTakeover oemKeys=${mutatedOemKeys.size} rc=${syncRes.exitCode}",
         )
 
+        // Arm the standalone C11 hardware panic watchdog with the exact snapshotted restore script.
+        val panicRestoreCommands = buildRestoreScript(prefs, forceDensityReset = requestedDensityDpi in 140..480 && requestedDensityDpi != stockDensityDpi)
+        executor.execute {
+            runCatching {
+                PanicDaemonController.arm(appCtx, panicRestoreCommands)
+            }.onFailure {
+                Log.w(TAG, "panic daemon arm failed: ${it.message}")
+            }
+        }
+
         // Async universal root performance & Display 0 tuning.
         executor.execute {
             runCatching {
@@ -257,8 +267,35 @@ internal object VdexRootOptimizer {
             prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
         if (!wasEngaged) return
 
+        val script = buildRestoreScript(prefs, forceDensityReset = false)
+
+        executor.execute {
+            runCatching {
+                RootSuBridge.executeScript(script, timeoutSeconds = 12L)
+                PanicDaemonController.disarm()
+                prefs.edit()
+                    .putBoolean(KEY_ENGAGED, false)
+                    .putBoolean(KEY_DENSITY_CHANGED, false)
+                    .putBoolean(KEY_DEX_BRIDGE_APPLIED, false)
+                    .putBoolean(KEY_DEX_SUPPRESSED, false)
+                    .putBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
+                    .putBoolean(KEY_FREEFORM_APPLIED, false)
+                    .putBoolean(KEY_POLICY_CONTROL_APPLIED, false)
+                    .remove(KEY_MUTATED_OEM_KEYS)
+                    .apply()
+                OperationLog.i(appCtx, TAG, "Display 0 root state and SystemUI chrome restored cleanly")
+            }.onFailure {
+                Log.w(TAG, "releaseDisplay0 failed: ${it.message}")
+            }
+        }
+    }
+
+    private fun buildRestoreScript(
+        prefs: android.content.SharedPreferences,
+        forceDensityReset: Boolean,
+    ): String {
         val mutatedOemKeys = prefs.getStringSet(KEY_MUTATED_OEM_KEYS, emptySet()) ?: emptySet()
-        val script = buildString {
+        return buildString {
             if (prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)) {
                 if (Build.VERSION.SDK_INT >= 30) {
                     appendLine("cmd statusbar disable-for-setup false 2>/dev/null || true")
@@ -278,7 +315,7 @@ internal object VdexRootOptimizer {
                     appendLine("wm set-display-engagement-mode -d 0 0 2>/dev/null || true")
                 }
             }
-            if (prefs.getBoolean(KEY_DENSITY_CHANGED, false)) {
+            if (forceDensityReset || prefs.getBoolean(KEY_DENSITY_CHANGED, false)) {
                 appendLine("wm density reset -d 0 2>/dev/null || wm density reset 2>/dev/null || true")
             }
             if (prefs.getBoolean(KEY_DEX_BRIDGE_APPLIED, false) || prefs.getBoolean(KEY_DEX_SUPPRESSED, false)) {
@@ -296,25 +333,6 @@ internal object VdexRootOptimizer {
             }
             appendRestore("system", "min_refresh_rate", prefs.getString(KEY_SAVED_MIN_HZ, null))
             appendRestore("system", "peak_refresh_rate", prefs.getString(KEY_SAVED_PEAK_HZ, null))
-        }
-
-        executor.execute {
-            runCatching {
-                RootSuBridge.executeScript(script, timeoutSeconds = 12L)
-                prefs.edit()
-                    .putBoolean(KEY_ENGAGED, false)
-                    .putBoolean(KEY_DENSITY_CHANGED, false)
-                    .putBoolean(KEY_DEX_BRIDGE_APPLIED, false)
-                    .putBoolean(KEY_DEX_SUPPRESSED, false)
-                    .putBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
-                    .putBoolean(KEY_FREEFORM_APPLIED, false)
-                    .putBoolean(KEY_POLICY_CONTROL_APPLIED, false)
-                    .remove(KEY_MUTATED_OEM_KEYS)
-                    .apply()
-                OperationLog.i(appCtx, TAG, "Display 0 root state and SystemUI chrome restored cleanly")
-            }.onFailure {
-                Log.w(TAG, "releaseDisplay0 failed: ${it.message}")
-            }
         }
     }
 

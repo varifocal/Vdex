@@ -2331,6 +2331,22 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var keyguardLockObservedSinceScreenOff = false
     private var unlockCandidateSince = 0L
     private var unlockResumeScheduled = false
+    private var panicStopReceiverRegistered = false
+    private val panicStopReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != PanicDaemonController.ACTION_PANIC_STOP) return
+            Log.w(logTag, "received hardware panic stop broadcast; tearing down session")
+            if (rootNativeDisplay0Session) {
+                rootNativeDisplay0Session = false
+                VdexRootOptimizer.releaseDisplay0(this@MirrorService)
+            }
+            if (active || stopping || pending != null) {
+                stop()
+            } else {
+                stopPlasmaShell(restoreWindows = false)
+            }
+        }
+    }
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (!active) return
@@ -2573,6 +2589,14 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 RECEIVER_NOT_EXPORTED
             )
             screenReceiverRegistered = true
+        }
+        if (!panicStopReceiverRegistered) {
+            registerReceiver(
+                panicStopReceiver,
+                IntentFilter(PanicDaemonController.ACTION_PANIC_STOP),
+                RECEIVER_EXPORTED
+            )
+            panicStopReceiverRegistered = true
         }
         Log.i(logTag, "accessibility connected")
         if (pendingDemo) {
@@ -3313,6 +3337,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // so used to leave the service's stopping latch set forever.
         if (instance === this && !pausedForAndroid && (active || stopping || pending != null)) stop()
         if (screenReceiverRegistered) unregisterReceiver(screenReceiver)
+        if (panicStopReceiverRegistered) unregisterReceiver(panicStopReceiver)
+        panicStopReceiverRegistered = false
         inputManager?.unregisterInputDeviceListener(inputDeviceListener)
         sensorManager?.unregisterListener(hingeListener)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
