@@ -44,6 +44,9 @@ class SystemUiCullerTest {
             isSamsung = false,
         )
         assertContains(cullScript, "cmd statusbar disable-for-setup true")
+        assertContains(cullScript, "am send-trim-memory com.android.systemui COMPLETE")
+        assertContains(cullScript, "background/cgroup.procs")
+        assertContains(cullScript, "renice -n 10")
         assertTrue(mutated.contains("oem_global_task_bar"))
         assertTrue(mutated.contains("oem_global_nav_gesture_hint"))
         assertTrue(mutated.contains("oem_desk_global_desktop_mode"))
@@ -58,6 +61,8 @@ class SystemUiCullerTest {
             savedPolicyControl = null,
         )
         assertContains(restoreScript, "cmd statusbar disable-for-setup false")
+        assertContains(restoreScript, "foreground/cgroup.procs")
+        assertContains(restoreScript, "renice -n 0")
         assertContains(restoreScript, "settings put global task_bar 1")
         assertContains(restoreScript, "settings put global navigation_bar_gesture_hint 1")
         assertContains(restoreScript, "settings put global desktop_mode 1")

@@ -47,6 +47,7 @@ internal object VdexRootOptimizer {
         SettingSpec("saved_min_refresh_rate", "system", "min_refresh_rate"),
         SettingSpec("saved_peak_refresh_rate", "system", "peak_refresh_rate"),
         SettingSpec("saved_policy_control", "global", "policy_control"),
+        SettingSpec("saved_disable_window_blurs", "global", "disable_window_blurs"),
     )
 
     private val ALL_SNAPSHOT_SPECS: List<SettingSpec> =
@@ -165,6 +166,9 @@ internal object VdexRootOptimizer {
                     isSamsung = isSamsung,
                 )
                 append(cullScript)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    appendLine("settings put global disable_window_blurs 1 2>/dev/null || true")
+                }
                 mutatedOemKeys.addAll(newlyMutated)
             } else if (hadSystemUiTakeover) {
                 append(
@@ -245,7 +249,15 @@ internal object VdexRootOptimizer {
                             appendLine("settings put system peak_refresh_rate $hzInt 2>/dev/null || true")
                         }
                         if (!homePkg.isNullOrBlank() && homePkg != appCtx.packageName) {
-                            appendLine("am send-trim-memory ${RootSuBridge.shellQuote(homePkg)} COMPLETE 2>/dev/null || true")
+                            val quotedHome = RootSuBridge.shellQuote(homePkg)
+                            appendLine("am send-trim-memory $quotedHome COMPLETE 2>/dev/null || true")
+                            appendLine(
+                                "for _hpid in $(pidof $quotedHome 2>/dev/null); do " +
+                                    "for _cg in /dev/cpuset/background/cgroup.procs /sys/fs/cgroup/cpuset/background/cgroup.procs " +
+                                    "/sys/fs/cgroup/background/cgroup.procs; do " +
+                                    "[ -w "\$_cg" ] && echo "\$_hpid" > "\$_cg" 2>/dev/null && break; done; " +
+                                    "renice -n 10 -p "\$_hpid" 2>/dev/null || true; done || true",
+                            )
                         }
                     }
                 }
@@ -363,6 +375,7 @@ internal object VdexRootOptimizer {
                 appendLine("device_config set_sync_disabled_for_tests none 2>/dev/null || true")
                 appendLine("device_config delete activity_manager max_phantom_processes 2>/dev/null || true")
                 appendRestoreSetting("global", "settings_enable_monitor_phantom_procs", snapshot["saved_monitor_phantom_procs"])
+                appendRestoreSetting("global", "disable_window_blurs", snapshot["saved_disable_window_blurs"])
             }
             appendRestoreSetting("system", "min_refresh_rate", snapshot["saved_min_refresh_rate"])
             appendRestoreSetting("system", "peak_refresh_rate", snapshot["saved_peak_refresh_rate"])

@@ -138,6 +138,16 @@ internal object SystemUiCuller {
                     appendLine("am send-trim-memory com.sec.android.desktopmode.uiservice COMPLETE 2>/dev/null || true")
                 }
             }
+            // Flush SystemUI's HWUI/Skia GPU caches and move its idle ticks off big cores.
+            // Binder priority inheritance still boosts synchronous WM Shell / TaskOrganizer calls.
+            appendLine("am send-trim-memory com.android.systemui COMPLETE 2>/dev/null || true")
+            appendLine(
+                "for _spid in $(pidof com.android.systemui 2>/dev/null); do " +
+                    "for _cg in /dev/cpuset/background/cgroup.procs /sys/fs/cgroup/cpuset/background/cgroup.procs " +
+                    "/sys/fs/cgroup/background/cgroup.procs; do " +
+                    "[ -w \"\$_cg\" ] && echo \"\$_spid\" > \"\$_cg\" 2>/dev/null && break; done; " +
+                    "renice -n 10 -p \"\$_spid\" 2>/dev/null || true; done || true",
+            )
         }
         return script to mutated
     }
@@ -162,6 +172,13 @@ internal object SystemUiCuller {
                 appendRestoreSetting(spec.namespace, spec.key, snapshot[spec.id])
             }
         }
+        appendLine(
+            "for _spid in $(pidof com.android.systemui 2>/dev/null); do " +
+                "for _cg in /dev/cpuset/foreground/cgroup.procs /sys/fs/cgroup/cpuset/foreground/cgroup.procs " +
+                "/sys/fs/cgroup/foreground/cgroup.procs /dev/cpuset/top-app/cgroup.procs; do " +
+                "[ -w \"\$_cg\" ] && echo \"\$_spid\" > \"\$_cg\" 2>/dev/null && break; done; " +
+                "renice -n 0 -p \"\$_spid\" 2>/dev/null || true; done || true",
+        )
     }
 
     internal fun StringBuilder.appendRestoreSetting(namespace: String, key: String, saved: String?) {
