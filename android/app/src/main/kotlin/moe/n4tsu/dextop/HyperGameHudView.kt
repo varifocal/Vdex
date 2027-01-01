@@ -57,7 +57,7 @@ internal class HyperGameHudView(
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
 
-    @Volatile private var displayLine = "-- FPS  CPU --% -.--G  GPU --%  RAM --G"
+    @Volatile private var displayLine = "-- FPS  CPU --% -.--G  GPU --% ---M  --°C  RAM --G"
     @Volatile private var lastFps = 0
     @Volatile private var draggable = false
     @Volatile private var running = false
@@ -85,7 +85,7 @@ internal class HyperGameHudView(
             while (running) {
                 runCatching { sampleOnce() }
                 try {
-                    Thread.sleep(1000L)
+                    Thread.sleep(1500L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -104,11 +104,12 @@ internal class HyperGameHudView(
 
     private fun sampleOnce() {
         val pkg = targetPackageProvider()
-        val refreshLayer = (layerRefreshCounter++ % 5 == 0) || cachedLayerName.isEmpty()
+        // Avoid calling `dumpsys SurfaceFlinger --list` frequently (it acquires SF state lock).
+        val refreshLayer = (layerRefreshCounter++ % 20 == 0) || cachedLayerName.isEmpty()
         val qPkg = RootSuBridge.shellQuote(pkg)
         val qLayer = RootSuBridge.shellQuote(cachedLayerName)
 
-        // Single batched persistent root shell read: zero forks, < 2ms total.
+        // Single batched persistent root shell read: zero forks.
         val script = buildString {
             appendLine("printf '__STAT__\\n'; head -n 1 /proc/stat 2>/dev/null || true")
             appendLine("printf '__FREQ__\\n'; cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq 2>/dev/null || true")
@@ -118,6 +119,11 @@ internal class HyperGameHudView(
                 "cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage " +
                     "/sys/class/kgsl/kgsl-3d0/devfreq/gpu_load " +
                     "/sys/class/misc/mali0/device/utilisation 2>/dev/null | head -n 1 || true",
+            )
+            appendLine("printf '__GPUF__\\n'")
+            appendLine(
+                "cat /sys/class/kgsl/kgsl-3d0/devfreq/cur_freq " +
+                    "/sys/class/misc/mali0/device/devfreq/*/cur_freq 2>/dev/null | head -n 1 || true",
             )
             if (refreshLayer && pkg.isNotBlank()) {
                 appendLine("printf '__LAYER__\\n'")
@@ -139,13 +145,14 @@ internal class HyperGameHudView(
         var memTotalKb = 0L
         var memAvailKb = 0L
         var gpuPct = -1
+        var gpuFreqRaw = 0L
         val frameTimestampsNs = ArrayList<Long>(64)
         var section = ""
 
         out.lineSequence().forEach { raw ->
             val line = raw.trim()
             if (line == "__STAT__" || line == "__FREQ__" || line == "__MEM__" ||
-                line == "__GPU__" || line == "__LAYER__" || line == "__LAT__"
+                line == "__GPU__" || line == "__GPUF__" || line == "__LAYER__" || line == "__LAT__"
             ) {
                 section = line
                 return@forEach
@@ -183,6 +190,10 @@ internal class HyperGameHudView(
                     val digits = Regex("(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull()
                     if (digits != null) gpuPct = digits.coerceIn(0, 100)
                 }
+                "__GPUF__" -> {
+                    val f = line.toLongOrNull() ?: 0L
+                    if (f > 0L) gpuFreqRaw = f
+                }
                 "__LAYER__" -> {
                     val parsed = parseLayerName(line)
                     if (parsed.isNotEmpty()) cachedLayerName = parsed
@@ -206,19 +217,27 @@ internal class HyperGameHudView(
         } else {
             -1.0
         }
+        val gpuMhz = when {
+            gpuFreqRaw >= 10_000_000L -> gpuFreqRaw / 1_000_000L
+            gpuFreqRaw >= 100_000L -> gpuFreqRaw / 1_000L
+            else -> gpuFreqRaw
+        }
 
+        val thermal = HyperGameModeController.thermalStatus
         val fpsStr = if (fps > 0) String.format("%2d FPS", fps) else "-- FPS"
         val clkStr = if (peakCpuKhz > 0L) String.format(" %.1fG", peakCpuKhz / 1_000_000.0) else ""
         val cpuStr = if (cpuPct >= 0) String.format("CPU %2d%%%s", cpuPct, clkStr) else "CPU --%$clkStr"
-        val gpuStr = if (gpuPct >= 0) String.format("GPU %2d%%", gpuPct) else "GPU --%"
+        val gpuClkStr = if (gpuMhz > 0L) String.format(" %dM", gpuMhz) else ""
+        val gpuStr = if (gpuPct >= 0) String.format("GPU %2d%%%s", gpuPct, gpuClkStr) else "GPU --%$gpuClkStr"
+        val tempStr = if (thermal.dieC > 0) String.format("%2d°C", thermal.dieC) else "--°C"
         val ramStr = if (ramUsedGb >= 0.0) String.format("RAM %.1fG", ramUsedGb) else "RAM --G"
-        val nextLine = "$fpsStr  $cpuStr  $gpuStr  $ramStr"
+        val nextLine = "$fpsStr  $cpuStr  $gpuStr  $tempStr  $ramStr"
         displayLine = nextLine
         mainHandler.post { invalidate() }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val sampleW = textPaint.measureText("120 FPS  CPU 99% 3.9G  GPU 99%  RAM 9.9G")
+        val sampleW = textPaint.measureText("120 FPS  CPU 99% 2.2G  GPU 99% 840M  72°C  RAM 9.9G")
         val padH = (12f * density).roundToInt()
         val dotSpace = (14f * density).roundToInt()
         val w = (sampleW + padH * 2 + dotSpace).roundToInt()
@@ -232,8 +251,12 @@ internal class HyperGameHudView(
         canvas.drawRoundRect(bgRect, radius, radius, bgPaint)
         canvas.drawRoundRect(bgRect, radius, radius, if (draggable) dragBorderPaint else borderPaint)
 
+        val thermalTier = HyperGameModeController.thermalStatus.tier
         dotPaint.color = when {
             draggable -> Color.rgb(168, 199, 250)
+            thermalTier == HyperPowerProfiles.ThermalTier.STEP_DOWN_2 ||
+                thermalTier == HyperPowerProfiles.ThermalTier.EMERGENCY_COOL -> Color.rgb(255, 92, 92)
+            thermalTier == HyperPowerProfiles.ThermalTier.STEP_DOWN_1 -> Color.rgb(255, 179, 71)
             lastFps >= 55 -> Color.rgb(109, 213, 140)
             lastFps >= 30 -> Color.rgb(255, 204, 102)
             lastFps > 0 -> Color.rgb(255, 117, 117)

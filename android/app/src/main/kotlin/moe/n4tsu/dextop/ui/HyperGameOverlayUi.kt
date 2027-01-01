@@ -84,7 +84,12 @@ internal data class OverlayBtDevice(
 )
 
 internal data class HyperOverlaySnapshot(
-    val cpuTempC: Int?,
+    val dieTempC: Int,
+    val skinTempC: Int,
+    val battTempC: Int,
+    val thermalTier: HyperPowerProfiles.ThermalTier,
+    val thermalLatched: Boolean,
+    val overclockOn: Boolean,
     val batteryPct: Int,
     val charging: Boolean,
     val freeRamMb: Int,
@@ -142,6 +147,9 @@ internal fun HyperGameOverlayPanel(
         var mediaMuted by remember { mutableStateOf(false) }
         var brightness by remember { mutableFloatStateOf(0.6f) }
         var activeProfile by remember { mutableStateOf(HyperGameModeController.currentPowerProfile) }
+        var overclockOn by remember {
+            mutableStateOf(HyperGameModeController.currentPowerProfile == HyperPowerProfiles.PROFILE_OVERCLOCK)
+        }
         var hudOn by remember { mutableStateOf(persistentHudEnabled) }
         var page by remember { mutableStateOf("main") }
         var actionNote by remember { mutableStateOf<String?>(null) }
@@ -153,6 +161,7 @@ internal fun HyperGameOverlayPanel(
             mediaMuted = loaded.mediaMuted
             brightness = loaded.brightnessFraction
             activeProfile = loaded.activeProfileId
+            overclockOn = loaded.overclockOn
         }
 
         LaunchedEffect(Unit) {
@@ -243,6 +252,7 @@ internal fun HyperGameOverlayPanel(
                             mediaMuted = mediaMuted,
                             brightness = brightness,
                             activeProfile = activeProfile,
+                            overclockOn = overclockOn,
                             hudOn = hudOn,
                             actionNote = actionNote,
                             onDismiss = onDismiss,
@@ -308,11 +318,25 @@ internal fun HyperGameOverlayPanel(
                             },
                             onSelectProfile = { prof ->
                                 activeProfile = prof.id
+                                overclockOn = prof.id == HyperPowerProfiles.PROFILE_OVERCLOCK
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
                                         HyperGameModeController.switchPowerProfileLive(context, prof.id)
                                     }
                                     actionNote = "${prof.title} active"
+                                    refreshSnapshot()
+                                }
+                            },
+                            onToggleOverclock = {
+                                val wantOn = !overclockOn
+                                scope.launch {
+                                    val (nowOn, msg) = withContext(Dispatchers.IO) {
+                                        HyperGameModeController.toggleOverclockLive(context, wantOn)
+                                    }
+                                    overclockOn = nowOn
+                                    activeProfile = HyperGameModeController.currentPowerProfile
+                                    actionNote = msg
+                                    refreshSnapshot()
                                 }
                             },
                             onFreeRam = {
@@ -355,6 +379,7 @@ private fun MainQsPage(
     mediaMuted: Boolean,
     brightness: Float,
     activeProfile: String,
+    overclockOn: Boolean,
     hudOn: Boolean,
     actionNote: String?,
     onDismiss: () -> Unit,
@@ -369,6 +394,7 @@ private fun MainQsPage(
     onVolumeChange: (Float) -> Unit,
     onBrightnessChange: (Float) -> Unit,
     onSelectProfile: (HyperPowerProfiles.DynamicProfile) -> Unit,
+    onToggleOverclock: () -> Unit,
     onFreeRam: () -> Unit,
     onScreenshot: () -> Unit,
     onToggleRecord: () -> Unit,
@@ -398,13 +424,17 @@ private fun MainQsPage(
                 )
                 val telemetry = snap?.let { s ->
                     buildString {
-                        s.cpuTempC?.let { append("${it}°C") }
+                        if (s.dieTempC > 0) append("Die ${s.dieTempC}°C")
+                        if (s.skinTempC > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("Skin ${s.skinTempC}°C")
+                        }
                         if (isNotEmpty()) append(" · ")
                         append("${s.batteryPct}%")
                         if (s.charging) append("+")
-                        if (s.freeRamMb > 0) append(" · ${s.freeRamMb} MB free")
+                        if (s.freeRamMb > 0) append(" · ${s.freeRamMb} MB")
                     }
-                } ?: "Reading telemetry..."
+                } ?: "Reading SM-X216B telemetry..."
                 Text(
                     text = telemetry,
                     style = MaterialTheme.typography.bodySmall,
@@ -536,6 +566,98 @@ private fun MainQsPage(
                 onIconClick = onToggleHud,
                 onBodyClick = onToggleHud,
             )
+        }
+
+        // Dedicated SM-X216B Thermal-Guarded Overclock Button
+        val tier = snap?.thermalTier ?: HyperPowerProfiles.ThermalTier.NOMINAL
+        val thermalSteppedDown = tier != HyperPowerProfiles.ThermalTier.NOMINAL
+        val ocCorner by animateDpAsState(
+            targetValue = if (overclockOn) 18.dp else 28.dp,
+            animationSpec = spring(
+                dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING,
+                stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS,
+            ),
+            label = "oc-corner",
+        )
+        val ocBg by animateColorAsState(
+            targetValue = when {
+                thermalSteppedDown -> colors.errorContainer
+                overclockOn -> colors.tertiaryContainer
+                else -> colors.surfaceContainerHigh
+            },
+            animationSpec = spring(dampingRatio = 1f, stiffness = 1400f),
+            label = "oc-bg",
+        )
+        val ocFg = when {
+            thermalSteppedDown -> colors.onErrorContainer
+            overclockOn -> colors.onTertiaryContainer
+            else -> colors.onSurface
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(ocCorner))
+                .background(ocBg)
+                .clickable(onClick = onToggleOverclock)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            thermalSteppedDown -> colors.error
+                            overclockOn -> colors.tertiary
+                            else -> colors.surfaceContainerHighest
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Sym(
+                    name = if (thermalSteppedDown) "shield" else "bolt",
+                    tint = when {
+                        thermalSteppedDown -> colors.onError
+                        overclockOn -> colors.onTertiary
+                        else -> colors.onSurface
+                    },
+                    size = 20.dp,
+                    filled = overclockOn || thermalSteppedDown,
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = when {
+                        thermalSteppedDown -> "Overclock · ${tier.label}"
+                        overclockOn -> "SM-X216B Overclock · Active"
+                        else -> "SM-X216B Overclock · Off"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ocFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val tempSummary = snap?.let { s ->
+                    val battStr = if (s.battTempC > 0) " · Batt ${s.battTempC}°C" else ""
+                    if (thermalSteppedDown) {
+                        "Clocks lowered safely · Die ${s.dieTempC}°C / Skin ${s.skinTempC}°C$battStr"
+                    } else if (overclockOn) {
+                        "2.21GHz + 840MHz + DDR 1.8G · Guard <${HyperPowerProfiles.DIE_LIMIT_C}°C/${HyperPowerProfiles.SKIN_LIMIT_C}°C"
+                    } else {
+                        "Tap to unlock peak SM6375 clocks · auto step-down at ${HyperPowerProfiles.DIE_LIMIT_C}°C"
+                    }
+                } ?: "Closed-loop thermal protection (<72°C die / <47°C skin)"
+                Text(
+                    text = tempSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ocFg.copy(alpha = 0.82f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Switch(checked = overclockOn, onCheckedChange = { onToggleOverclock() })
         }
 
         // Dynamic Hardware Power Profile Row (AOSP Expressive morphing squircle pills)
@@ -904,15 +1026,10 @@ private fun loadOverlaySnapshot(
     val hw = HyperGameModeController.getOrProbeHardware(context)
     val profiles = HyperPowerProfiles.buildDynamicProfiles(hw)
 
+    val thermalNow = HyperPowerProfiles.readSmX216bThermals()
+    val thermalState = HyperGameModeController.thermalStatus
+
     val batchScript = """
-        printf '__TEMP__\n'
-        for z in /sys/class/thermal/thermal_zone*; do
-          t=${'$'}(cat "${'$'}z/type" 2>/dev/null || true)
-          case "${'$'}t" in *cpu*|*soc*|*tsens*)
-            v=${'$'}(cat "${'$'}z/temp" 2>/dev/null || true)
-            [ -n "${'$'}v" ] && echo "${'$'}v" && break
-          ;; esac
-        done
         printf '__MEM__\n'
         head -n 3 /proc/meminfo 2>/dev/null || true
         printf '__CALL__\n'
@@ -928,7 +1045,6 @@ private fun loadOverlaySnapshot(
     """.trimIndent()
     val out = RootSuBridge.executeScript(batchScript, timeoutSeconds = 5L).output
 
-    var cpuTempC: Int? = null
     var memTotalKb = 0L
     var memAvailKb = 0L
     var callRinging = false
@@ -948,10 +1064,6 @@ private fun loadOverlaySnapshot(
         }
         if (line.isEmpty()) return@forEach
         when (section) {
-            "__TEMP__" -> {
-                val rawT = line.toIntOrNull()
-                if (rawT != null) cpuTempC = if (rawT > 1000) rawT / 1000 else rawT
-            }
             "__MEM__" -> {
                 if (line.startsWith("MemTotal:")) memTotalKb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
                 if (line.startsWith("MemAvailable:")) memAvailKb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
@@ -1014,7 +1126,12 @@ private fun loadOverlaySnapshot(
     }.getOrDefault(150)
 
     return HyperOverlaySnapshot(
-        cpuTempC = cpuTempC,
+        dieTempC = thermalNow.dieC.takeIf { it > 0 } ?: thermalState.dieC,
+        skinTempC = thermalNow.skinC.takeIf { it > 0 } ?: thermalState.skinC,
+        battTempC = thermalNow.battC.takeIf { it > 0 } ?: thermalState.battC,
+        thermalTier = thermalState.tier,
+        thermalLatched = thermalState.thermalLatched,
+        overclockOn = HyperGameModeController.currentPowerProfile == HyperPowerProfiles.PROFILE_OVERCLOCK,
         batteryPct = battPct,
         charging = charging,
         freeRamMb = (memAvailKb / 1024L).toInt(),

@@ -72,11 +72,11 @@ internal fun HyperGameModeRedirectCard(
     onOpen: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    SettingsGroup("Gaming (Root)") {
+    SettingsGroup("SM-X216B Gaming (Root)") {
         row { shape ->
             BookListItem(
                 title = "Hyper Game Mode",
-                summary = "Single-app lockdown, app/system culling, dynamic overclock & quick overlay",
+                summary = "Tab A9+ 5G (SM6375) · thermal-guarded OC, DDR/L3 tuning & quick overlay",
                 symbol = "sports_esports",
                 shape = shape,
                 onClick = onOpen,
@@ -210,7 +210,7 @@ internal fun HyperGamePage(
                         text = if (app != null) {
                             "${activeProfileObj?.title ?: config.powerProfile} · ${activeProfileObj?.specBadge ?: app.packageName}"
                         } else {
-                            "Zero-UI root lockdown · full CPU/GPU clocks"
+                            "SM-X216B (SM6375 · Adreno 619 · 90Hz) · thermal guard <72°C"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = heroSubFg,

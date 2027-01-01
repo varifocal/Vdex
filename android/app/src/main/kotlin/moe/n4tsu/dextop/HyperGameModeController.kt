@@ -35,6 +35,23 @@ internal object HyperGameModeController {
     const val PRESET_COMPETITIVE = "competitive"
     const val PRESET_EXTREME = "extreme"
 
+    // Hardware checkwall: Hyper Game Mode is exclusively calibrated and unlocked for SM-X216B (gta9p / blair).
+    internal const val EXCLUSIVE_DEVICE_MODEL = "SM-X216B"
+    internal const val EXCLUSIVE_DEVICE_BOARD = "blair"
+    internal const val EXCLUSIVE_DEVICE_CODE = "gta9p"
+
+    fun isDeviceSupported(
+        model: String = Build.MODEL,
+        board: String = Build.BOARD,
+        device: String = Build.DEVICE,
+    ): Boolean =
+        model.equals(EXCLUSIVE_DEVICE_MODEL, ignoreCase = true) &&
+            (board.equals(EXCLUSIVE_DEVICE_BOARD, ignoreCase = true) ||
+                device.equals(EXCLUSIVE_DEVICE_CODE, ignoreCase = true))
+
+    fun isFeatureAvailable(suActive: Boolean = RootSuBridge.isSuModeActive()): Boolean =
+        suActive && isDeviceSupported()
+
     private const val KEY_ACTIVE = "active"
     private const val KEY_TARGET_PKG = "target_pkg"
     private const val KEY_TARGET_LABEL = "target_label"
@@ -101,9 +118,18 @@ internal object HyperGameModeController {
         "com.google.android.wifi",
         "com.android.inputmethod",
         "com.android.internal.",
-        "com.qualcomm.qti.telephony",
+        "com.qualcomm.",
+        "vendor.",
+        "android.auto_generated_rro",
         "com.sec.imsservice",
+        "com.sec.android.sdhms",
     )
+
+    internal fun isNonCullableFrameworkOverlay(packageName: String): Boolean =
+        packageName.contains(".overlay.") ||
+            packageName.endsWith(".resources") ||
+            packageName.contains("auto_generated_rro") ||
+            packageName.startsWith("com.android.theme.")
 
     /** Store, OEM pill/overlay, and throttling packages culled by default across presets. */
     internal val DEFAULT_OEM_AND_STORE_CULL: Set<String> = setOf(
@@ -209,7 +235,17 @@ internal object HyperGameModeController {
     private var cachedHwSnapshot: HyperPowerProfiles.HardwareProfileSnapshot? = null
 
     @Volatile
-    var currentPowerProfile: String = HyperPowerProfiles.PROFILE_OVERCLOCK
+    private var isExiting: Boolean = false
+
+    @Volatile
+    var currentPowerProfile: String = HyperPowerProfiles.PROFILE_PERFORMANCE
+        private set
+
+    @Volatile
+    private var profileBeforeOverclock: String = HyperPowerProfiles.PROFILE_PERFORMANCE
+
+    @Volatile
+    var thermalStatus: HyperPowerProfiles.ThermalStatus = HyperPowerProfiles.ThermalStatus()
         private set
 
     @Volatile
@@ -227,8 +263,8 @@ internal object HyperGameModeController {
         val p = prefs(context)
         return ConfigState(
             preset = p.getString(KEY_PRESET, PRESET_COMPETITIVE) ?: PRESET_COMPETITIVE,
-            powerProfile = p.getString(KEY_PROFILE, HyperPowerProfiles.PROFILE_OVERCLOCK)
-                ?: HyperPowerProfiles.PROFILE_OVERCLOCK,
+            powerProfile = p.getString(KEY_PROFILE, HyperPowerProfiles.PROFILE_PERFORMANCE)
+                ?: HyperPowerProfiles.PROFILE_PERFORMANCE,
             keepGoogleSignIn = p.getBoolean(KEY_KEEP_GOOGLE_SIGNIN, true),
             persistentHud = p.getBoolean(KEY_PERSISTENT_HUD, false),
             userAllowed = HashSet(p.getStringSet(KEY_USER_ALLOWED_PKGS, emptySet()) ?: emptySet()),
@@ -282,7 +318,7 @@ internal object HyperGameModeController {
             )
             else -> cur.copy(
                 preset = PRESET_COMPETITIVE,
-                powerProfile = HyperPowerProfiles.PROFILE_OVERCLOCK,
+                powerProfile = HyperPowerProfiles.PROFILE_PERFORMANCE,
                 keepGoogleSignIn = true,
                 userAllowed = emptySet(),
                 userCulled = emptySet(),
@@ -304,6 +340,7 @@ internal object HyperGameModeController {
         if (!homePackage.isNullOrBlank() && packageName == homePackage) return true
         if (!activeImePackage.isNullOrBlank() && packageName == activeImePackage) return true
         if (packageName in CRASH_CRITICAL_EXACT) return true
+        if (isNonCullableFrameworkOverlay(packageName)) return true
         return CRASH_CRITICAL_PREFIXES.any { packageName.startsWith(it) }
     }
 
@@ -320,7 +357,9 @@ internal object HyperGameModeController {
         return when (preset) {
             PRESET_BALANCED -> false
             PRESET_COMPETITIVE -> packageName in SAFE_SYSTEM_CULL_CANDIDATES
-            PRESET_EXTREME -> true
+            PRESET_EXTREME -> packageName in SAFE_SYSTEM_CULL_CANDIDATES ||
+                packageName.startsWith("com.samsung.android.app.") ||
+                packageName.startsWith("com.google.android.apps.")
             else -> packageName in SAFE_SYSTEM_CULL_CANDIDATES
         }
     }
@@ -429,8 +468,11 @@ internal object HyperGameModeController {
 
     /** Switches power profile live mid-game from the quick overlay. */
     fun switchPowerProfileLive(context: Context, profileId: String): Boolean {
-        if (!RootSuBridge.isSuModeActive()) return false
+        if (!RootSuBridge.isSuModeActive() || !isDeviceSupported()) return false
         val hw = getOrProbeHardware(context)
+        if (profileId != HyperPowerProfiles.PROFILE_OVERCLOCK) {
+            profileBeforeOverclock = profileId
+        }
         val script = HyperPowerProfiles.buildApplyScript(
             profileId = profileId,
             hw = hw,
@@ -439,36 +481,117 @@ internal object HyperGameModeController {
         )
         val res = RootSuBridge.executeScript(script, timeoutSeconds = 6L)
         currentPowerProfile = profileId
+        thermalStatus = thermalStatus.copy(
+            overclockEnabled = profileId == HyperPowerProfiles.PROFILE_OVERCLOCK,
+        )
         prefs(context).edit().putString(KEY_PROFILE, profileId).apply()
         return res.succeeded
     }
 
     /**
-     * Thermally safe periodic check run by [HyperGameOverlayService] while gaming.
-     * Re-unlocks `msm_performance` / `scaling_max_freq` / `core_ctl` if an OEM daemon
-     * (`sdhms`, `gos`, `perf2-hal`) silently re-clamped clocks while CPU temp < 82°C.
+     * Dedicated overlay Overclock toggle button handler.
+     * Refuses to engage if the SM-X216B thermal guard is currently latched in cooldown,
+     * and returns a user-facing status note.
+     */
+    fun toggleOverclockLive(context: Context, enable: Boolean): Pair<Boolean, String> {
+        if (!RootSuBridge.isSuModeActive() || !isDeviceSupported()) {
+            return false to "Unavailable on this device"
+        }
+        if (enable) {
+            val reading = HyperPowerProfiles.readSmX216bThermals()
+            val (tier, latched) = HyperPowerProfiles.evaluateThermalTier(
+                reading = reading,
+                previousTier = thermalStatus.tier,
+                wasLatched = thermalStatus.thermalLatched,
+            )
+            thermalStatus = thermalStatus.copy(
+                dieC = reading.dieC,
+                skinC = reading.skinC,
+                battC = reading.battC,
+                tier = tier,
+                thermalLatched = latched,
+            )
+            if (tier == HyperPowerProfiles.ThermalTier.STEP_DOWN_2 ||
+                tier == HyperPowerProfiles.ThermalTier.EMERGENCY_COOL
+            ) {
+                return false to "Too hot for OC (${reading.dieC}°C / ${reading.skinC}°C) — cooling down"
+            }
+            if (currentPowerProfile != HyperPowerProfiles.PROFILE_OVERCLOCK) {
+                profileBeforeOverclock = currentPowerProfile
+            }
+            switchPowerProfileLive(context, HyperPowerProfiles.PROFILE_OVERCLOCK)
+            return true to "SM-X216B Turbo OC active (guard < ${HyperPowerProfiles.DIE_LIMIT_C}°C)"
+        } else {
+            val fallback = profileBeforeOverclock.takeIf { it != HyperPowerProfiles.PROFILE_OVERCLOCK }
+                ?: HyperPowerProfiles.PROFILE_PERFORMANCE
+            switchPowerProfileLive(context, fallback)
+            return false to "Overclock off · ${fallback.replaceFirstChar { it.uppercase() }}"
+        }
+    }
+
+    /**
+     * Closed-loop 3-zone thermal governor + OEM anti-reclamp tick run by [HyperGameOverlayService].
+     * Continuously monitors SM-X216B Die, Skin, and Battery temps; if any threshold is reached,
+     * automatically steps down clocks (or cuts off Overclock in Emergency Cool) so nothing ever overheats.
      */
     fun runClampGuardOnce(context: Context) {
-        if (!RootSuBridge.isSuModeActive()) return
-        val profile = currentPowerProfile
-        if (profile == HyperPowerProfiles.PROFILE_ECO) return
+        if (isExiting || !RootSuBridge.isSuModeActive() || !isDeviceSupported()) return
         val hw = cachedHwSnapshot ?: return
-        val script = HyperPowerProfiles.buildClampGuardScript(
-            profileId = profile,
-            hw = hw,
-            targetPackage = activeTargetPackage.ifBlank { null },
+        val reading = HyperPowerProfiles.readSmX216bThermals()
+        val prev = thermalStatus
+        val (nextTier, nextLatched) = HyperPowerProfiles.evaluateThermalTier(
+            reading = reading,
+            previousTier = prev.tier,
+            wasLatched = prev.thermalLatched,
         )
-        if (script.isNotBlank()) {
+        var effectiveProfile = currentPowerProfile
+        var ocEnabled = effectiveProfile == HyperPowerProfiles.PROFILE_OVERCLOCK
+
+        if (nextTier == HyperPowerProfiles.ThermalTier.EMERGENCY_COOL && ocEnabled) {
+            // Hard emergency cutout: disengage Overclock completely so the tablet cools down fast.
+            effectiveProfile = HyperPowerProfiles.PROFILE_ECO
+            currentPowerProfile = effectiveProfile
+            ocEnabled = false
+        }
+
+        thermalStatus = HyperPowerProfiles.ThermalStatus(
+            dieC = reading.dieC,
+            skinC = reading.skinC,
+            battC = reading.battC,
+            tier = nextTier,
+            overclockEnabled = ocEnabled,
+            thermalLatched = nextLatched,
+        )
+
+        if (isExiting) return
+
+        // If we just recovered from a thermal step-down back to NOMINAL, re-apply the requested profile cleanly.
+        val script = if (nextTier == HyperPowerProfiles.ThermalTier.NOMINAL &&
+            prev.tier != HyperPowerProfiles.ThermalTier.NOMINAL
+        ) {
+            HyperPowerProfiles.buildApplyScript(
+                profileId = effectiveProfile,
+                hw = hw,
+                sdkInt = Build.VERSION.SDK_INT,
+                targetPackage = activeTargetPackage.ifBlank { null },
+            )
+        } else {
+            HyperPowerProfiles.buildThermalEnforcementScript(
+                tier = nextTier,
+                requestedProfileId = effectiveProfile,
+                hw = hw,
+                targetPackage = activeTargetPackage.ifBlank { null },
+            )
+        }
+        if (script.isNotBlank() && !isExiting) {
             RootSuBridge.executeScript(script, timeoutSeconds = 3L)
         }
     }
 
-    /** Drops kernel RAM caches and kills stray background processes live mid-game. */
+    /** Reclaims cached background RAM without evicting hot shared libraries or shader caches. */
     fun reclaimRamNow(): Boolean {
         if (!RootSuBridge.isSuModeActive()) return false
         val script = "am kill-all 2>/dev/null || true\n" +
-            "sync 2>/dev/null || true\n" +
-            "echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true\n" +
             "echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true"
         return RootSuBridge.executeScript(script, timeoutSeconds = 6L).succeeded
     }
@@ -484,6 +607,9 @@ internal object HyperGameModeController {
         component: ComponentName,
     ): LaunchResult {
         val appCtx = context.applicationContext
+        if (!isDeviceSupported()) {
+            return LaunchResult(false, "Hyper Game Mode is locked to Galaxy Tab A9+ 5G (SM-X216B).")
+        }
         if (!RootSuBridge.isSuModeActive()) {
             return LaunchResult(false, "Enable Root (SU) mode in Home first.")
         }
@@ -552,6 +678,7 @@ internal object HyperGameModeController {
             )
 
             val p = prefs(appCtx)
+            isExiting = false
             saveSessionPrefs(
                 prefs = p,
                 targetPackage = targetPackage,
@@ -560,10 +687,17 @@ internal object HyperGameModeController {
                 mutatedOem = mutatedOem,
                 culledPackages = packagesToCull,
                 demotedHomePkg = homePkg?.takeIf { it != appCtx.packageName },
+                hwSnapshotSerialized = HyperPowerProfiles.serialize(hw),
             )
             activeTargetPackage = targetPackage
             activeTargetLabel = targetLabel
             currentPowerProfile = cfg.powerProfile
+            if (cfg.powerProfile != HyperPowerProfiles.PROFILE_OVERCLOCK) {
+                profileBeforeOverclock = cfg.powerProfile
+            }
+            thermalStatus = HyperPowerProfiles.ThermalStatus(
+                overclockEnabled = cfg.powerProfile == HyperPowerProfiles.PROFILE_OVERCLOCK,
+            )
 
             // 5. Arm vdex_panicd with BOTH 3-button exit AND 2-button (Power+VolUp x2) overlay trigger!
             PanicDaemonController.arm(
@@ -625,6 +759,9 @@ internal object HyperGameModeController {
      * without force-closing the game; otherwise force-closes the game and returns to Home.
      */
     fun exitToAndroid(context: Context, attendCall: Boolean = false) {
+        isExiting = true
+        // Stop the mid-game clamp guard FIRST so it can never race with hardware restoration.
+        HyperGameOverlayService.stopClampGuardNow()
         val appCtx = context.applicationContext
         val p = prefs(appCtx)
         val snapshot = LinkedHashMap<String, String>(ALL_SPECS.size)
@@ -635,7 +772,8 @@ internal object HyperGameModeController {
         val mutated = p.getStringSet(KEY_MUTATED_OEM_KEYS, emptySet()) ?: emptySet()
         val culled = (p.getStringSet(KEY_CULLED_SESSION_PKGS, emptySet()) ?: emptySet()).toList()
         val demotedHome = p.getString(KEY_DEMOTED_HOME_PKG, "").orEmpty().ifBlank { null }
-        val hw = cachedHwSnapshot ?: HyperPowerProfiles.probe(appCtx)
+        val persistedHw = HyperPowerProfiles.deserialize(p.getString(KEY_HW_SNAPSHOT_RAW, "").orEmpty())
+        val hw = persistedHw ?: cachedHwSnapshot ?: HyperPowerProfiles.probe(appCtx)
 
         val restoreScript = buildRestoreScript(
             sdkInt = Build.VERSION.SDK_INT,
@@ -668,6 +806,8 @@ internal object HyperGameModeController {
         p.edit().putBoolean(KEY_ACTIVE, false).apply()
         activeTargetPackage = ""
         activeTargetLabel = ""
+        cachedHwSnapshot = null
+        isExiting = false
     }
 
     /** Recovers state if Hyper Game Mode was interrupted unexpectedly (e.g. reboot). */
@@ -764,7 +904,9 @@ internal object HyperGameModeController {
             )
         }
 
-        // 3. Cull selected apps (Play Store, OEM pills/GOS, user apps, non-critical system apps).
+        // 3. Cull selected apps (Play Store, OEM pills/GOS, user apps, safe system apps).
+        //    Never run `pm trim-caches` or `drop_caches`: those wipe compiled Vulkan/OpenGL
+        //    shader caches (`code_cache`) and evict hot shared libraries, causing heavy stutter!
         for (pkg in packagesToCull) {
             val qPkg = RootSuBridge.shellQuote(pkg)
             appendLine("am force-stop $qPkg 2>/dev/null || true")
@@ -772,10 +914,6 @@ internal object HyperGameModeController {
         }
         appendLine("settings put global cached_apps_freezer enabled 2>/dev/null || true")
         appendLine("am kill-all 2>/dev/null || true")
-        appendLine("pm trim-caches 512M 2>/dev/null || true")
-        appendLine("sync 2>/dev/null || true")
-        appendLine("echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true")
-        appendLine("echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true")
 
         // 4. Universal Android performance squeezing + selected dynamic hardware power profile.
         appendLine("settings put global window_animation_scale 0 2>/dev/null || true")
@@ -800,13 +938,15 @@ internal object HyperGameModeController {
                 "echo ${RootSuBridge.shellQuote(pairs)} > /sys/kernel/msm_performance/parameters/cpu_max_freq 2>/dev/null || true; "
             } else ""
         } else ""
+        // Pin the game process into top-app cpuset/cpuctl + boost I/O & OOM protection.
+        // Deliberately do NOT renice all `/proc/$gpid/task/*` threads to the same priority:
+        // that destroys the game engine's own render > main > audio > background-loader hierarchy.
         appendLine(
             "(i=0; while [ \"\$i\" -lt 30 ]; do " +
                 "_gpid=\$(pidof $qTarget 2>/dev/null | awk '{print \$1}'); " +
                 "if [ -n \"\$_gpid\" ]; then " +
                 "for _cg in /dev/cpuset/top-app/cgroup.procs /sys/fs/cgroup/cpuset/top-app/cgroup.procs /sys/fs/cgroup/top-app/cgroup.procs /dev/cpuctl/top-app/cgroup.procs; do " +
                 "[ -w \"\$_cg\" ] && echo \"\$_gpid\" > \"\$_cg\" 2>/dev/null || true; done; " +
-                "for _tid in /proc/\$_gpid/task/*; do _t=\${_tid##*/}; renice -n -15 -p \"\$_t\" 2>/dev/null || true; done; " +
                 "ionice -c 1 -n 0 -p \"\$_gpid\" 2>/dev/null || true; " +
                 "echo -500 > \"/proc/\$_gpid/oom_score_adj\" 2>/dev/null || true; " +
                 msmUnlockCmd +
@@ -944,6 +1084,7 @@ internal object HyperGameModeController {
         mutatedOem: Set<String>,
         culledPackages: List<String>,
         demotedHomePkg: String?,
+        hwSnapshotSerialized: String = "",
     ) {
         val editor = prefs.edit()
             .putBoolean(KEY_ACTIVE, true)
@@ -953,6 +1094,7 @@ internal object HyperGameModeController {
             .putStringSet(KEY_CULLED_SESSION_PKGS, culledPackages.toSet())
             .putString(KEY_DEMOTED_HOME_PKG, demotedHomePkg.orEmpty())
             .putBoolean(KEY_POLICY_CONTROL_APPLIED, true)
+            .putString(KEY_HW_SNAPSHOT_RAW, hwSnapshotSerialized)
         for (spec in ALL_SPECS) {
             editor.putString(spec.id, snapshot[spec.id].orEmpty())
         }

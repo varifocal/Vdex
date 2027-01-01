@@ -54,6 +54,13 @@ class HyperGameOverlayService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        private var activeInstance: HyperGameOverlayService? = null
+
+        fun stopClampGuardNow() {
+            activeInstance?.stopClampGuard()
+        }
+
         fun start(context: Context, targetPkg: String, targetLabel: String) {
             val intent = Intent(context, HyperGameOverlayService::class.java).apply {
                 putExtra(EXTRA_TARGET_PKG, targetPkg)
@@ -111,6 +118,7 @@ class HyperGameOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        activeInstance = this
         wm = getSystemService(WindowManager::class.java)
         startMinimalForeground()
         val filter = IntentFilter().apply {
@@ -143,6 +151,7 @@ class HyperGameOverlayService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance === this) activeInstance = null
         stopClampGuard()
         runCatching { unregisterReceiver(receiver) }
         detachOverlay()
@@ -164,7 +173,7 @@ class HyperGameOverlayService : Service() {
             while (guardRunning) {
                 runCatching { HyperGameModeController.runClampGuardOnce(applicationContext) }
                 try {
-                    Thread.sleep(4000L)
+                    Thread.sleep(2500L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -177,8 +186,12 @@ class HyperGameOverlayService : Service() {
 
     private fun stopClampGuard() {
         guardRunning = false
-        clampGuardThread?.interrupt()
+        val t = clampGuardThread
         clampGuardThread = null
+        t?.interrupt()
+        if (t != null && t !== Thread.currentThread()) {
+            runCatching { t.join(250L) }
+        }
     }
 
     private fun startMinimalForeground() {

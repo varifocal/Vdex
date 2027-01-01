@@ -8,6 +8,73 @@ import kotlin.test.assertTrue
 
 class HyperGameModeControllerTest {
     @Test
+    fun deviceCheckwallLocksGameModeExclusivelyToSmX216b() {
+        assertTrue(HyperGameModeController.isDeviceSupported("SM-X216B", "blair", "gta9p"))
+        assertTrue(HyperGameModeController.isDeviceSupported("sm-x216b", "BLAIR", "gta9p"))
+        assertFalse(HyperGameModeController.isDeviceSupported("SM-X210", "blair", "gta9pwifi"))
+        assertFalse(HyperGameModeController.isDeviceSupported("SM-S928B", "pineapple", "e3q"))
+        assertFalse(HyperGameModeController.isDeviceSupported("Pixel 9 Pro", "caiman", "caiman"))
+        assertFalse(HyperGameModeController.isDeviceSupported("SM-X216B", "taro", "other"))
+    }
+
+    @Test
+    fun thermalGovernorStepsDownAndHoldsHysteresisUntilCooled() {
+        // Cool -> NOMINAL
+        val (t0, l0) = HyperPowerProfiles.evaluateThermalTier(
+            HyperPowerProfiles.ThermalReading(dieC = 54, skinC = 38, battC = 31),
+            HyperPowerProfiles.ThermalTier.NOMINAL,
+            wasLatched = false,
+        )
+        assertEquals(HyperPowerProfiles.ThermalTier.NOMINAL, t0)
+        assertFalse(l0)
+
+        // Warm (>=66C die) -> STEP_DOWN_1
+        val (t1, l1) = HyperPowerProfiles.evaluateThermalTier(
+            HyperPowerProfiles.ThermalReading(dieC = 67, skinC = 42, battC = 35),
+            t0,
+            wasLatched = l0,
+        )
+        assertEquals(HyperPowerProfiles.ThermalTier.STEP_DOWN_1, t1)
+        assertFalse(l1)
+
+        // Hard limit (>=72C die or >=47C skin or >=42C batt) -> STEP_DOWN_2 latched
+        val (t2, l2) = HyperPowerProfiles.evaluateThermalTier(
+            HyperPowerProfiles.ThermalReading(dieC = 73, skinC = 45, battC = 39),
+            t1,
+            wasLatched = l1,
+        )
+        assertEquals(HyperPowerProfiles.ThermalTier.STEP_DOWN_2, t2)
+        assertTrue(l2)
+
+        // Partial cool to 63C die -> stays latched in STEP_DOWN_2 until <=58C die & <=41C skin & <=38C batt
+        val (tHold, lHold) = HyperPowerProfiles.evaluateThermalTier(
+            HyperPowerProfiles.ThermalReading(dieC = 63, skinC = 40, battC = 36),
+            t2,
+            wasLatched = l2,
+        )
+        assertEquals(HyperPowerProfiles.ThermalTier.STEP_DOWN_2, tHold)
+        assertTrue(lHold)
+
+        // Full cool to 57C die / 40C skin / 36C batt -> clears latch back to NOMINAL
+        val (tRec, lRec) = HyperPowerProfiles.evaluateThermalTier(
+            HyperPowerProfiles.ThermalReading(dieC = 57, skinC = 40, battC = 36),
+            tHold,
+            wasLatched = lHold,
+        )
+        assertEquals(HyperPowerProfiles.ThermalTier.NOMINAL, tRec)
+        assertFalse(lRec)
+
+        // Emergency (>=78C die or >=50C skin or >=44C batt) -> EMERGENCY_COOL
+        val (tEm, lEm) = HyperPowerProfiles.evaluateThermalTier(
+            HyperPowerProfiles.ThermalReading(dieC = 70, skinC = 46, battC = 44),
+            HyperPowerProfiles.ThermalTier.NOMINAL,
+            wasLatched = false,
+        )
+        assertEquals(HyperPowerProfiles.ThermalTier.EMERGENCY_COOL, tEm)
+        assertTrue(lEm)
+    }
+
+    @Test
     fun crashCriticalPackagesCanNeverBeCulledEvenWhenUserOverrides() {
         val cfg = HyperGameModeController.ConfigState(
             preset = HyperGameModeController.PRESET_EXTREME,
@@ -30,6 +97,9 @@ class HyperGameModeControllerTest {
             "com.android.vending" to true,
             "com.samsung.android.game.gos" to true,
             "com.samsung.android.app.cocktailbarservice" to true,
+            "android.auto_generated_rro_vendor__" to true,
+            "vendor.qti.hardware.cacert.server" to true,
+            "com.sec.android.sdhms" to true,
             "com.whatsapp" to false,
             "com.spotify.music" to false,
             "com.gboard.ime" to false,
@@ -58,6 +128,9 @@ class HyperGameModeControllerTest {
         assertFalse("com.google.android.gsf" in culled)
         assertFalse("com.google.android.play.games" in culled)
         assertFalse("com.gboard.ime" in culled)
+        assertFalse("android.auto_generated_rro_vendor__" in culled)
+        assertFalse("vendor.qti.hardware.cacert.server" in culled)
+        assertFalse("com.sec.android.sdhms" in culled)
     }
 
     @Test
@@ -65,15 +138,24 @@ class HyperGameModeControllerTest {
         val hw = HyperPowerProfiles.parseProbeOutput(
             output = """
                 __CPU__
-                /sys/devices/system/cpu/cpufreq/policy0|0 1 2 3 4 5|300000|1804800|300000|1324800|walt|walt conservative powersave performance schedutil|300000 1190400 1804800|/sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_freq|1113600
-                /sys/devices/system/cpu/cpufreq/policy6|6 7|691200|2208000|691200|1228800|walt|walt conservative powersave performance schedutil|691200 1555200 2208000|/sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq|1228800
+                /sys/devices/system/cpu/cpufreq/policy0|0 1 2 3 4 5|300000|1804800|300000|1324800|walt|walt conservative powersave performance schedutil|300000 576000 1113600 1324800 1804800|/sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_freq|1113600|/sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_load|90|/sys/devices/system/cpu/cpufreq/policy0/walt/rtg_boost_freq|680000
+                /sys/devices/system/cpu/cpufreq/policy6|6 7|691200|2208000|691200|1228800|walt|walt conservative powersave performance schedutil|691200 940800 1228800 1651200 2208000|/sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq|1228800|/sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_load|90|/sys/devices/system/cpu/cpufreq/policy6/walt/rtg_boost_freq|0
                 __MSMPERF__
                 max=0:1324800 1:1324800 2:1324800 3:1324800 4:1324800 5:1324800 6:1228800 7:1228800
                 min=0:0 1:0 2:0 3:0 4:0 5:0 6:0 7:0
                 __CORECTL__
                 /sys/devices/system/cpu/cpu0/core_ctl|1|4|6
                 __GPU__
-                /sys/class/kgsl/kgsl-3d0/devfreq|msm-adreno-tz|msm-adreno-tz|266000000|840000000|266000000 650000000 840000000|/sys/class/kgsl/kgsl-3d0|0|0|0
+                /sys/class/kgsl/kgsl-3d0/devfreq|msm-adreno-tz|msm-adreno-tz|390000000|490000000|266000000 390000000 490000000 650000000 770000000 840000000|/sys/class/kgsl/kgsl-3d0|0|0|0|1|80|3
+                __BUS__
+                ddr_boost=200000
+                ddr_gold=547000
+                ddr_silver=300000
+                l3_boost=300000
+                l3_gold=556800
+                l3_silver=300000
+                ufs_ra=128
+                ufs_io=1
                 __SCHED__
                 uclamp_min=1.00
                 latency_sensitive=0
@@ -87,8 +169,13 @@ class HyperGameModeControllerTest {
         )
         val profiles = HyperPowerProfiles.buildDynamicProfiles(hw)
         assertEquals(4, profiles.size)
-        assertContains(profiles.last().specBadge, "2208MHz")
+        assertContains(profiles.last().specBadge, "2.21GHz")
         assertContains(profiles.last().specBadge, "840MHz")
+        // Persisted snapshot round-trip must preserve true hardware max (840MHz even if probed at 490MHz) + bus snapshot.
+        val roundTrip = HyperPowerProfiles.deserialize(HyperPowerProfiles.serialize(hw))
+        assertEquals(840_000_000L, roundTrip?.gpuNodes?.firstOrNull()?.hwMaxFreq)
+        assertEquals("200000", roundTrip?.busStorage?.ddrBoost)
+        assertEquals("128", roundTrip?.busStorage?.ufsReadAhead)
 
         val snapshot = mapOf(
             "saved_zen_mode" to "0",
@@ -133,25 +220,51 @@ class HyperGameModeControllerTest {
         assertContains(engage, "0:2147483647")
         assertContains(engage, "6:2147483647")
         assertContains(engage, "echo 2208000 > /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq")
-        assertContains(engage, "echo 85 > /dev/cpuctl/top-app/cpu.uclamp.min")
+        // Never use thermal-suicide knobs: no `performance` governor, no `force_clk_on=1`,
+        // no `sched_boost=2`, no shader-wiping `pm trim-caches`/`drop_caches`, no blanket `renice -n -15`.
+        assertContains(engage, "echo walt > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
+        assertFalse(engage.contains("echo performance >"))
+        assertFalse(engage.contains("echo 1 > /sys/class/kgsl/kgsl-3d0/force_clk_on"))
+        assertFalse(engage.contains("echo 1 > /sys/class/kgsl/kgsl-3d0/force_bus_on"))
+        assertFalse(engage.contains("echo 2 > /proc/sys/walt/sched_boost"))
+        assertFalse(engage.contains("pm trim-caches"))
+        assertFalse(engage.contains("drop_caches"))
+        assertFalse(engage.contains("renice -n -15"))
+        assertContains(engage, "echo 25 > /dev/cpuctl/top-app/cpu.uclamp.min")
         assertContains(engage, "echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive")
-        assertContains(engage, "echo 2 > /proc/sys/walt/sched_boost")
+        assertContains(engage, "echo 1 > /proc/sys/walt/sched_boost")
+        assertContains(engage, "echo 1804000 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq")
+        assertContains(engage, "echo 1382400 > /sys/devices/system/cpu/bus_dcvs/L3/boost_freq")
+        assertContains(engage, "echo 256 > /sys/block/sda/queue/read_ahead_kb")
+        assertContains(engage, "echo 0 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel")
         assertContains(engage, "settings put global navigation_bar_gesture_hint 0")
         assertContains(engage, "am force-stop com.android.vending")
         assertContains(engage, "am force-stop com.samsung.android.game.gos")
         assertContains(engage, "echo 2208000 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
-        assertContains(engage, "echo performance > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
-        assertContains(engage, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
+        assertContains(engage, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
+        assertContains(engage, "echo 490000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
         assertContains(engage, "echo 10 > /proc/sys/vm/swappiness")
 
-        val guard = HyperPowerProfiles.buildClampGuardScript(
-            profileId = HyperPowerProfiles.PROFILE_OVERCLOCK,
+        val stepDown2 = HyperPowerProfiles.buildThermalEnforcementScript(
+            tier = HyperPowerProfiles.ThermalTier.STEP_DOWN_2,
+            requestedProfileId = HyperPowerProfiles.PROFILE_OVERCLOCK,
             hw = hw,
             targetPackage = "com.example.game",
         )
-        assertContains(guard, "82000")
-        assertContains(guard, "/sys/kernel/msm_performance/parameters/cpu_max_freq")
-        assertContains(guard, "/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
+        assertContains(stepDown2, "echo 1516800 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
+        assertContains(stepDown2, "echo 490000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
+        assertContains(stepDown2, "echo 3 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel")
+        assertContains(stepDown2, "echo 200000 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq")
+
+        val emergency = HyperPowerProfiles.buildThermalEnforcementScript(
+            tier = HyperPowerProfiles.ThermalTier.EMERGENCY_COOL,
+            requestedProfileId = HyperPowerProfiles.PROFILE_ECO,
+            hw = hw,
+            targetPackage = "com.example.game",
+        )
+        assertContains(emergency, "echo 1228800 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
+        assertContains(emergency, "echo 390000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
+        assertContains(emergency, "settings put system peak_refresh_rate 60")
 
         val restore = HyperGameModeController.buildRestoreScript(
             sdkInt = 36,
@@ -170,12 +283,18 @@ class HyperGameModeControllerTest {
         assertContains(restore, "echo 4 > /sys/devices/system/cpu/cpu0/core_ctl/min_cpus")
         assertContains(restore, "echo 1 > /sys/devices/system/cpu/cpu0/core_ctl/enable")
         assertContains(restore, "echo 1228800 > /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq")
+        assertContains(restore, "echo 90 > /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_load")
+        assertContains(restore, "echo 200000 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq")
+        assertContains(restore, "echo 300000 > /sys/devices/system/cpu/bus_dcvs/L3/boost_freq")
+        assertContains(restore, "echo 128 > /sys/block/sda/queue/read_ahead_kb")
+        assertContains(restore, "echo 1 > /sys/block/sda/queue/iostats")
         assertContains(restore, "echo 1.00 > /dev/cpuctl/top-app/cpu.uclamp.min")
         assertContains(restore, "echo 0 > /proc/sys/walt/sched_boost")
         assertContains(restore, "settings put global restricted_device_performance 1,1")
         assertContains(restore, "settings put global sem_enhanced_cpu_responsiveness 0")
         assertContains(restore, "echo walt > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
         assertContains(restore, "echo 266000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
+        assertContains(restore, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
         assertContains(restore, "echo 160 > /proc/sys/vm/swappiness")
         assertContains(restore, "cmd appops set com.android.vending RUN_IN_BACKGROUND allow")
         assertContains(restore, "cmd notification set_dnd off")

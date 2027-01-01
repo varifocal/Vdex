@@ -1076,11 +1076,22 @@ open class MainActivity : ComponentActivity() {
                     "about" -> VdexAboutContent(this@MainActivity) { url ->
                         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                     }
-                    "hyper_game" -> moe.n4tsu.dextop.ui.HyperGamePage(
-                        context = this@MainActivity,
-                        onBack = { activeTab = "advanced" },
-                        onStatusMessage = { msg -> statusMessage = msg },
-                    )
+                    "hyper_game" -> if (suModeEnabled && rootGranted && HyperGameModeController.isDeviceSupported()) {
+                        moe.n4tsu.dextop.ui.HyperGamePage(
+                            context = this@MainActivity,
+                            onBack = { activeTab = "advanced" },
+                            onStatusMessage = { msg -> statusMessage = msg },
+                        )
+                    } else {
+                        ExtrasSettingsPage(
+                            context = this@MainActivity,
+                            fPrefs = fPrefs,
+                            revision = revision,
+                            suActive = false,
+                            onOpenHyperGame = {},
+                            onStatusMessage = { msg -> statusMessage = msg },
+                        )
+                    }
                     else -> ExtrasSettingsPage(
                         context = this@MainActivity,
                         fPrefs = fPrefs,
