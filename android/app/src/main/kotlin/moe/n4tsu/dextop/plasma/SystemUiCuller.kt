@@ -110,6 +110,15 @@ internal object SystemUiCuller {
             appendLine("cmd statusbar collapse 2>/dev/null || true")
             if (sdkInt >= 30) {
                 appendLine("cmd statusbar disable-for-setup true 2>/dev/null || true")
+                // Stop SystemUI from rendering clock, status icons, notification icons,
+                // heads-up peeks, shade expansion, QS, home, and recents while Plasma owns the display.
+                appendLine(
+                    "cmd statusbar send-disable-flag search home recents notification-peek " +
+                        "statusbar-expansion system-icons clock notification-icons quick-settings 2>/dev/null || true",
+                )
+            }
+            if (sdkInt >= 31) {
+                appendLine("wm disable-blur true 2>/dev/null || true")
             }
             if (sdkInt <= 30) {
                 appendLine("settings put global policy_control immersive.full=* 2>/dev/null || true")
@@ -138,9 +147,12 @@ internal object SystemUiCuller {
                     appendLine("am send-trim-memory com.sec.android.desktopmode.uiservice COMPLETE 2>/dev/null || true")
                 }
             }
-            // Flush SystemUI's HWUI/Skia GPU caches and move its idle ticks off big cores.
+            // Flush SystemUI & OEM edge GPU caches and move idle ticks off big cores.
             // Binder priority inheritance still boosts synchronous WM Shell / TaskOrganizer calls.
             appendLine("am send-trim-memory com.android.systemui COMPLETE 2>/dev/null || true")
+            if (isSamsung) {
+                appendLine("am send-trim-memory com.samsung.android.app.cocktailbarservice COMPLETE 2>/dev/null || true")
+            }
             appendLine(
                 "for _spid in $(pidof com.android.systemui 2>/dev/null); do " +
                     "for _cg in /dev/cpuset/background/cgroup.procs /sys/fs/cgroup/cpuset/background/cgroup.procs " +
@@ -161,7 +173,11 @@ internal object SystemUiCuller {
         savedPolicyControl: String?,
     ): String = buildString {
         if (sdkInt >= 30) {
+            appendLine("cmd statusbar send-disable-flag none 2>/dev/null || true")
             appendLine("cmd statusbar disable-for-setup false 2>/dev/null || true")
+        }
+        if (sdkInt >= 31 && snapshot["saved_disable_window_blurs"] != "1") {
+            appendLine("wm disable-blur false 2>/dev/null || true")
         }
         if (policyControlApplied) {
             appendRestoreSetting("global", "policy_control", savedPolicyControl)

@@ -37,6 +37,7 @@ internal object VdexRootOptimizer {
     private const val KEY_FREEFORM_APPLIED = "freeform_applied"
     private const val KEY_POLICY_CONTROL_APPLIED = "policy_control_applied"
     private const val KEY_MUTATED_OEM_KEYS = "mutated_oem_keys"
+    private const val KEY_DEMOTED_HOME_PKG = "demoted_home_pkg"
 
     private val CORE_SNAPSHOT_SPECS: List<SettingSpec> = listOf(
         SettingSpec("saved_enable_freeform_support", "global", "enable_freeform_support"),
@@ -153,6 +154,7 @@ internal object VdexRootOptimizer {
                 if (Build.VERSION.SDK_INT >= 35) {
                     appendLine("wm set-display-engagement-mode -d 0 3 2>/dev/null || true")
                 }
+                appendLine("wm set-ignore-orientation-request -d 0 true 2>/dev/null || true")
                 appendLine("cmd window set-display-windowing-mode -d 0 5 2>/dev/null || wm set-display-windowing-mode -d 0 5 2>/dev/null || true")
             } else if (prefs.getBoolean(KEY_FREEFORM_APPLIED, false)) {
                 appendLine("cmd window set-display-windowing-mode -d 0 1 2>/dev/null || wm set-display-windowing-mode -d 0 1 2>/dev/null || true")
@@ -192,13 +194,15 @@ internal object VdexRootOptimizer {
 
         val syncRes = RootSuBridge.executeScript(syncScript, timeoutSeconds = 10L)
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        val homePkg = resolveDefaultHomePackage(appCtx)
         prefs.edit()
             .putBoolean(KEY_FREEFORM_APPLIED, !isBookCompositor)
             .putBoolean(KEY_SYSTEMUI_TAKEN_OVER, wantSystemUiTakeover)
             .putBoolean(KEY_POLICY_CONTROL_APPLIED, wantSystemUiTakeover && Build.VERSION.SDK_INT <= 30)
             .putBoolean(KEY_DEX_BRIDGE_APPLIED, isSamsung && enableDexBridge && isSystemDex)
             .putStringSet(KEY_MUTATED_OEM_KEYS, mutatedOemKeys)
-            .apply()
+            .putString(KEY_DEMOTED_HOME_PKG, homePkg?.takeIf { it != appCtx.packageName }.orEmpty())
+            .commit()
         OperationLog.i(
             appCtx,
             TAG,
@@ -218,7 +222,6 @@ internal object VdexRootOptimizer {
         // Async universal root performance & Display 0 tuning.
         executor.execute {
             runCatching {
-                val homePkg = resolveDefaultHomePackage(appCtx)
                 val asyncScript = buildString {
                     if (willChangeDensity) {
                         appendLine("wm density $requestedDensityDpi -d 0 2>/dev/null || wm density $requestedDensityDpi 2>/dev/null || true")
@@ -296,6 +299,7 @@ internal object VdexRootOptimizer {
                     .putBoolean(KEY_FREEFORM_APPLIED, false)
                     .putBoolean(KEY_POLICY_CONTROL_APPLIED, false)
                     .remove(KEY_MUTATED_OEM_KEYS)
+                    .remove(KEY_DEMOTED_HOME_PKG)
                     .apply()
                 OperationLog.i(appCtx, TAG, "Display 0 root state and SystemUI chrome restored cleanly")
             }.onFailure {
@@ -354,9 +358,21 @@ internal object VdexRootOptimizer {
             }
             if (prefs.getBoolean(KEY_FREEFORM_APPLIED, false)) {
                 appendLine("cmd window set-display-windowing-mode -d 0 1 2>/dev/null || wm set-display-windowing-mode -d 0 1 2>/dev/null || true")
+                appendLine("wm set-ignore-orientation-request -d 0 reset 2>/dev/null || true")
                 if (Build.VERSION.SDK_INT >= 35) {
                     appendLine("wm set-display-engagement-mode -d 0 0 2>/dev/null || true")
                 }
+            }
+            val demotedHome = prefs.getString(KEY_DEMOTED_HOME_PKG, "").orEmpty()
+            if (demotedHome.isNotBlank()) {
+                val quotedHome = RootSuBridge.shellQuote(demotedHome)
+                appendLine(
+                    "for _hpid in $(pidof $quotedHome 2>/dev/null); do " +
+                        "for _cg in /dev/cpuset/foreground/cgroup.procs /sys/fs/cgroup/cpuset/foreground/cgroup.procs " +
+                        "/sys/fs/cgroup/foreground/cgroup.procs /dev/cpuset/top-app/cgroup.procs; do " +
+                        "[ -w \"\$_cg\" ] && echo \"\$_hpid\" > \"\$_cg\" 2>/dev/null && break; done; " +
+                        "renice -n 0 -p \"\$_hpid\" 2>/dev/null || true; done || true",
+                )
             }
             if (forceDensityReset || prefs.getBoolean(KEY_DENSITY_CHANGED, false)) {
                 appendLine("wm density reset -d 0 2>/dev/null || wm density reset 2>/dev/null || true")

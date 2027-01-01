@@ -64,6 +64,22 @@ internal object VdexPerfBoost {
 
     fun engage(context: Context, privileged: PrivilegedAccess, mainDisplayId: Int) {
         val appCtx = context.applicationContext
+        // On Display 0 root sessions, VdexRootOptimizer owns the batched settings snapshot
+        // and restore lifecycle. Avoid duplicating/poisoning those snapshots here; only run
+        // the deferred one-time ART AOT compile off the startup critical path.
+        if (mainDisplayId == 0 && RootSuBridge.isSuModeActive()) {
+            if (!isAotCompiled(appCtx)) {
+                executor.execute {
+                    runCatching {
+                        Thread.sleep(10_000L)
+                        if (!isAotCompiled(appCtx)) {
+                            compileAotBlocking(appCtx, privileged, "speed-profile")
+                        }
+                    }
+                }
+            }
+            return
+        }
         executor.execute {
             runCatching {
                 val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

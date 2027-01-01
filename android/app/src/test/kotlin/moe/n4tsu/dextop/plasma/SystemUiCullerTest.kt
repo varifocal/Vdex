@@ -44,6 +44,8 @@ class SystemUiCullerTest {
             isSamsung = false,
         )
         assertContains(cullScript, "cmd statusbar disable-for-setup true")
+        assertContains(cullScript, "cmd statusbar send-disable-flag search home recents")
+        assertContains(cullScript, "wm disable-blur true")
         assertContains(cullScript, "am send-trim-memory com.android.systemui COMPLETE")
         assertContains(cullScript, "background/cgroup.procs")
         assertContains(cullScript, "renice -n 10")
@@ -60,7 +62,9 @@ class SystemUiCullerTest {
             policyControlApplied = false,
             savedPolicyControl = null,
         )
+        assertContains(restoreScript, "cmd statusbar send-disable-flag none")
         assertContains(restoreScript, "cmd statusbar disable-for-setup false")
+        assertContains(restoreScript, "wm disable-blur false")
         assertContains(restoreScript, "foreground/cgroup.procs")
         assertContains(restoreScript, "renice -n 0")
         assertContains(restoreScript, "settings put global task_bar 1")
