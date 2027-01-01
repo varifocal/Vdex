@@ -119,8 +119,8 @@ internal object VdexRootOptimizer {
         val enablePerf = RootSuBridge.isPerfTuningEnabled(appCtx)
         val enableSystemUiTakeover = RootSuBridge.isSystemUiTakeoverEnabled(appCtx)
         val isSystemDex = selection == WindowManagerSelection.SYSTEM
-        // Ground-up RootPlasmaShell runs apps natively in Display 0 freeform mode (zero mirroring).
-        val isBookCompositor = false
+        // BookShell runs its own full-screen compositor; only force Display 0 freeform for DEXTOP_NATIVE / SYSTEM.
+        val isBookCompositor = selection != WindowManagerSelection.DEXTOP_NATIVE && !isSystemDex
         val wantSystemUiTakeover = !isSystemDex && enableSystemUiTakeover
         val hadSystemUiTakeover = prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
 
