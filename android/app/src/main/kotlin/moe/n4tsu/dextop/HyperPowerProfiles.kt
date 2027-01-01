@@ -58,6 +58,8 @@ internal object HyperPowerProfiles {
     private const val L3_SILVER_MIN_PATH = "/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:silver/min_freq"
     private const val UFS_READ_AHEAD_PATH = "/sys/block/sda/queue/read_ahead_kb"
     private const val UFS_IOSTATS_PATH = "/sys/block/sda/queue/iostats"
+    private const val KGSL_BUSMON_MIN_PATH = "/sys/class/devfreq/kgsl-busmon/min_freq"
+    private const val KGSL_BUSMON_MAX_PATH = "/sys/class/devfreq/kgsl-busmon/max_freq"
 
     internal enum class ThermalTier(val label: String) {
         NOMINAL("Normal"),
@@ -446,16 +448,16 @@ internal object HyperPowerProfiles {
             id = PROFILE_PERFORMANCE,
             title = "Performance",
             shortTitle = "Perf",
-            subtitle = "All 8 cores, fast WALT ramp, DDR 1.35G / L3 1.17G, 90 Hz",
-            specBadge = "2.21GHz · 840MHz · DDR 1.35G · 90Hz",
+            subtitle = "All 8 cores, Adreno 650-840MHz locked floor, DDR 1.35G, 90 Hz",
+            specBadge = "2.21GHz · GPU 650-840MHz · 90Hz",
             symbol = "bolt",
         ),
         DynamicProfile(
             id = PROFILE_OVERCLOCK,
             title = "Overclock",
             shortTitle = "Turbo OC",
-            subtitle = "Peak 2.21GHz A78 + 840MHz Adreno + 2.09GHz DDR + 1.50GHz L3",
-            specBadge = "2.21GHz · 840MHz · DDR 2.09G · <85°C",
+            subtitle = "Peak 2.21GHz A78 + Adreno 770-840MHz + DDR 2.09G + L3 1.50G",
+            specBadge = "2.21GHz · GPU 770-840MHz · <85°C",
             symbol = "sports_esports",
         ),
     )
@@ -586,7 +588,18 @@ internal object HyperPowerProfiles {
                     if (cap > 0) appendLine("echo $cap > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                     appendRestoreWaltTunables(cpu)
                 }
-                appendGpuSettings(hw, minFreq = 266_000_000L, maxFreq = 490_000_000L, busSplit = 1, idleTimer = 80, thermalPwrlevel = 3)
+                appendGpuSettings(
+                    hw = hw,
+                    minFreq = 266_000_000L,
+                    maxFreq = 490_000_000L,
+                    minPwrlevel = 5,
+                    maxPwrlevel = 3,
+                    busSplit = 1,
+                    forceNoNap = 0,
+                    l3Vote = 0,
+                    idleTimer = 80,
+                    thermalPwrlevel = 3,
+                )
                 appendBusTuning(ddrBoost = 200_000L, ddrGold = 547_000L, ddrSilver = 300_000L, l3Boost = 300_000L, l3Gold = 556_800L, l3Silver = 300_000L)
                 appendLine("echo 0 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
                 appendLine("echo 0 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
@@ -615,7 +628,18 @@ internal object HyperPowerProfiles {
                         rtgBoostFreq = if (isGoldCluster(cpu)) 1_228_800L else 691_200L,
                     )
                 }
-                appendGpuSettings(hw, minFreq = 266_000_000L, maxFreq = 840_000_000L, busSplit = 1, idleTimer = 100, thermalPwrlevel = null)
+                appendGpuSettings(
+                    hw = hw,
+                    minFreq = 390_000_000L,
+                    maxFreq = 840_000_000L,
+                    minPwrlevel = 4,
+                    maxPwrlevel = 0,
+                    busSplit = 1,
+                    forceNoNap = 0,
+                    l3Vote = 0,
+                    idleTimer = 100,
+                    thermalPwrlevel = 0,
+                )
                 appendBusTuning(ddrBoost = 547_000L, ddrGold = 768_000L, ddrSilver = 451_000L, l3Boost = 652_800L, l3Gold = 768_000L, l3Silver = 556_800L)
                 appendLine("echo 256 > $UFS_READ_AHEAD_PATH 2>/dev/null || true")
                 appendLine("echo 0 > $UFS_IOSTATS_PATH 2>/dev/null || true")
@@ -652,7 +676,18 @@ internal object HyperPowerProfiles {
                         rtgBoostFreq = if (isGoldCluster(cpu)) 1_401_600L else 940_800L,
                     )
                 }
-                appendGpuSettings(hw, minFreq = 490_000_000L, maxFreq = 840_000_000L, busSplit = 1, idleTimer = 140, thermalPwrlevel = 0)
+                appendGpuSettings(
+                    hw = hw,
+                    minFreq = 650_000_000L,
+                    maxFreq = 840_000_000L,
+                    minPwrlevel = 2,
+                    maxPwrlevel = 0,
+                    busSplit = 0,
+                    forceNoNap = 1,
+                    l3Vote = 1,
+                    idleTimer = 160,
+                    thermalPwrlevel = 0,
+                )
                 appendBusTuning(ddrBoost = 1_353_000L, ddrGold = 1_353_000L, ddrSilver = 681_000L, l3Boost = 1_171_200L, l3Gold = 1_171_200L, l3Silver = 768_000L)
                 appendLine("echo 256 > $UFS_READ_AHEAD_PATH 2>/dev/null || true")
                 appendLine("echo 0 > $UFS_IOSTATS_PATH 2>/dev/null || true")
@@ -694,7 +729,18 @@ internal object HyperPowerProfiles {
                     )
                 }
                 appendMsmMin(hw) { if (isGoldCluster(it)) 1_401_600L else 940_800L }
-                appendGpuSettings(hw, minFreq = 650_000_000L, maxFreq = 840_000_000L, busSplit = 0, idleTimer = 200, thermalPwrlevel = 0)
+                appendGpuSettings(
+                    hw = hw,
+                    minFreq = 770_000_000L,
+                    maxFreq = 840_000_000L,
+                    minPwrlevel = 1,
+                    maxPwrlevel = 0,
+                    busSplit = 0,
+                    forceNoNap = 1,
+                    l3Vote = 1,
+                    idleTimer = 240,
+                    thermalPwrlevel = 0,
+                )
                 appendBusTuning(ddrBoost = 2_092_000L, ddrGold = 1_804_000L, ddrSilver = 1_017_000L, l3Boost = 1_497_600L, l3Gold = 1_382_400L, l3Silver = 921_600L)
                 appendLine("echo 256 > $UFS_READ_AHEAD_PATH 2>/dev/null || true")
                 appendLine("echo 0 > $UFS_IOSTATS_PATH 2>/dev/null || true")
@@ -733,15 +779,46 @@ internal object HyperPowerProfiles {
                         }
                     }
                     if (requestedProfileId == PROFILE_OVERCLOCK) {
-                        appendLine("echo 0 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel 2>/dev/null || true")
-                        appendLine("echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq 2>/dev/null || true")
-                        appendLine("echo 650000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq 2>/dev/null || true")
-                        appendLine("echo 0 > /sys/class/kgsl/kgsl-3d0/bus_split 2>/dev/null || true")
+                        appendGpuSettings(
+                            hw = hw,
+                            minFreq = 770_000_000L,
+                            maxFreq = 840_000_000L,
+                            minPwrlevel = 1,
+                            maxPwrlevel = 0,
+                            busSplit = 0,
+                            forceNoNap = 1,
+                            l3Vote = 1,
+                            idleTimer = 240,
+                            thermalPwrlevel = 0,
+                        )
                         appendLine("echo 2092000 > $DDR_BOOST_PATH 2>/dev/null || true")
                         appendLine("echo 1497600 > $L3_BOOST_PATH 2>/dev/null || true")
                     } else if (requestedProfileId == PROFILE_PERFORMANCE) {
-                        appendLine("echo 0 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel 2>/dev/null || true")
-                        appendLine("echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq 2>/dev/null || true")
+                        appendGpuSettings(
+                            hw = hw,
+                            minFreq = 650_000_000L,
+                            maxFreq = 840_000_000L,
+                            minPwrlevel = 2,
+                            maxPwrlevel = 0,
+                            busSplit = 0,
+                            forceNoNap = 1,
+                            l3Vote = 1,
+                            idleTimer = 160,
+                            thermalPwrlevel = 0,
+                        )
+                    } else {
+                        appendGpuSettings(
+                            hw = hw,
+                            minFreq = 390_000_000L,
+                            maxFreq = 840_000_000L,
+                            minPwrlevel = 4,
+                            maxPwrlevel = 0,
+                            busSplit = 1,
+                            forceNoNap = 0,
+                            l3Vote = 0,
+                            idleTimer = 100,
+                            thermalPwrlevel = 0,
+                        )
                     }
                 }
             }
@@ -755,7 +832,18 @@ internal object HyperPowerProfiles {
                     appendLine("echo ${cpu.minFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                     appendLine("echo $cap > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                 }
-                appendGpuSettings(hw, minFreq = 390_000_000L, maxFreq = 770_000_000L, busSplit = 1, idleTimer = 100, thermalPwrlevel = 1)
+                appendGpuSettings(
+                    hw = hw,
+                    minFreq = 650_000_000L,
+                    maxFreq = 770_000_000L,
+                    minPwrlevel = 2,
+                    maxPwrlevel = 1,
+                    busSplit = 1,
+                    forceNoNap = 0,
+                    l3Vote = 1,
+                    idleTimer = 100,
+                    thermalPwrlevel = 1,
+                )
                 appendBusTuning(ddrBoost = 1_017_000L, ddrGold = 1_017_000L, ddrSilver = 547_000L, l3Boost = 921_600L, l3Gold = 921_600L, l3Silver = 556_800L)
                 appendLine("echo 15 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
                 appendLine("echo 0 > /proc/sys/walt/sched_boost 2>/dev/null || true")
@@ -771,7 +859,18 @@ internal object HyperPowerProfiles {
                     appendLine("echo ${cpu.minFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                     appendLine("echo $cap > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                 }
-                appendGpuSettings(hw, minFreq = 266_000_000L, maxFreq = 490_000_000L, busSplit = 1, idleTimer = 80, thermalPwrlevel = 3)
+                appendGpuSettings(
+                    hw = hw,
+                    minFreq = 390_000_000L,
+                    maxFreq = 650_000_000L,
+                    minPwrlevel = 4,
+                    maxPwrlevel = 2,
+                    busSplit = 1,
+                    forceNoNap = 0,
+                    l3Vote = 0,
+                    idleTimer = 80,
+                    thermalPwrlevel = 2,
+                )
                 appendBusTuning(ddrBoost = 200_000L, ddrGold = 547_000L, ddrSilver = 300_000L, l3Boost = 300_000L, l3Gold = 556_800L, l3Silver = 300_000L)
                 appendLine("echo 0 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
                 appendLine("echo 0 > /proc/sys/walt/sched_boost 2>/dev/null || true")
@@ -787,7 +886,18 @@ internal object HyperPowerProfiles {
                     appendLine("echo ${cpu.minFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                     appendLine("echo $cap > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                 }
-                appendGpuSettings(hw, minFreq = 266_000_000L, maxFreq = 390_000_000L, busSplit = 1, idleTimer = 80, thermalPwrlevel = 4)
+                appendGpuSettings(
+                    hw = hw,
+                    minFreq = 266_000_000L,
+                    maxFreq = 390_000_000L,
+                    minPwrlevel = 5,
+                    maxPwrlevel = 4,
+                    busSplit = 1,
+                    forceNoNap = 0,
+                    l3Vote = 0,
+                    idleTimer = 80,
+                    thermalPwrlevel = 4,
+                )
                 appendBusTuning(ddrBoost = 200_000L, ddrGold = 547_000L, ddrSilver = 300_000L, l3Boost = 300_000L, l3Gold = 556_800L, l3Silver = 300_000L)
                 appendLine("echo 0 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
                 appendLine("echo 0 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
@@ -842,6 +952,14 @@ internal object HyperPowerProfiles {
         }
         for (gpu in hw.gpuNodes) {
             gpu.kgslRoot?.let { root ->
+                appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/max_pwrlevel")} 2>/dev/null || true")
+                appendLine("echo 5 > ${RootSuBridge.shellQuote("$root/min_pwrlevel")} 2>/dev/null || true")
+                appendLine("echo 5 > ${RootSuBridge.shellQuote("$root/default_pwrlevel")} 2>/dev/null || true")
+                appendLine("echo 840 > ${RootSuBridge.shellQuote("$root/max_clock_mhz")} 2>/dev/null || true")
+                appendLine("echo 266 > ${RootSuBridge.shellQuote("$root/min_clock_mhz")} 2>/dev/null || true")
+                appendLine("echo 840000000 > ${RootSuBridge.shellQuote("$root/max_gpuclk")} 2>/dev/null || true")
+                appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_no_nap")} 2>/dev/null || true")
+                appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/l3_vote")} 2>/dev/null || true")
                 appendLine("echo ${gpu.savedForceClkOn ?: "0"} > ${RootSuBridge.shellQuote("$root/force_clk_on")} 2>/dev/null || true")
                 appendLine("echo ${gpu.savedForceBusOn ?: "0"} > ${RootSuBridge.shellQuote("$root/force_bus_on")} 2>/dev/null || true")
                 appendLine("echo ${gpu.savedForceRailOn ?: "0"} > ${RootSuBridge.shellQuote("$root/force_rail_on")} 2>/dev/null || true")
@@ -856,6 +974,8 @@ internal object HyperPowerProfiles {
             if (gpu.savedGovernor.isNotEmpty()) {
                 appendLine("echo ${RootSuBridge.shellQuote(gpu.savedGovernor)} > ${RootSuBridge.shellQuote("${gpu.dir}/governor")} 2>/dev/null || true")
             }
+            appendLine("echo 266000000 > $KGSL_BUSMON_MIN_PATH 2>/dev/null || true")
+            appendLine("echo 840000000 > $KGSL_BUSMON_MAX_PATH 2>/dev/null || true")
         }
         val bs = hw.busStorage
         appendLine("echo ${bs.ddrBoost.ifEmpty { "200000" }} > $DDR_BOOST_PATH 2>/dev/null || true")
@@ -959,16 +1079,34 @@ internal object HyperPowerProfiles {
         hw: HardwareProfileSnapshot,
         minFreq: Long,
         maxFreq: Long,
+        minPwrlevel: Int,
+        maxPwrlevel: Int,
         busSplit: Int,
+        forceNoNap: Int,
+        l3Vote: Int,
         idleTimer: Int,
         thermalPwrlevel: Int?,
     ) {
+        val minMhz = (minFreq / 1_000_000L).coerceAtLeast(266L)
+        val maxMhz = (maxFreq / 1_000_000L).coerceAtMost(840L)
         for (gpu in hw.gpuNodes) {
+            val safeMax = maxFreq.coerceAtMost(gpu.hwMaxFreq.takeIf { it > 0 } ?: maxFreq)
+            val safeMin = minFreq.coerceAtMost(safeMax).coerceAtLeast(gpu.hwMinFreq.takeIf { it > 0 } ?: minFreq)
             gpu.kgslRoot?.let { root ->
+                // Clear thermal_pwrlevel & ceiling FIRST, then lock min_pwrlevel + default_pwrlevel +
+                // min_clock_mhz so perf2-hal devfreq/min_freq resets can NEVER drop GPU back to 266 MHz!
                 if (thermalPwrlevel != null) {
                     appendLine("echo $thermalPwrlevel > ${RootSuBridge.shellQuote("$root/thermal_pwrlevel")} 2>/dev/null || true")
                 }
+                appendLine("echo $maxPwrlevel > ${RootSuBridge.shellQuote("$root/max_pwrlevel")} 2>/dev/null || true")
+                appendLine("echo $minPwrlevel > ${RootSuBridge.shellQuote("$root/min_pwrlevel")} 2>/dev/null || true")
+                appendLine("echo $minPwrlevel > ${RootSuBridge.shellQuote("$root/default_pwrlevel")} 2>/dev/null || true")
+                appendLine("echo $maxMhz > ${RootSuBridge.shellQuote("$root/max_clock_mhz")} 2>/dev/null || true")
+                appendLine("echo $minMhz > ${RootSuBridge.shellQuote("$root/min_clock_mhz")} 2>/dev/null || true")
+                appendLine("echo $safeMax > ${RootSuBridge.shellQuote("$root/max_gpuclk")} 2>/dev/null || true")
                 appendLine("echo $busSplit > ${RootSuBridge.shellQuote("$root/bus_split")} 2>/dev/null || true")
+                appendLine("echo $forceNoNap > ${RootSuBridge.shellQuote("$root/force_no_nap")} 2>/dev/null || true")
+                appendLine("echo $l3Vote > ${RootSuBridge.shellQuote("$root/l3_vote")} 2>/dev/null || true")
                 appendLine("echo $idleTimer > ${RootSuBridge.shellQuote("$root/idle_timer")} 2>/dev/null || true")
                 appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_clk_on")} 2>/dev/null || true")
                 appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_bus_on")} 2>/dev/null || true")
@@ -977,10 +1115,10 @@ internal object HyperPowerProfiles {
             if (gpu.savedGovernor.isNotEmpty()) {
                 appendLine("echo ${RootSuBridge.shellQuote(gpu.savedGovernor)} > ${RootSuBridge.shellQuote("${gpu.dir}/governor")} 2>/dev/null || true")
             }
-            val safeMax = maxFreq.coerceAtMost(gpu.hwMaxFreq.takeIf { it > 0 } ?: maxFreq)
-            val safeMin = minFreq.coerceAtMost(safeMax).coerceAtLeast(gpu.hwMinFreq.takeIf { it > 0 } ?: minFreq)
             appendLine("echo $safeMax > ${RootSuBridge.shellQuote("${gpu.dir}/max_freq")} 2>/dev/null || true")
             appendLine("echo $safeMin > ${RootSuBridge.shellQuote("${gpu.dir}/min_freq")} 2>/dev/null || true")
+            appendLine("echo $safeMax > $KGSL_BUSMON_MAX_PATH 2>/dev/null || true")
+            appendLine("echo $safeMin > $KGSL_BUSMON_MIN_PATH 2>/dev/null || true")
         }
     }
 

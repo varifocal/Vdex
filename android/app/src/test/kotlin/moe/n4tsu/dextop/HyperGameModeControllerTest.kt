@@ -242,7 +242,13 @@ class HyperGameModeControllerTest {
         assertContains(engage, "am force-stop com.samsung.android.game.gos")
         assertContains(engage, "echo 2208000 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
         assertContains(engage, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
-        assertContains(engage, "echo 650000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
+        assertContains(engage, "echo 770000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
+        assertContains(engage, "echo 1 > /sys/class/kgsl/kgsl-3d0/min_pwrlevel")
+        assertContains(engage, "echo 1 > /sys/class/kgsl/kgsl-3d0/default_pwrlevel")
+        assertContains(engage, "echo 770 > /sys/class/kgsl/kgsl-3d0/min_clock_mhz")
+        assertContains(engage, "echo 1 > /sys/class/kgsl/kgsl-3d0/force_no_nap")
+        assertContains(engage, "echo 1 > /sys/class/kgsl/kgsl-3d0/l3_vote")
+        assertContains(engage, "echo 770000000 > /sys/class/devfreq/kgsl-busmon/min_freq")
         assertContains(engage, "echo 10 > /proc/sys/vm/swappiness")
 
         val stepDown2 = HyperPowerProfiles.buildThermalEnforcementScript(
@@ -252,8 +258,8 @@ class HyperGameModeControllerTest {
             targetPackage = "com.example.game",
         )
         assertContains(stepDown2, "echo 1516800 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
-        assertContains(stepDown2, "echo 490000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
-        assertContains(stepDown2, "echo 3 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel")
+        assertContains(stepDown2, "echo 650000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
+        assertContains(stepDown2, "echo 2 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel")
         assertContains(stepDown2, "echo 200000 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq")
 
         val emergency = HyperPowerProfiles.buildThermalEnforcementScript(
@@ -293,6 +299,11 @@ class HyperGameModeControllerTest {
         assertContains(restore, "settings put global restricted_device_performance 1,1")
         assertContains(restore, "settings put global sem_enhanced_cpu_responsiveness 0")
         assertContains(restore, "echo walt > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
+        assertContains(restore, "echo 5 > /sys/class/kgsl/kgsl-3d0/min_pwrlevel")
+        assertContains(restore, "echo 5 > /sys/class/kgsl/kgsl-3d0/default_pwrlevel")
+        assertContains(restore, "echo 266 > /sys/class/kgsl/kgsl-3d0/min_clock_mhz")
+        assertContains(restore, "echo 0 > /sys/class/kgsl/kgsl-3d0/force_no_nap")
+        assertContains(restore, "echo 0 > /sys/class/kgsl/kgsl-3d0/l3_vote")
         assertContains(restore, "echo 266000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
         assertContains(restore, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
         assertContains(restore, "echo 160 > /proc/sys/vm/swappiness")
