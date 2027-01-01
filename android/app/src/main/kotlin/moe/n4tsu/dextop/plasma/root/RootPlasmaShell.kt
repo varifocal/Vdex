@@ -19,8 +19,10 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Ground-up Root Plasma desktop environment with zero display mirroring.
@@ -68,8 +71,9 @@ internal class RootPlasmaShell(
     companion object {
         private const val TAG = "VdexRootPlasma"
         private const val TASK_RECONCILE_LISTENER_MS = 6_000L
-        private const val TASK_RECONCILE_FALLBACK_MS = 2_000L
-        private const val TASK_SYNC_DEBOUNCE_MS = 60L
+        private const val TASK_RECONCILE_FALLBACK_MS = 3_000L
+        private const val TASK_SYNC_DEBOUNCE_MS = 250L
+        private const val DRAG_RESIZE_INTERVAL_MS = 90L
         private const val CLOCK_POLL_MS = 15_000L
     }
 
@@ -142,6 +146,7 @@ internal class RootPlasmaShell(
     private var dragAccumDx = 0
     private var dragAccumDy = 0
     private var lastResizeDispatchMs = 0L
+    private val taskSyncInFlight = AtomicBoolean(false)
 
     private val debouncedTaskSync = Runnable { if (running) syncTasksAsync() }
     private val hideVolumeOsd = Runnable {
@@ -255,10 +260,12 @@ internal class RootPlasmaShell(
         launchBackdropActivity()
 
         topBarView = buildOverlayComposeView {
-            val tokens = rememberRootPlasmaTokens(state.darkTheme)
+            val darkTheme by remember { derivedStateOf { state.darkTheme } }
+            val topBarState by remember { derivedStateOf { state.topBar } }
+            val tokens = rememberRootPlasmaTokens(darkTheme)
             val metrics = rememberRootAdaptiveMetrics()
             RootPlasmaTopBar(
-                state = state.topBar,
+                state = topBarState,
                 tokens = tokens,
                 onToggleLauncher = { togglePanel(RootPlasmaPanel.LAUNCHER) },
                 onToggleNotifications = { togglePanel(RootPlasmaPanel.NOTIFICATIONS) },
@@ -277,10 +284,13 @@ internal class RootPlasmaShell(
         }
 
         dockView = buildOverlayComposeView {
-            val tokens = rememberRootPlasmaTokens(state.darkTheme)
+            val darkTheme by remember { derivedStateOf { state.darkTheme } }
+            val dockItems by remember { derivedStateOf { state.dockApps } }
+            val launcherOpen by remember { derivedStateOf { state.launcherOpen } }
+            val tokens = rememberRootPlasmaTokens(darkTheme)
             RootPlasmaDock(
-                items = state.dockApps,
-                launcherOpen = state.launcherOpen,
+                items = dockItems,
+                launcherOpen = launcherOpen,
                 interaction = interaction,
                 tokens = tokens,
                 onToggleLauncher = { togglePanel(RootPlasmaPanel.LAUNCHER) },
@@ -338,7 +348,7 @@ internal class RootPlasmaShell(
         lifecycleOwner.destroy()
         RootPlasmaActivity.activeInstance?.finish()
         wmExecutor.execute { windowController.unregisterTaskListener() }
-        wmExecutor.shutdownNow()
+        wmExecutor.shutdown()
         sysExecutor.shutdownNow()
         val stats = VdexNativeBridge.snapshotFrameStats(16.67f)
         if (stats.sampleCount > 0) {
@@ -438,11 +448,24 @@ internal class RootPlasmaShell(
     }
 
     private fun syncTitlebarOverlays(windows: List<RootPlasmaWindow>) {
-        val visibleById = HashMap<Int, RootPlasmaWindow>(windows.size)
+        // Tasks are ordered front-to-back; hide titlebars occluded by higher-Z windows
+        // so accessibility overlays never float over a foreground app's content.
+        val visibleById = LinkedHashMap<Int, RootPlasmaWindow>(windows.size)
+        val higherRects = ArrayList<Rect>(windows.size)
         for (w in windows) {
-            if (!w.minimized && (w.right - w.left) >= 160 && (w.bottom - w.top) >= 120) {
+            if (w.minimized || (w.right - w.left) < 160 || (w.bottom - w.top) < 120) continue
+            val winRect = Rect(w.left, w.top, w.right, w.bottom)
+            val barRect = Rect(
+                w.left.coerceIn(0, (width - 160).coerceAtLeast(0)),
+                w.top.coerceIn(state.topBarHeightPx, (height - state.dockHeightPx - titlebarHeightPx).coerceAtLeast(state.topBarHeightPx)),
+                w.right.coerceIn(160, width),
+                (w.top + titlebarHeightPx).coerceIn(state.topBarHeightPx + titlebarHeightPx, height),
+            )
+            val occluded = w.taskId != dragTaskId && higherRects.any { Rect.intersects(it, barRect) }
+            if (!occluded) {
                 visibleById[w.taskId] = w
             }
+            higherRects.add(winRect)
         }
         val staleIds = titlebarViews.keys.filter { !visibleById.containsKey(it) }
         for (id in staleIds) {
@@ -556,11 +579,13 @@ internal class RootPlasmaShell(
                 title = "VdexRootTitle_$tid",
             )
         }
-        val now = android.os.SystemClock.uptimeMillis()
-        if (now - lastResizeDispatchMs >= 32L) {
-            lastResizeDispatchMs = now
-            val snapshotRect = Rect(moved)
-            wmExecutor.execute { windowController.resizeTask(tid, snapshotRect) }
+        if (windowController.hasBinderBridge) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastResizeDispatchMs >= DRAG_RESIZE_INTERVAL_MS) {
+                lastResizeDispatchMs = now
+                val snapshotRect = Rect(moved)
+                wmExecutor.execute { windowController.resizeTask(tid, snapshotRect) }
+            }
         }
     }
 
@@ -759,11 +784,19 @@ internal class RootPlasmaShell(
             hudView = null
             return
         }
-        if (hudView != null) return
+        val hudBounds = computeHudBounds(state.headsUp != null, state.volumeOsd.visible)
+        val existingHud = hudView
+        if (existingHud != null) {
+            layer.show(existingHud, hudBounds, focusable = false, title = "VdexRootHud")
+            return
+        }
         hudView = buildOverlayComposeView {
-            val tokens = rememberRootPlasmaTokens(state.darkTheme)
+            val darkTheme by remember { derivedStateOf { state.darkTheme } }
+            val headsUp by remember { derivedStateOf { state.headsUp } }
+            val volumeOsd by remember { derivedStateOf { state.volumeOsd } }
+            val tokens = rememberRootPlasmaTokens(darkTheme)
             Box(modifier = Modifier.fillMaxSize()) {
-                state.headsUp?.let { hu ->
+                headsUp?.let { hu ->
                     RootHeadsUpPill(
                         headsUp = hu,
                         tokens = tokens,
@@ -774,9 +807,9 @@ internal class RootPlasmaShell(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 }
-                if (state.volumeOsd.visible) {
+                if (volumeOsd.visible) {
                     RootVolumeOsdPill(
-                        osd = state.volumeOsd,
+                        osd = volumeOsd,
                         tokens = tokens,
                         onChange = { lvl ->
                             state = state.copy(volumeOsd = state.volumeOsd.copy(level = lvl))
@@ -787,8 +820,31 @@ internal class RootPlasmaShell(
                 }
             }
         }.also { view ->
-            layer.show(view, Rect(0, 0, width, height), focusable = false, title = "VdexRootHud")
+            layer.show(view, hudBounds, focusable = false, title = "VdexRootHud")
             SystemUiCuller.applyImmersiveChrome(view)
+        }
+    }
+
+    private fun computeHudBounds(hasHeadsUp: Boolean, hasVolume: Boolean): Rect {
+        return when {
+            hasHeadsUp && !hasVolume -> {
+                val pillW = layer.dp(400).coerceAtMost(width)
+                val pillH = layer.dp(96).coerceAtMost(height)
+                val left = ((width - pillW) / 2).coerceAtLeast(0)
+                val top = state.topBarHeightPx + layer.dp(8)
+                Rect(left, top, left + pillW, (top + pillH).coerceAtMost(height))
+            }
+            hasVolume && !hasHeadsUp -> {
+                val pillW = layer.dp(96).coerceAtMost(width)
+                val pillH = layer.dp(240).coerceAtMost(height)
+                val top = ((height - pillH) / 2).coerceAtLeast(state.topBarHeightPx)
+                Rect((width - pillW).coerceAtLeast(0), top, width, (top + pillH).coerceAtMost(height))
+            }
+            else -> {
+                val top = state.topBarHeightPx + layer.dp(8)
+                val hudH = (height - state.dockHeightPx - top).coerceAtLeast(layer.dp(120))
+                Rect(0, top, width, (top + hudH).coerceAtMost(height))
+            }
         }
     }
 
@@ -1002,7 +1058,14 @@ internal class RootPlasmaShell(
     }
 
     private fun syncTasksAsync() {
-        wmExecutor.execute { syncTasksBlocking() }
+        if (!taskSyncInFlight.compareAndSet(false, true)) return
+        wmExecutor.execute {
+            try {
+                syncTasksBlocking()
+            } finally {
+                taskSyncInFlight.set(false)
+            }
+        }
     }
 
     private fun syncTasksBlocking() {

@@ -764,6 +764,22 @@ int main(int argc, char **argv)
 
         uint64_t now = monotonic_ms();
         for (size_t i = 0; i < node_count; i++) {
+            if (pfds[i].fd < 0) {
+                continue;
+            }
+            if ((pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                uint32_t bit = 1U << (uint32_t)i;
+                st.pwr_mask &= ~bit;
+                st.volup_mask &= ~bit;
+                st.voldn_mask &= ~bit;
+                if (st.pwr_mask == 0U || st.volup_mask == 0U || st.voldn_mask == 0U) {
+                    st.combo_active = false;
+                }
+                (void)close(pfds[i].fd);
+                pfds[i].fd = -1;
+                nodes[i].fd = -1;
+                continue;
+            }
             if ((pfds[i].revents & POLLIN) == 0) {
                 continue;
             }
@@ -776,6 +792,18 @@ int main(int argc, char **argv)
                     }
                     if (errno == EINTR) {
                         continue;
+                    }
+                    if (errno == ENODEV) {
+                        uint32_t bit = 1U << (uint32_t)i;
+                        st.pwr_mask &= ~bit;
+                        st.volup_mask &= ~bit;
+                        st.voldn_mask &= ~bit;
+                        if (st.pwr_mask == 0U || st.volup_mask == 0U || st.voldn_mask == 0U) {
+                            st.combo_active = false;
+                        }
+                        (void)close(pfds[i].fd);
+                        pfds[i].fd = -1;
+                        nodes[i].fd = -1;
                     }
                     break;
                 }

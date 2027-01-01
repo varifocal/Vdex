@@ -27,6 +27,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +72,8 @@ internal fun RootWindowTitlebar(
     val curDragEnd by rememberUpdatedState(onDragEnd)
     val curContext by rememberUpdatedState(onContextMenu)
     val router = remember(window.taskId) { PlasmaInputRouter() }
+    val hostView = LocalView.current
+    val screenLoc = remember { IntArray(2) }
 
     Row(
         modifier = modifier
@@ -98,6 +101,9 @@ internal fun RootWindowTitlebar(
                                 PointerType.Stylus, PointerType.Eraser -> PlasmaInputRouter.TOOL_STYLUS
                                 else -> PlasmaInputRouter.TOOL_TOUCH
                             }
+                            hostView.getLocationOnScreen(screenLoc)
+                            val screenX = screenLoc[0] + first.position.x
+                            val screenY = screenLoc[1] + first.position.y
                             when (event.type) {
                                 PointerEventType.Press -> {
                                     val btn = if (event.buttons.isSecondaryPressed) {
@@ -109,8 +115,8 @@ internal fun RootWindowTitlebar(
                                         first.id.value.toInt(),
                                         tool,
                                         btn,
-                                        first.position.x,
-                                        first.position.y,
+                                        screenX,
+                                        screenY,
                                         first.uptimeMillis,
                                     )
                                     if (res == PlasmaInputRouter.RESULT_CONTEXT_MENU) {
@@ -123,8 +129,8 @@ internal fun RootWindowTitlebar(
                                     if (router.pressed) {
                                         val res = router.onMove(
                                             first.id.value.toInt(),
-                                            first.position.x,
-                                            first.position.y,
+                                            screenX,
+                                            screenY,
                                             first.uptimeMillis,
                                         )
                                         when (res) {
@@ -148,8 +154,8 @@ internal fun RootWindowTitlebar(
                                 PointerEventType.Release -> {
                                     val res = router.onUp(
                                         first.id.value.toInt(),
-                                        first.position.x,
-                                        first.position.y,
+                                        screenX,
+                                        screenY,
                                         first.uptimeMillis,
                                     )
                                     when (res) {
@@ -168,7 +174,14 @@ internal fun RootWindowTitlebar(
                                     }
                                 }
 
-                                else -> Unit
+                                else -> {
+                                    if (router.dragging) {
+                                        router.onCancel()
+                                        curDragEnd()
+                                    } else {
+                                        router.onCancel()
+                                    }
+                                }
                             }
                         }
                     }

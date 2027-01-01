@@ -162,9 +162,28 @@ internal class OverlayLayer(
         watchOutside: Boolean = false,
         title: String = "Dextop Plasma",
     ) {
-        val params = attached[view] ?: WindowManager.LayoutParams(
-            bounds.width(),
-            bounds.height(),
+        val targetWidth = bounds.width().coerceAtLeast(1)
+        val targetHeight = bounds.height().coerceAtLeast(1)
+        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        if (watchOutside) flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        if (focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        val existingParams = attached[view]
+        if (existingParams != null &&
+            existingParams.x == bounds.left &&
+            existingParams.y == bounds.top &&
+            existingParams.width == targetWidth &&
+            existingParams.height == targetHeight &&
+            existingParams.flags == flags
+        ) {
+            return
+        }
+        val params = existingParams ?: WindowManager.LayoutParams(
+            targetWidth,
+            targetHeight,
             windowType,
             0,
             PixelFormat.TRANSLUCENT,
@@ -179,15 +198,8 @@ internal class OverlayLayer(
         }
         params.x = bounds.left
         params.y = bounds.top
-        params.width = bounds.width().coerceAtLeast(1)
-        params.height = bounds.height().coerceAtLeast(1)
-        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        if (watchOutside) flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-        if (focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        params.width = targetWidth
+        params.height = targetHeight
         params.flags = flags
         // Auto is composed in the display's accessibility overlay container,
         // above Samsung's system-decoration container (including DexTaskbarWindow).

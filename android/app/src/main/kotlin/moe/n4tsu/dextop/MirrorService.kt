@@ -2595,6 +2595,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             registerReceiver(
                 panicStopReceiver,
                 IntentFilter(PanicDaemonController.ACTION_PANIC_STOP),
+                "${packageName}.permission.PANIC_STOP",
+                null,
                 RECEIVER_EXPORTED
             )
             panicStopReceiverRegistered = true

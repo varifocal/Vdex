@@ -234,7 +234,7 @@ open class MainActivity : ComponentActivity() {
         }
 
         activeTab = resolveTab(intent?.getStringExtra("initial_page"))
-        if (intent?.getBooleanExtra("vdex_wallpaper_preview", false) == true) {
+        if (BuildConfig.DEBUG && intent?.getBooleanExtra("vdex_wallpaper_preview", false) == true) {
             moe.n4tsu.dextop.plasma.SystemUiCuller.applyImmersiveChrome(window)
             // Probe root once in the background if SU mode is not yet cached so root wallpaper path works.
             if (!RootSuBridge.isRootGranted()) {

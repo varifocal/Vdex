@@ -36,11 +36,15 @@ internal class RootWindowController(
         TaskBridge(svc, TAG) { args -> privilegedCommand?.invoke(args) }
     }
     private val cachedSnapshots = ConcurrentHashMap<Int, TaskSnapshot>()
+    private val appLabelCache = ConcurrentHashMap<String, String>()
     private val restoreBounds = ConcurrentHashMap<Int, Rect>()
     private val minimizedTasks: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap())
 
     @Volatile
     private var taskStackListenerToken: Any? = null
+
+    val hasBinderBridge: Boolean
+        get() = bridge != null
 
     val hasLiveTaskStackListener: Boolean
         get() = taskStackListenerToken != null
@@ -405,8 +409,11 @@ internal class RootWindowController(
         return tasks
     }
 
-    private fun resolveAppLabel(pm: PackageManager, packageName: String): String = runCatching {
-        val appInfo = pm.getApplicationInfo(packageName, 0)
-        pm.getApplicationLabel(appInfo).toString().takeIf { it.isNotBlank() }
-    }.getOrNull() ?: packageName.substringAfterLast('.')
+    private fun resolveAppLabel(pm: PackageManager, packageName: String): String =
+        appLabelCache.computeIfAbsent(packageName) { pkg ->
+            runCatching {
+                val appInfo = pm.getApplicationInfo(pkg, 0)
+                pm.getApplicationLabel(appInfo).toString().takeIf { it.isNotBlank() }
+            }.getOrNull() ?: pkg.substringAfterLast('.')
+        }
 }

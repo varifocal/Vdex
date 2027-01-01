@@ -355,6 +355,7 @@ internal object VdexRootOptimizer {
                 appendRestoreSetting("global", "override_desktop_mode_features", snapshot["saved_override_desktop_mode_features"])
             }
             if (Build.VERSION.SDK_INT >= 31) {
+                appendLine("device_config set_sync_disabled_for_tests none 2>/dev/null || true")
                 appendRestoreSetting("global", "settings_enable_monitor_phantom_procs", snapshot["saved_monitor_phantom_procs"])
             }
             appendRestoreSetting("system", "min_refresh_rate", snapshot["saved_min_refresh_rate"])
