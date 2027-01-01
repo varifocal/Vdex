@@ -255,8 +255,8 @@ internal object VdexRootOptimizer {
                                 "for _hpid in $(pidof $quotedHome 2>/dev/null); do " +
                                     "for _cg in /dev/cpuset/background/cgroup.procs /sys/fs/cgroup/cpuset/background/cgroup.procs " +
                                     "/sys/fs/cgroup/background/cgroup.procs; do " +
-                                    "[ -w "\$_cg" ] && echo "\$_hpid" > "\$_cg" 2>/dev/null && break; done; " +
-                                    "renice -n 10 -p "\$_hpid" 2>/dev/null || true; done || true",
+                                    "[ -w \"\$_cg\" ] && echo \"\$_hpid\" > \"\$_cg\" 2>/dev/null && break; done; " +
+                                    "renice -n 10 -p \"\$_hpid\" 2>/dev/null || true; done || true",
                             )
                         }
                     }
