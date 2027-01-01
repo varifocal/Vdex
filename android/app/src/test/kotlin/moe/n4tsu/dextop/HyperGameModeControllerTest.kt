@@ -2,45 +2,85 @@ package moe.n4tsu.dextop
 
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HyperGameModeControllerTest {
     @Test
-    fun stopListProtectsGoogleSignInTargetImeHomeAndStopsPlayStoreAndThirdPartyApps() {
-        val toStop = HyperGameModeController.computePackagesToStop(
-            thirdPartyPackages = listOf(
-                "com.example.game",
-                "com.varifocal.vdex",
-                "com.google.android.gms",
-                "com.google.android.gsf",
-                "com.google.android.play.games",
-                "com.google.android.webview",
-                "com.whatsapp",
-                "com.spotify.music",
-                "com.gboard.ime",
-            ),
+    fun crashCriticalPackagesCanNeverBeCulledEvenWhenUserOverrides() {
+        val cfg = HyperGameModeController.ConfigState(
+            preset = HyperGameModeController.PRESET_EXTREME,
+            powerProfile = HyperPowerProfiles.PROFILE_OVERCLOCK,
+            keepGoogleSignIn = true,
+            persistentHud = false,
+            userAllowed = setOf("com.spotify.music"),
+            userCulled = setOf("android", "com.android.systemui", "com.android.phone", "com.sec.android.app.launcher"),
+        )
+        val installed = listOf(
+            "android" to true,
+            "com.android.systemui" to true,
+            "com.android.phone" to true,
+            "com.sec.android.app.launcher" to true,
+            "com.example.game" to false,
+            "com.varifocal.vdex" to false,
+            "com.google.android.gms" to true,
+            "com.google.android.gsf" to true,
+            "com.google.android.play.games" to false,
+            "com.android.vending" to true,
+            "com.samsung.android.game.gos" to true,
+            "com.samsung.android.app.cocktailbarservice" to true,
+            "com.whatsapp" to false,
+            "com.spotify.music" to false,
+            "com.gboard.ime" to false,
+        )
+        val culled = HyperGameModeController.computePackagesToCull(
+            installed = installed,
+            cfg = cfg,
             targetPackage = "com.example.game",
             selfPackage = "com.varifocal.vdex",
             homePackage = "com.sec.android.app.launcher",
             activeImePackage = "com.gboard.ime",
         )
 
-        assertTrue("com.android.vending" in toStop)
-        assertTrue("com.whatsapp" in toStop)
-        assertTrue("com.spotify.music" in toStop)
-        assertFalse("com.example.game" in toStop)
-        assertFalse("com.varifocal.vdex" in toStop)
-        assertFalse("com.google.android.gms" in toStop)
-        assertFalse("com.google.android.gsf" in toStop)
-        assertFalse("com.google.android.play.games" in toStop)
-        assertFalse("com.google.android.webview" in toStop)
-        assertFalse("com.sec.android.app.launcher" in toStop)
-        assertFalse("com.gboard.ime" in toStop)
+        assertTrue("com.android.vending" in culled)
+        assertTrue("com.samsung.android.game.gos" in culled)
+        assertTrue("com.samsung.android.app.cocktailbarservice" in culled)
+        assertTrue("com.whatsapp" in culled)
+        assertFalse("com.spotify.music" in culled) // user allowed override
+        assertFalse("android" in culled)
+        assertFalse("com.android.systemui" in culled)
+        assertFalse("com.android.phone" in culled)
+        assertFalse("com.sec.android.app.launcher" in culled)
+        assertFalse("com.example.game" in culled)
+        assertFalse("com.varifocal.vdex" in culled)
+        assertFalse("com.google.android.gms" in culled)
+        assertFalse("com.google.android.gsf" in culled)
+        assertFalse("com.google.android.play.games" in culled)
+        assertFalse("com.gboard.ime" in culled)
     }
 
     @Test
-    fun engageAndRestoreScriptsAreSymmetricAndSafe() {
+    fun dynamicPowerProfilesAndAlarmsDndScriptsAreSymmetric() {
+        val hw = HyperPowerProfiles.parseProbeOutput(
+            output = """
+                __CPU__
+                /sys/devices/system/cpu/cpufreq/policy0|300000|1804800|300000|1324800|walt|walt conservative powersave performance schedutil|300000 1190400 1804800
+                /sys/devices/system/cpu/cpufreq/policy6|691200|2208000|691200|1228800|walt|walt conservative powersave performance schedutil|691200 1555200 2208000
+                __GPU__
+                /sys/class/kgsl/kgsl-3d0/devfreq|msm-adreno-tz|msm-adreno-tz|266000000|840000000|266000000 650000000 840000000|/sys/class/kgsl/kgsl-3d0|0|0|0
+                __VM__
+                swappiness=160
+                vfs_cache_pressure=100
+            """.trimIndent(),
+            minHz = 60,
+            maxHz = 90,
+        )
+        val profiles = HyperPowerProfiles.buildDynamicProfiles(hw)
+        assertEquals(4, profiles.size)
+        assertContains(profiles.last().specBadge, "2208MHz")
+        assertContains(profiles.last().specBadge, "840MHz")
+
         val snapshot = mapOf(
             "saved_zen_mode" to "0",
             "saved_heads_up" to "1",
@@ -51,19 +91,7 @@ class HyperGameModeControllerTest {
             "saved_monitor_phantom_procs" to "true",
             "saved_disable_window_blurs" to "0",
             "oem_global_task_bar" to "1",
-        )
-        val cpuGovs = mapOf(
-            "/sys/devices/system/cpu/cpufreq/policy0" to "walt",
-            "/sys/devices/system/cpu/cpufreq/policy6" to "walt",
-        )
-        val gpuNodes = listOf(
-            HyperGameModeController.GpuNodeState(
-                dir = "/sys/class/kgsl/kgsl-3d0/devfreq",
-                governor = "msm-adreno-tz",
-                minFreq = "266000000",
-                maxFreq = "840000000",
-                supportsPerformanceGov = false,
-            ),
+            "oem_global_nav_gesture_hint" to "1",
         )
         val engage = HyperGameModeController.buildEngageScript(
             sdkInt = 36,
@@ -71,43 +99,55 @@ class HyperGameModeControllerTest {
             componentShort = "com.example.game/.MainActivity",
             snapshot = snapshot,
             isSamsung = true,
-            maxHz = 90,
+            hw = hw,
+            powerProfileId = HyperPowerProfiles.PROFILE_OVERCLOCK,
             homePackage = "com.sec.android.app.launcher",
-            packagesToStop = listOf("com.android.vending", "com.whatsapp"),
-            cpuGovernors = cpuGovs,
-            gpuNodes = gpuNodes,
+            packagesToCull = listOf("com.android.vending", "com.samsung.android.game.gos"),
         )
-        assertContains(engage, "cmd notification set_dnd none")
-        assertContains(engage, "cmd statusbar send-disable-flag back home recents")
+        // Alarms-only DND blocks calls/alerts without muting/locking media volume!
+        assertContains(engage, "cmd notification set_dnd alarms")
+        assertContains(engage, "settings put global zen_mode 3")
+        assertContains(engage, "settings put global navigation_bar_gesture_hint 0")
         assertContains(engage, "am force-stop com.android.vending")
-        assertContains(engage, "cmd appops set com.android.vending RUN_IN_BACKGROUND ignore")
-        assertContains(engage, "echo 3 > /proc/sys/vm/drop_caches")
-        assertContains(engage, "cmd power set-fixed-performance-mode-enabled true")
-        assertContains(engage, "cmd game mode performance com.example.game")
-        assertContains(engage, "echo performance > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor")
+        assertContains(engage, "am force-stop com.samsung.android.game.gos")
+        assertContains(engage, "echo 2208000 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
+        assertContains(engage, "echo performance > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
         assertContains(engage, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
-        assertContains(engage, "am start --user current --display 0 --windowingMode 1")
+        assertContains(engage, "echo 10 > /proc/sys/vm/swappiness")
 
         val restore = HyperGameModeController.buildRestoreScript(
             sdkInt = 36,
             targetPackage = "com.example.game",
+            closeTargetApp = true,
             snapshot = snapshot,
             mutatedOemIds = setOf("oem_global_task_bar"),
-            savedCpuGovs = cpuGovs,
-            savedGpuNodes = gpuNodes,
+            hw = hw,
+            culledPackages = listOf("com.android.vending", "com.samsung.android.game.gos"),
             demotedHomePkg = "com.sec.android.app.launcher",
-            policyControlApplied = false,
+            policyControlApplied = true,
         )
         assertContains(restore, "am force-stop com.example.game")
-        assertContains(restore, "cmd game reset com.example.game")
         assertContains(restore, "cmd power set-fixed-performance-mode-enabled false")
-        assertContains(restore, "echo walt > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor")
+        assertContains(restore, "echo walt > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
         assertContains(restore, "echo 266000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
+        assertContains(restore, "echo 160 > /proc/sys/vm/swappiness")
         assertContains(restore, "cmd appops set com.android.vending RUN_IN_BACKGROUND allow")
         assertContains(restore, "cmd notification set_dnd off")
-        assertContains(restore, "cmd statusbar send-disable-flag none")
-        assertContains(restore, "cmd statusbar disable-for-setup false")
-        assertContains(restore, "settings put global task_bar 1")
+        assertContains(restore, "settings put global navigation_bar_gesture_hint 1")
         assertContains(restore, "am start -a android.intent.action.MAIN -c android.intent.category.HOME --display 0")
+    }
+
+    @Test
+    fun hudParsesAndroid16LayerNamesAndComputesFps() {
+        val layer = HyperGameHudView.parseLayerName(
+            "RequestedLayerState{SurfaceView[com.example.game/com.example.game.Main]#142 parentId=88}",
+        )
+        assertEquals("SurfaceView[com.example.game/com.example.game.Main]#142", layer)
+
+        // 60 evenly spaced frames over 1 second -> 60 FPS
+        val step = 1_000_000_000L / 60L
+        val stamps = (0..60).map { 10_000_000_000L + it * step }
+        val fps = HyperGameHudView.computeFps(stamps)
+        assertTrue(fps in 59..61)
     }
 }

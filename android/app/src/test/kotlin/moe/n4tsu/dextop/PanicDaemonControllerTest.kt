@@ -27,5 +27,12 @@ class PanicDaemonControllerTest {
         assertTrue(cmd.startsWith("if command -v setsid"))
         assertTrue(cmd.endsWith("fi"))
         assertFalse(cmd.contains("& ||"))
+        assertFalse(cmd.contains("--overlay-action"))
+
+        val withOverlay = PanicDaemonController.buildLaunchCommand(
+            "com.varifocal.vdex",
+            PanicDaemonController.ACTION_HYPER_OVERLAY_TOGGLE,
+        )
+        assertContains(withOverlay, "--overlay-action ${PanicDaemonController.ACTION_HYPER_OVERLAY_TOGGLE}")
     }
 }

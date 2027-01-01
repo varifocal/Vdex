@@ -1164,6 +1164,7 @@ internal fun ExtrasSettingsPage(
     fPrefs: SharedPreferences,
     revision: Int,
     suActive: Boolean = false,
+    onOpenHyperGame: () -> Unit = {},
     onStatusMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1174,10 +1175,7 @@ internal fun ExtrasSettingsPage(
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (suActive) {
-            HyperGameModeSection(
-                context = context,
-                onStatusMessage = onStatusMessage,
-            )
+            HyperGameModeRedirectCard(onOpen = onOpenHyperGame)
         }
         SettingsGroup("Foldables & odd toggles") {
             switchRow("Auto-adjust on fold", "Resize the desktop when you open or close a foldable", "devices", foldableAuto) {

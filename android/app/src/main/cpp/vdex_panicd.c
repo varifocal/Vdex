@@ -22,7 +22,9 @@
 #define DEV_NAME_LEN        128
 #define PATH_BUF_LEN        256
 #define DEFAULT_WINDOW_MS   3500U
+#define OVERLAY_WINDOW_MS   2500U
 #define REQUIRED_COMBOS     3U
+#define OVERLAY_COMBOS      2U
 #define DEFAULT_GRACE_MS    220U
 #define DEFAULT_LOG_PATH    "/data/adb/vdex/vdex_panicd.log"
 #define DEFAULT_RESTORE_SH  "/data/adb/vdex/vdex_panic_restore.sh"
@@ -45,6 +47,12 @@ struct evdev_node {
     char name[DEV_NAME_LEN];
 };
 
+enum combo_event {
+    COMBO_NONE    = 0,
+    COMBO_PANIC   = 1,
+    COMBO_OVERLAY = 2,
+};
+
 struct panic_state {
     uint32_t pwr_mask;
     uint32_t volup_mask;
@@ -53,6 +61,10 @@ struct panic_state {
     uint32_t combo_count;
     uint64_t last_combo_ms;
     uint32_t window_ms;
+    bool overlay_chord_down;
+    bool overlay_chord_tainted;
+    uint32_t overlay_count;
+    uint64_t last_overlay_ms;
 };
 
 struct daemon_config {
@@ -61,6 +73,7 @@ struct daemon_config {
     const char *log_path;
     const char *pid_file;
     const char *inject_path;
+    const char *overlay_action;
     uint32_t window_ms;
     uint32_t grace_ms;
     bool list_only;
@@ -146,16 +159,16 @@ static void panic_state_init(struct panic_state *st, uint32_t window_ms)
     st->window_ms = window_ms > 0U ? window_ms : DEFAULT_WINDOW_MS;
 }
 
-static bool panic_state_feed(struct panic_state *st, size_t dev_idx,
-                             uint16_t type, uint16_t code, int32_t value,
-                             uint64_t now_ms)
+static enum combo_event panic_state_feed(struct panic_state *st, size_t dev_idx,
+                                         uint16_t type, uint16_t code, int32_t value,
+                                         uint64_t now_ms)
 {
     if (type != EV_KEY || dev_idx >= MAX_EVDEV_FDS) {
-        return false;
+        return COMBO_NONE;
     }
     // ignore auto-repeat (value == 2); only edge transitions update held masks
     if (value != 0 && value != 1) {
-        return false;
+        return COMBO_NONE;
     }
 
     uint32_t bit = 1U << (uint32_t)dev_idx;
@@ -182,12 +195,23 @@ static bool panic_state_feed(struct panic_state *st, size_t dev_idx,
         }
         break;
     default:
-        return false;
+        return COMBO_NONE;
     }
 
-    bool all_down = (st->pwr_mask != 0U) && (st->volup_mask != 0U) && (st->voldn_mask != 0U);
+    bool pwr_down = st->pwr_mask != 0U;
+    bool volup_down = st->volup_mask != 0U;
+    bool voldn_down = st->voldn_mask != 0U;
+    bool all_down = pwr_down && volup_down && voldn_down;
+
+    if (voldn_down) {
+        // Any 3-button press taints the current chord so it never fires the 2-button overlay combo.
+        st->overlay_chord_tainted = true;
+        st->overlay_chord_down = false;
+    }
+
     if (all_down && !st->combo_active) {
         st->combo_active = true;
+        st->overlay_count = 0U;
         if (st->combo_count == 0U ||
             now_ms < st->last_combo_ms ||
             (now_ms - st->last_combo_ms) > (uint64_t)st->window_ms) {
@@ -199,13 +223,38 @@ static bool panic_state_feed(struct panic_state *st, size_t dev_idx,
 
         if (st->combo_count >= REQUIRED_COMBOS) {
             st->combo_count = 0U;
-            return true;
+            return COMBO_PANIC;
         }
     } else if (!all_down) {
         st->combo_active = false;
     }
 
-    return false;
+    enum combo_event result = COMBO_NONE;
+    if (pwr_down && volup_down && !voldn_down && !st->overlay_chord_tainted) {
+        st->overlay_chord_down = true;
+    } else if (st->overlay_chord_down && (!pwr_down || !volup_down)) {
+        st->overlay_chord_down = false;
+        if (!st->overlay_chord_tainted) {
+            if (st->overlay_count == 0U ||
+                now_ms < st->last_overlay_ms ||
+                (now_ms - st->last_overlay_ms) > (uint64_t)OVERLAY_WINDOW_MS) {
+                st->overlay_count = 1U;
+            } else {
+                st->overlay_count++;
+            }
+            st->last_overlay_ms = now_ms;
+            if (st->overlay_count >= OVERLAY_COMBOS) {
+                st->overlay_count = 0U;
+                result = COMBO_OVERLAY;
+            }
+        }
+    }
+
+    if (!pwr_down && !volup_down && !voldn_down) {
+        st->overlay_chord_tainted = false;
+    }
+
+    return result;
 }
 
 static bool probe_evdev(const char *path, struct evdev_node *out)
@@ -434,6 +483,26 @@ static void wait_child_bounded(pid_t pid, uint32_t timeout_ms)
     }
 }
 
+static void trigger_overlay_toggle(const struct daemon_config *cfg)
+{
+    if (cfg->overlay_action == NULL || cfg->overlay_action[0] == '\0') {
+        return;
+    }
+    if (cfg->dry_run) {
+        log_line(cfg->log_path, "OVERLAY_TOGGLE dry_run=1");
+        return;
+    }
+    const char *pkg = valid_package_name(cfg->package_name) ? cfg->package_name : DEFAULT_PACKAGE;
+    char cmd[512];
+    int n = snprintf(cmd, sizeof(cmd),
+                     "am broadcast -a %s -p %s --receiver-foreground >/dev/null 2>&1 || true",
+                     cfg->overlay_action, pkg);
+    if (n > 0 && (size_t)n < sizeof(cmd)) {
+        (void)spawn_shell_async(cmd);
+        log_line(cfg->log_path, "OVERLAY_TOGGLE");
+    }
+}
+
 static void trigger_panic_recovery(const struct daemon_config *cfg)
 {
     uint64_t t0 = monotonic_ms();
@@ -466,11 +535,13 @@ static void trigger_panic_recovery(const struct daemon_config *cfg)
 
     // 1. Fire SystemUI/WM/OEM restore + ACTION_PANIC_STOP in parallel for <500ms recovery.
     bool trusted_restore = is_trusted_executable_file(restore_sh);
-    char restore_cmd[1792];
+    char restore_cmd[2048];
     int rn;
     if (trusted_restore) {
         rn = snprintf(
             restore_cmd, sizeof(restore_cmd),
+            "(cmd notification set_dnd off >/dev/null 2>&1 || true) & "
+            "(cmd power set-fixed-performance-mode-enabled false >/dev/null 2>&1 || true) & "
             "(cmd statusbar send-disable-flag none >/dev/null 2>&1 || true) & "
             "(cmd statusbar disable-for-setup false >/dev/null 2>&1 || true) & "
             "(wm disable-blur false >/dev/null 2>&1 || true) & "
@@ -488,6 +559,8 @@ static void trigger_panic_recovery(const struct daemon_config *cfg)
     } else {
         rn = snprintf(
             restore_cmd, sizeof(restore_cmd),
+            "(cmd notification set_dnd off >/dev/null 2>&1 || true) & "
+            "(cmd power set-fixed-performance-mode-enabled false >/dev/null 2>&1 || true) & "
             "(cmd statusbar send-disable-flag none >/dev/null 2>&1 || true) & "
             "(cmd statusbar disable-for-setup false >/dev/null 2>&1 || true) & "
             "(wm disable-blur false >/dev/null 2>&1 || true) & "
@@ -658,12 +731,16 @@ static int run_inject_loop(const struct daemon_config *cfg)
                             } else if (strcmp(key_tok, "VOLDN") == 0) {
                                 code = KEY_VOLUMEDOWN;
                             }
-                            if (code != 0 &&
-                                panic_state_feed(&st, (size_t)dev_idx, EV_KEY, code,
-                                                 (int32_t)val, monotonic_ms())) {
-                                trigger_panic_recovery(cfg);
-                                if (cfg->once) {
-                                    goto cleanup;
+                            if (code != 0) {
+                                enum combo_event ev = panic_state_feed(&st, (size_t)dev_idx, EV_KEY, code,
+                                                                       (int32_t)val, monotonic_ms());
+                                if (ev == COMBO_PANIC) {
+                                    trigger_panic_recovery(cfg);
+                                    if (cfg->once) {
+                                        goto cleanup;
+                                    }
+                                } else if (ev == COMBO_OVERLAY) {
+                                    trigger_overlay_toggle(cfg);
                                 }
                             }
                         }
@@ -690,7 +767,7 @@ static void print_usage(const char *prog)
             "usage: %s [--list-devices] [--dry-run] [--run-restore] [--once]\n"
             "          [--package PKG] [--restore-script PATH] [--log PATH]\n"
             "          [--pid-file PATH] [--window-ms MS] [--grace-ms MS]\n"
-            "          [--inject-fifo PATH]\n",
+            "          [--overlay-action ACTION] [--inject-fifo PATH]\n",
             prog);
 }
 
@@ -722,6 +799,8 @@ int main(int argc, char **argv)
             cfg.log_path = argv[++i];
         } else if (strcmp(argv[i], "--pid-file") == 0 && i + 1 < argc) {
             cfg.pid_file = argv[++i];
+        } else if (strcmp(argv[i], "--overlay-action") == 0 && i + 1 < argc) {
+            cfg.overlay_action = argv[++i];
         } else if (strcmp(argv[i], "--inject-fifo") == 0 && i + 1 < argc) {
             cfg.inject_path = argv[++i];
         } else if (strcmp(argv[i], "--window-ms") == 0 && i + 1 < argc) {
@@ -757,6 +836,7 @@ int main(int argc, char **argv)
         !valid_safe_path(cfg.restore_script) ||
         !valid_safe_path(cfg.log_path) ||
         !valid_safe_path(cfg.pid_file) ||
+        (cfg.overlay_action != NULL && !valid_package_name(cfg.overlay_action)) ||
         (cfg.inject_path != NULL && !valid_safe_path(cfg.inject_path))) {
         fprintf(stderr, "vdex_panicd: invalid argument value\n");
         return 2;
@@ -879,12 +959,15 @@ int main(int argc, char **argv)
                 }
                 size_t count = (size_t)n / sizeof(events[0]);
                 for (size_t j = 0; j < count; j++) {
-                    if (panic_state_feed(&st, i, events[j].type, events[j].code,
-                                         events[j].value, now)) {
+                    enum combo_event ev = panic_state_feed(&st, i, events[j].type, events[j].code,
+                                                           events[j].value, now);
+                    if (ev == COMBO_PANIC) {
                         trigger_panic_recovery(&cfg);
                         if (cfg.once) {
                             goto cleanup;
                         }
+                    } else if (ev == COMBO_OVERLAY) {
+                        trigger_overlay_toggle(&cfg);
                     }
                 }
             }

@@ -14,6 +14,7 @@ internal object PanicDaemonController {
     private const val TAG = "VdexPanicDaemon"
 
     const val ACTION_PANIC_STOP = "moe.n4tsu.dextop.ACTION_PANIC_STOP"
+    const val ACTION_HYPER_OVERLAY_TOGGLE = "moe.n4tsu.dextop.ACTION_HYPER_OVERLAY_TOGGLE"
     const val RUNTIME_DIR = "/data/adb/vdex"
     const val DAEMON_PATH = "$RUNTIME_DIR/vdex_panicd"
     const val RESTORE_SCRIPT_PATH = "$RUNTIME_DIR/vdex_panic_restore.sh"
@@ -31,9 +32,14 @@ internal object PanicDaemonController {
         appendLine("exit 0")
     }
 
-    internal fun buildLaunchCommand(packageName: String): String {
+    internal fun buildLaunchCommand(packageName: String, overlayAction: String? = null): String {
         val qPkg = RootSuBridge.shellQuote(packageName)
-        val args = "--package $qPkg --restore-script $RESTORE_SCRIPT_PATH --log $LOG_PATH --pid-file $PID_FILE_PATH"
+        val overlayFlag = if (!overlayAction.isNullOrBlank()) {
+            " --overlay-action ${RootSuBridge.shellQuote(overlayAction)}"
+        } else {
+            ""
+        }
+        val args = "--package $qPkg --restore-script $RESTORE_SCRIPT_PATH --log $LOG_PATH --pid-file $PID_FILE_PATH$overlayFlag"
         return "if command -v setsid >/dev/null 2>&1; then " +
             "setsid $DAEMON_PATH $args </dev/null >/dev/null 2>&1 & " +
             "else nohup $DAEMON_PATH $args </dev/null >/dev/null 2>&1 & fi"
@@ -43,7 +49,7 @@ internal object PanicDaemonController {
      * Writes the exact snapshotted restore script and starts `vdex_panicd` as uid 0.
      * Safe to call off the main thread.
      */
-    fun arm(context: Context, restoreCommands: String) {
+    fun arm(context: Context, restoreCommands: String, overlayAction: String? = null) {
         if (!RootSuBridge.isSuModeActive()) return
         val appCtx = context.applicationContext
         val binaryFile = resolveBundledBinary(appCtx) ?: run {
@@ -62,7 +68,7 @@ internal object PanicDaemonController {
 
         val qBinSrc = RootSuBridge.shellQuote(binaryFile.absolutePath)
         val qRestoreSrc = RootSuBridge.shellQuote(stagedRestore.absolutePath)
-        val launchCmd = buildLaunchCommand(appCtx.packageName)
+        val launchCmd = buildLaunchCommand(appCtx.packageName, overlayAction)
 
         val setupScript = buildString {
             appendLine("mkdir -p $RUNTIME_DIR && chown 0:0 $RUNTIME_DIR && chmod 700 $RUNTIME_DIR")
