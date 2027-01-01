@@ -2087,6 +2087,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private var lockScreenKeepAliveHidden = false
     private var preLockRootFlags: Int? = null
     private var savedSamsungTaskBar: Int? = null
+    private var savedSamsungForceHideTaskBar: Int? = null
 
     private fun setSamsungTaskbarHidden(hidden: Boolean) {
         if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return
@@ -2095,6 +2096,10 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 if (savedSamsungTaskBar == null) {
                     val current = Settings.Global.getInt(contentResolver, "task_bar", -1)
                     if (current >= 0) savedSamsungTaskBar = current
+                }
+                if (savedSamsungForceHideTaskBar == null) {
+                    val currentHide = Settings.Global.getInt(contentResolver, "desktop_windowing_force_hide_taskbar", -1)
+                    savedSamsungForceHideTaskBar = if (currentHide >= 0) currentHide else 0
                 }
                 if (savedSamsungTaskBar != null) {
                     Settings.Global.putInt(contentResolver, "task_bar", 0)
@@ -2105,6 +2110,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     Settings.Global.putInt(contentResolver, "task_bar", prev)
                     savedSamsungTaskBar = null
                 }
+                val prevHide = savedSamsungForceHideTaskBar ?: 0
+                savedSamsungForceHideTaskBar = null
+                Settings.Global.putInt(contentResolver, "desktop_windowing_force_hide_taskbar", prevHide)
             }
         }
     }
@@ -3803,11 +3811,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             }
         }.onSuccess {
             setSamsungTaskbarHidden(true)
-            if (rootNativeDisplay0Session) {
-                serviceMainHandler.post {
-                    runCatching { MainActivity.currentActivity()?.moveTaskToBack(true) }
-                }
-            }
             moe.n4tsu.dextop.plasma.VdexAssetCache.prewarmSymbols()
             VdexPerfBoost.engage(this, privilegedAccess, targetDisplayId)
             OperationLog.i(this, "PlasmaShell", "Dextop window manager active display=$targetDisplayId mode=${perfMode.key} reason=$reason")
@@ -15088,9 +15091,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
 
         val wasRootDisplay0 = rootNativeDisplay0Session
         rootNativeDisplay0Session = false
-        if (wasRootDisplay0) {
-            VdexRootOptimizer.releaseDisplay0(this)
-        }
         VdexPerfBoost.release(this, privilegedAccess)
         stopSystemFreeform()
         stopPlasmaShell(restoreWindows = false)
@@ -15103,6 +15103,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // the accessibility host is still registered, which can leave Back,
         // Circle to Search, or the desktop task in a broken state.
         removeWindow()
+        if (wasRootDisplay0) {
+            VdexRootOptimizer.releaseDisplay0(this)
+        }
         targetDisplayId = -1
         imeRegionSessionGeneration += 1
         imeRegionProbeFollowUp.set(false)
@@ -15126,6 +15129,15 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         // the display manager has observed the requested display disappear.
         if (wasRootDisplay0) {
             finishStop(wasActive, cleanupGeneration)
+            if (MainActivity.currentActivity() == null) {
+                runCatching {
+                    val home = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_HOME)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(home)
+                }
+            }
             return
         }
         releasePhoneOwnedDisplay("session_stop")

@@ -466,32 +466,40 @@ static void trigger_panic_recovery(const struct daemon_config *cfg)
 
     // 1. Fire SystemUI/WM/OEM restore + ACTION_PANIC_STOP in parallel for <500ms recovery.
     bool trusted_restore = is_trusted_executable_file(restore_sh);
-    char restore_cmd[1280];
+    char restore_cmd[1792];
     int rn;
     if (trusted_restore) {
         rn = snprintf(
             restore_cmd, sizeof(restore_cmd),
+            "(cmd statusbar send-disable-flag none >/dev/null 2>&1 || true) & "
             "(cmd statusbar disable-for-setup false >/dev/null 2>&1 || true) & "
+            "(wm disable-blur false >/dev/null 2>&1 || true) & "
             "(settings delete global policy_control >/dev/null 2>&1 || true) & "
+            "(settings put global desktop_windowing_force_hide_taskbar 0 >/dev/null 2>&1 || true) & "
             "(cmd window set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || "
             " wm set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || true) & "
             "(wm set-display-engagement-mode -d 0 0 >/dev/null 2>&1 || true) & "
             "(wm density reset -d 0 >/dev/null 2>&1 || wm density reset >/dev/null 2>&1 || true) & "
             "('%s' >/dev/null 2>&1 || true) & "
             "(am broadcast -a %s --receiver-foreground >/dev/null 2>&1 || true) & "
-            "wait",
+            "wait; "
+            "(am start -a android.intent.action.MAIN -c android.intent.category.HOME --display 0 >/dev/null 2>&1 || true)",
             restore_sh, PANIC_ACTION);
     } else {
         rn = snprintf(
             restore_cmd, sizeof(restore_cmd),
+            "(cmd statusbar send-disable-flag none >/dev/null 2>&1 || true) & "
             "(cmd statusbar disable-for-setup false >/dev/null 2>&1 || true) & "
+            "(wm disable-blur false >/dev/null 2>&1 || true) & "
             "(settings delete global policy_control >/dev/null 2>&1 || true) & "
+            "(settings put global desktop_windowing_force_hide_taskbar 0 >/dev/null 2>&1 || true) & "
             "(cmd window set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || "
             " wm set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || true) & "
             "(wm set-display-engagement-mode -d 0 0 >/dev/null 2>&1 || true) & "
             "(wm density reset -d 0 >/dev/null 2>&1 || wm density reset >/dev/null 2>&1 || true) & "
             "(am broadcast -a %s --receiver-foreground >/dev/null 2>&1 || true) & "
-            "wait",
+            "wait; "
+            "(am start -a android.intent.action.MAIN -c android.intent.category.HOME --display 0 >/dev/null 2>&1 || true)",
             PANIC_ACTION);
     }
 

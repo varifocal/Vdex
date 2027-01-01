@@ -90,7 +90,8 @@ internal abstract class CompositedWindowShell(
         private const val EMPTY_CLOSE_MS = 900L
         /** See lateDisplayRelease: past the system's one-second destroy timeout for a removed task. */
         private const val CLOSED_TASK_DISPLAY_LINGER_MS = 1_300L
-        private const val LAUNCH_TIMEOUT_MS = 7_000L
+        private const val LAUNCH_TIMEOUT_MS = 12_000L
+        private const val LAUNCH_FALLBACK_CHECK_MS = 1_800L
         /** How long a task must stay over a window's own before it gets a window of its own. */
         private const val STACKED_SPLIT_MS = 600L
         private const val INJECT_ASYNC = 0
@@ -787,6 +788,7 @@ internal abstract class CompositedWindowShell(
                     runCatching {
                         bridge.tasks(window.displayId).forEach { task ->
                             when {
+                                task.activityType == TaskBridge.ACTIVITY_TYPE_HOME -> Unit
                                 // When Android Auto drops, the car's applications are kept, behind the
                                 // phone's home screen, so the next connection reopens them as they were.
                                 autoMode -> if (bridge.moveTaskToDisplay(task, android.view.Display.DEFAULT_DISPLAY)) bridge.sendToBack(task)
@@ -1045,6 +1047,14 @@ internal abstract class CompositedWindowShell(
             }.onFailure { host.log("Plasma v2 window display failed: ${it.message}") }.getOrNull()
             handler.post {
                 if (created == null) {
+                    val shizukuAlive = runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
+                    if (!shizukuAlive) {
+                        android.widget.Toast.makeText(
+                            service,
+                            "Start Shizuku first to open desktop app windows",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                     removeWindowView(window)
                     return@post
                 }
@@ -1088,24 +1098,61 @@ internal abstract class CompositedWindowShell(
             }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         if (newInstance) intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
-        startIntentOnDisplay(intent, window.displayId)
+        startIntentOnDisplay(intent, window.displayId, window)
     }
 
-    private fun startIntentOnDisplay(intent: Intent, targetDisplay: Int) {
+    private fun startIntentOnDisplay(intent: Intent, targetDisplay: Int, window: V2Window? = null) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        val component = intent.component ?: intent.resolveActivity(service.packageManager)
+        val canUsePrivilegedAmStart = component != null && intent.data == null && intent.extras == null
+        fun runPrivilegedStart(): Boolean {
+            if (component == null) return false
+            val args = ArrayList<String>(14).apply {
+                add("am"); add("start")
+                add("--user"); add("current")
+                add("--display"); add(targetDisplay.toString())
+                add("--windowingMode"); add("1")
+                if (!intent.action.isNullOrBlank()) {
+                    add("-a"); add(intent.action!!)
+                }
+                intent.categories?.forEach { cat ->
+                    add("-c"); add(cat)
+                }
+                intent.dataString?.takeIf { it.isNotBlank() }?.let { uri ->
+                    add("-d"); add(uri)
+                }
+                add("-n"); add(component.flattenToShortString())
+                add("-f"); add(intent.flags.toString())
+            }
+            return host.privilegedExecute(*args.toTypedArray())
+        }
+        if (moe.n4tsu.dextop.RootSuBridge.isSuModeActive() && canUsePrivilegedAmStart) {
+            // Root am start bypasses Android 14-16 background activity launch restrictions
+            // which otherwise silently drop service.startActivity() without throwing.
+            runPrivilegedStart()
+            return
+        }
         val options = ActivityOptions.makeCustomAnimation(service, 0, 0).setLaunchDisplayId(targetDisplay)
-        val direct = runCatching { service.startActivity(intent, options.toBundle()) }
-        if (direct.isFailure) {
-            // The window display is owned by the privileged runtime; launch as
-            // its owner when the platform refuses Dextop's own uid.
-            val component = intent.component ?: intent.resolveActivity(service.packageManager)
-            if (component != null) {
-                host.privilegedExecute(
-                    "am", "start", "--display", targetDisplay.toString(), "--windowingMode", "1",
-                    "-n", component.flattenToShortString(), "-f", intent.flags.toString(),
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            runCatching {
+                options.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
                 )
             }
+        }
+        val direct = runCatching { service.startActivity(intent, options.toBundle()) }
+        if (direct.isFailure) {
+            runPrivilegedStart()
             host.log("Plasma v2 direct launch refused (${direct.exceptionOrNull()?.message}); used privileged launch")
+            return
+        }
+        if (window != null && component != null) {
+            handler.postDelayed({
+                if (running && !window.closing && !window.hadTask && window.displayId == targetDisplay) {
+                    host.log("Plasma v2 direct launch produced no task on display=$targetDisplay; retrying privileged am start")
+                    runPrivilegedStart()
+                }
+            }, LAUNCH_FALLBACK_CHECK_MS)
         }
     }
 
@@ -1135,12 +1182,18 @@ internal abstract class CompositedWindowShell(
             val perWindow = targets.associate { (id, display) ->
                 id to runCatching { bridge.tasks(display) }.getOrNull()
             }
-            val strays = runCatching {
-                bridge.tasks(displayId).filter { task ->
-                    task.packageName.isNotEmpty() && task.packageName != service.packageName &&
-                        task.activityType in setOf(TaskBridge.ACTIVITY_TYPE_UNDEFINED, TaskBridge.ACTIVITY_TYPE_STANDARD)
-                }
-            }.getOrDefault(emptyList())
+            // Never steal pre-existing phone tasks or OEM Home off Display 0 into virtual
+            // windows; closing them on session end leaves Display 0 with only a blank wallpaper.
+            val strays = if (displayId == android.view.Display.DEFAULT_DISPLAY) {
+                emptyList()
+            } else {
+                runCatching {
+                    bridge.tasks(displayId).filter { task ->
+                        task.packageName.isNotEmpty() && task.packageName != service.packageName &&
+                            task.activityType in setOf(TaskBridge.ACTIVITY_TYPE_UNDEFINED, TaskBridge.ACTIVITY_TYPE_STANDARD)
+                    }
+                }.getOrDefault(emptyList())
+            }
             val signature = perWindow.map { (id, tasks) -> listOf(id, tasks?.map { "${it.taskId}/${it.packageName}/${it.displayId}" }) } +
                 strays.map { "${it.taskId}/${it.packageName}" }
             handler.post {

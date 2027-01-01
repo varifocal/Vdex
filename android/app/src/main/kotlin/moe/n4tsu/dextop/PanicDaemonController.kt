@@ -34,8 +34,9 @@ internal object PanicDaemonController {
     internal fun buildLaunchCommand(packageName: String): String {
         val qPkg = RootSuBridge.shellQuote(packageName)
         val args = "--package $qPkg --restore-script $RESTORE_SCRIPT_PATH --log $LOG_PATH --pid-file $PID_FILE_PATH"
-        return "(command -v setsid >/dev/null 2>&1 && setsid $DAEMON_PATH $args </dev/null >/dev/null 2>&1 & " +
-            "|| nohup $DAEMON_PATH $args </dev/null >/dev/null 2>&1 &)"
+        return "if command -v setsid >/dev/null 2>&1; then " +
+            "setsid $DAEMON_PATH $args </dev/null >/dev/null 2>&1 & " +
+            "else nohup $DAEMON_PATH $args </dev/null >/dev/null 2>&1 & fi"
     }
 
     /**

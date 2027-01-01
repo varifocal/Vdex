@@ -2,6 +2,7 @@ package moe.n4tsu.dextop
 
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PanicDaemonControllerTest {
@@ -17,11 +18,14 @@ class PanicDaemonControllerTest {
     }
 
     @Test
-    fun buildLaunchCommandQuotesPackageAndPassesPaths() {
+    fun buildLaunchCommandQuotesPackageAndUsesValidPosixSyntax() {
         val cmd = PanicDaemonController.buildLaunchCommand("com.varifocal.vdex")
         assertContains(cmd, PanicDaemonController.DAEMON_PATH)
         assertContains(cmd, "--package com.varifocal.vdex")
         assertContains(cmd, "--restore-script ${PanicDaemonController.RESTORE_SCRIPT_PATH}")
         assertContains(cmd, "--pid-file ${PanicDaemonController.PID_FILE_PATH}")
+        assertTrue(cmd.startsWith("if command -v setsid"))
+        assertTrue(cmd.endsWith("fi"))
+        assertFalse(cmd.contains("& ||"))
     }
 }

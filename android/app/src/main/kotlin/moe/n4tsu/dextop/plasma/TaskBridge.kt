@@ -216,6 +216,9 @@ internal class TaskBridge(
         runCatching { reorder(task, toTop = false) }.onFailure { log("sendToBack", it) }.isSuccess
 
     fun close(task: TaskSnapshot): Boolean {
+        if (task.activityType == ACTIVITY_TYPE_HOME || task.packageName == "com.android.systemui") {
+            return false
+        }
         val binderOk = runCatching {
             checkNotNull(method("removeTask") { it.parameterTypes.size == 1 }).invoke(atm(), task.taskId)
             true
@@ -380,6 +383,7 @@ internal class TaskBridge(
         const val ACTIVITY_TYPE_UNDEFINED = 0
         const val ACTIVITY_TYPE_STANDARD = 1
         const val ACTIVITY_TYPE_HOME = 2
+        const val ACTIVITY_TYPE_RECENTS = 3
         const val RESIZE_MODE_SYSTEM = 0
         const val EMBEDDED_ORGANIZER_SERVICE = "dextop.window_organizer"
 
@@ -401,15 +405,34 @@ internal class TaskBridge(
         internal fun parseStackListTasks(output: String, targetDisplayId: Int): List<TaskSnapshot> {
             val results = ArrayList<TaskSnapshot>()
             var currentDisplayId = -1
+            var currentMode = WINDOWING_MODE_FULLSCREEN
+            var currentActivityType = ACTIVITY_TYPE_STANDARD
             var z = 0
             for (rawLine in output.lineSequence()) {
                 val line = rawLine.trim()
                 val header = ROOT_HEADER_RE.find(line)
                 if (header != null) {
                     currentDisplayId = header.groupValues[2].toIntOrNull() ?: -1
+                    currentMode = WINDOWING_MODE_FULLSCREEN
+                    currentActivityType = ACTIVITY_TYPE_STANDARD
                     continue
                 }
                 if (currentDisplayId != targetDisplayId) continue
+                if (line.startsWith("configuration=")) {
+                    currentMode = when {
+                        line.contains("mWindowingMode=freeform") -> WINDOWING_MODE_FREEFORM
+                        line.contains("mWindowingMode=multi-window") -> WINDOWING_MODE_MULTI_WINDOW
+                        line.contains("mWindowingMode=pinned") -> WINDOWING_MODE_PINNED
+                        else -> WINDOWING_MODE_FULLSCREEN
+                    }
+                    currentActivityType = when {
+                        line.contains("mActivityType=home") -> ACTIVITY_TYPE_HOME
+                        line.contains("mActivityType=recents") -> ACTIVITY_TYPE_RECENTS
+                        line.contains("mActivityType=undefined") -> ACTIVITY_TYPE_UNDEFINED
+                        else -> ACTIVITY_TYPE_STANDARD
+                    }
+                    continue
+                }
                 val taskMatch = TASK_LINE_RE.find(line) ?: continue
                 val taskId = taskMatch.groupValues[1].toIntOrNull() ?: continue
                 val compStr = taskMatch.groupValues[2]
@@ -426,9 +449,9 @@ internal class TaskBridge(
                 val mode = when {
                     tail.contains("freeform") -> WINDOWING_MODE_FREEFORM
                     tail.contains("multi-window") -> WINDOWING_MODE_MULTI_WINDOW
-                    else -> WINDOWING_MODE_FULLSCREEN
+                    else -> currentMode
                 }
-                val activityType = if (tail.contains("home")) ACTIVITY_TYPE_HOME else ACTIVITY_TYPE_STANDARD
+                val activityType = if (tail.contains("home")) ACTIVITY_TYPE_HOME else currentActivityType
                 results.add(
                     TaskSnapshot(
                         taskId = taskId,

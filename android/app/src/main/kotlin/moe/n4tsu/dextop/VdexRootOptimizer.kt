@@ -210,7 +210,7 @@ internal object VdexRootOptimizer {
         )
 
         val willChangeDensity = requestedDensityDpi in 140..480 && requestedDensityDpi != stockDensityDpi
-        val panicRestoreCommands = buildRestoreScript(prefs, forceDensityReset = willChangeDensity)
+        val panicRestoreCommands = buildRestoreScript(prefs, forceDensityReset = willChangeDensity, includeHomeRestore = true)
         executor.execute {
             runCatching {
                 PanicDaemonController.arm(appCtx, panicRestoreCommands)
@@ -282,7 +282,7 @@ internal object VdexRootOptimizer {
             prefs.getBoolean(KEY_SYSTEMUI_TAKEN_OVER, false)
         if (!wasEngaged) return
 
-        val script = buildRestoreScript(prefs, forceDensityReset = false)
+        val script = buildRestoreScript(prefs, forceDensityReset = false, includeHomeRestore = false)
         activeHighHz = 0
         unregisterScreenPowerReceiver(appCtx)
 
@@ -290,7 +290,6 @@ internal object VdexRootOptimizer {
             runCatching {
                 RootSuBridge.executeScript(script, timeoutSeconds = 12L)
                 PanicDaemonController.disarm()
-                RootSuBridge.closePersistentShell()
                 prefs.edit()
                     .putBoolean(KEY_ENGAGED, false)
                     .putBoolean(KEY_DENSITY_CHANGED, false)
@@ -341,6 +340,7 @@ internal object VdexRootOptimizer {
     private fun buildRestoreScript(
         prefs: SharedPreferences,
         forceDensityReset: Boolean,
+        includeHomeRestore: Boolean = false,
     ): String {
         val snapshot = loadSnapshotFromPrefs(prefs)
         val mutatedOemKeys = prefs.getStringSet(KEY_MUTATED_OEM_KEYS, emptySet()) ?: emptySet()
@@ -355,6 +355,7 @@ internal object VdexRootOptimizer {
                         savedPolicyControl = snapshot["saved_policy_control"],
                     )
                 )
+                appendLine("settings put global desktop_windowing_force_hide_taskbar 0 2>/dev/null || true")
             }
             if (prefs.getBoolean(KEY_FREEFORM_APPLIED, false)) {
                 appendLine("cmd window set-display-windowing-mode -d 0 1 2>/dev/null || wm set-display-windowing-mode -d 0 1 2>/dev/null || true")
@@ -395,6 +396,9 @@ internal object VdexRootOptimizer {
             }
             appendRestoreSetting("system", "min_refresh_rate", snapshot["saved_min_refresh_rate"])
             appendRestoreSetting("system", "peak_refresh_rate", snapshot["saved_peak_refresh_rate"])
+            if (includeHomeRestore) {
+                appendLine("am start -a android.intent.action.MAIN -c android.intent.category.HOME --display 0 2>/dev/null || true")
+            }
         }
     }
 

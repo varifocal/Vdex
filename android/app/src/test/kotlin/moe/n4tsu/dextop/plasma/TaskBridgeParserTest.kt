@@ -42,4 +42,24 @@ class TaskBridgeParserTest {
         assertEquals("com.android.chrome", tasks[0].packageName)
         assertEquals(TaskBridge.WINDOWING_MODE_FULLSCREEN, tasks[0].windowingMode)
     }
+
+    @Test
+    fun classifiesHomeAndFreeformFromRootTaskConfigurationLine() {
+        val sample = """
+            RootTask id=1 bounds=[0,0][1920,1200] displayId=0 userId=0
+             configuration={1.15 winConfig={ mBounds=Rect(0, 0 - 1920, 1200) mWindowingMode=fullscreen mActivityType=home }}
+              taskId=2956: com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity bounds=[0,0][1920,1200] userId=0 visible=false
+            RootTask id=9 bounds=[0,0][1920,1200] displayId=0 userId=0
+             configuration={1.15 winConfig={ mBounds=Rect(100, 100 - 1100, 800) mWindowingMode=freeform mActivityType=standard }}
+              taskId=3001: com.termux/com.termux.app.TermuxActivity bounds=[100,100][1100,800] userId=0 visible=true
+        """.trimIndent()
+
+        val tasks = TaskBridge.parseStackListTasks(sample, targetDisplayId = 0)
+        assertEquals(2, tasks.size)
+        assertEquals("com.sec.android.app.launcher", tasks[0].packageName)
+        assertEquals(TaskBridge.ACTIVITY_TYPE_HOME, tasks[0].activityType)
+        assertEquals("com.termux", tasks[1].packageName)
+        assertEquals(TaskBridge.ACTIVITY_TYPE_STANDARD, tasks[1].activityType)
+        assertEquals(TaskBridge.WINDOWING_MODE_FREEFORM, tasks[1].windowingMode)
+    }
 }

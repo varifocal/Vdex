@@ -549,9 +549,16 @@ open class MainActivity : ComponentActivity() {
     private fun startDesktopSession(width: Int, height: Int, density: Int, onStarted: (() -> Unit)? = null) {
         val (binder, granted) = shizukuStatus()
         val hasRoot = RootSuBridge.isSuModeActive()
-        if (!hasRoot && (!binder || !granted)) {
-            statusMessage = if (!binder) "Start Shizuku (or enable SU mode) first, then try again."
-            else "Give Vdex the okay in Shizuku first."
+        val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
+        val needsShizukuForBookWindows =
+            selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE &&
+                selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
+        if ((!hasRoot || needsShizukuForBookWindows) && (!binder || !granted)) {
+            statusMessage = when {
+                !binder && hasRoot -> "Start Shizuku first so Book desktop app windows can open."
+                !binder -> "Start Shizuku (or enable SU mode) first, then try again."
+                else -> "Give Vdex the okay in Shizuku first."
+            }
             requestShizukuPermission()
             return
         }
