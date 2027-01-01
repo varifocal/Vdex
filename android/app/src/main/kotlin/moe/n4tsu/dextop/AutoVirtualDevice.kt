@@ -60,7 +60,7 @@ internal object AutoVirtualDevice {
             }.toTypedArray()
             val raw = checkNotNull(create.invoke(manager, *arguments)) { "no virtual device" }
             val binder = raw.javaClass.getMethod("asBinder").invoke(raw) as IBinder
-            val shellBinder = rikka.shizuku.ShizukuBinderWrapper(binder)
+            val shellBinder = privileged.wrapBinder(binder)
             val device = Class.forName("android.companion.virtual.IVirtualDevice\$Stub")
                 .getMethod("asInterface", IBinder::class.java)
                 .invoke(null, shellBinder)

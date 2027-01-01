@@ -2543,6 +2543,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     override fun onServiceConnected() {
+        moe.n4tsu.dextop.privilege.RootBinderClient.init(applicationContext)
         RootSuBridge.syncPreferences(this)
         VdexRootOptimizer.recoverIfDirty(this)
         if (serviceDestroyed) {
@@ -3627,6 +3628,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         targetWidth = maxOf(dm.widthPixels, dm.heightPixels)
         targetHeight = minOf(dm.widthPixels, dm.heightPixels)
         val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
+        moe.n4tsu.dextop.privilege.RootBinderClient.init(applicationContext)
         VdexRootOptimizer.engageDisplay0(
             context = this,
             selection = selection,

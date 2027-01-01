@@ -802,19 +802,9 @@ internal class PlasmaSystemControls(
         return match.groupValues[1]
     }
 
-    /** Starts recording Display 0 directly via Shizuku IShizukuService.newProcess(screenrecord). */
+    /** Starts recording Display 0 directly via root `su` when SU mode is active, else via Shizuku. */
     fun startScreenRecord(): Boolean {
         if (Companion.isScreenRecording()) return true
-        val binder = runCatching { rikka.shizuku.Shizuku.getBinder() }.getOrNull()
-        if (binder == null || !binder.isBinderAlive) {
-            showToast("Screen recording unavailable (check Shizuku)", isError = true)
-            return false
-        }
-        val shizuku = runCatching { moe.shizuku.server.IShizukuService.Stub.asInterface(binder) }.getOrNull()
-        if (shizuku == null) {
-            showToast("Screen recording unavailable (Shizuku service error)", isError = true)
-            return false
-        }
         val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
         val dir = "/sdcard/Movies/VdexRecordings"
         val path = "$dir/Vdex_$ts.mp4"
@@ -826,6 +816,21 @@ internal class PlasmaSystemControls(
         candidates.add(arrayOf("/system/bin/screenrecord", "--size", "1280x800", "--bit-rate", "8000000", "--time-limit", "180", path))
         primaryPhysicalDisplayId()?.let { physId ->
             candidates.add(arrayOf("/system/bin/screenrecord", "--display-id", physId, "--time-limit", "180", path))
+        }
+
+        if (moe.n4tsu.dextop.RootSuBridge.isSuModeActive()) {
+            return startScreenRecordViaRoot(candidates, path)
+        }
+
+        val binder = runCatching { rikka.shizuku.Shizuku.getBinder() }.getOrNull()
+        if (binder == null || !binder.isBinderAlive) {
+            showToast("Screen recording unavailable (enable Root or start Shizuku)", isError = true)
+            return false
+        }
+        val shizuku = runCatching { moe.shizuku.server.IShizukuService.Stub.asInterface(binder) }.getOrNull()
+        if (shizuku == null) {
+            showToast("Screen recording unavailable (Shizuku service error)", isError = true)
+            return false
         }
 
         var lastError = ""
@@ -866,7 +871,7 @@ internal class PlasmaSystemControls(
 
             val exitedEarly = exitLatch.await(500L, java.util.concurrent.TimeUnit.MILLISECONDS)
             if (!exitedEarly) {
-                Companion.setRecordingState(proc, exitLatch, path, android.os.SystemClock.elapsedRealtime())
+                Companion.setRecordingState(proc, null, null, exitLatch, path, android.os.SystemClock.elapsedRealtime())
                 notifyAction("radio_button_checked", "Screen recording started", isRecording = true)
                 return true
             }
@@ -880,22 +885,102 @@ internal class PlasmaSystemControls(
         return false
     }
 
+    private fun startScreenRecordViaRoot(candidates: List<Array<String>>, path: String): Boolean {
+        var lastError = ""
+        for (argv in candidates) {
+            val quoted = argv.joinToString(" ") { moe.n4tsu.dextop.RootSuBridge.shellQuote(it) }
+            val cmd = "echo $$; exec $quoted"
+            val proc = runCatching { ProcessBuilder("su", "-c", cmd).start() }.getOrNull() ?: continue
+            val errBuf = StringBuilder()
+            val pidRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val exitLatch = java.util.concurrent.CountDownLatch(1)
+            val outThread = Thread({
+                runCatching {
+                    proc.inputStream.bufferedReader().use { r ->
+                        var first = true
+                        var line = r.readLine()
+                        while (line != null) {
+                            if (first) {
+                                first = false
+                                val trimmed = line.trim()
+                                if (trimmed.isNotEmpty() && trimmed.all(Char::isDigit)) {
+                                    pidRef.set(trimmed)
+                                }
+                            }
+                            line = r.readLine()
+                        }
+                    }
+                }
+            }, "VdexRootScreenRecordOut").apply { isDaemon = true }
+            val errThread = Thread({
+                runCatching {
+                    proc.errorStream.bufferedReader().use { r ->
+                        var line = r.readLine()
+                        while (line != null) {
+                            if (errBuf.length < 512) {
+                                if (errBuf.isNotEmpty()) errBuf.append(' ')
+                                errBuf.append(line.trim())
+                            }
+                            line = r.readLine()
+                        }
+                    }
+                }
+            }, "VdexRootScreenRecordErr").apply { isDaemon = true }
+            outThread.start()
+            errThread.start()
+            Thread({
+                runCatching { proc.waitFor() }
+                exitLatch.countDown()
+                val cleared = Companion.clearIfProcess(proc)
+                if (cleared != null) {
+                    scanRecording(cleared)
+                    notifyAction("videocam", "Screen recording saved")
+                }
+            }, "VdexRootScreenRecordWait").apply { isDaemon = true }.start()
+
+            val exitedEarly = exitLatch.await(550L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!exitedEarly) {
+                Companion.setRecordingState(
+                    null,
+                    proc,
+                    pidRef.get(),
+                    exitLatch,
+                    path,
+                    android.os.SystemClock.elapsedRealtime(),
+                )
+                notifyAction("radio_button_checked", "Screen recording started", isRecording = true)
+                return true
+            }
+            runCatching { errThread.join(150L) }
+            if (errBuf.isNotEmpty()) lastError = errBuf.toString().take(120)
+            runCatching { proc.destroyForcibly() }
+        }
+        val detail = if (lastError.isNotBlank()) ": $lastError" else ""
+        showToast("Screen record failed$detail", isError = true)
+        return false
+    }
+
     /** Sends SIGINT to screenrecord so the MP4 header finalizes cleanly, then scans it into Gallery. */
     fun stopScreenRecord(): String? {
         val state = Companion.clearRecordingState() ?: return null
-        val (proc, exitLatch, path) = state
-        val pids = run("pidof", "screenrecord")?.trim()?.split(Regex("\\s+")).orEmpty()
-        pids.filter { it.all(Char::isDigit) && it.isNotEmpty() }.forEach { pid ->
-            run("kill", "-2", pid)
+        val specificPid = state.pid?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+        if (specificPid != null) {
+            run("kill", "-2", specificPid)
+        } else {
+            val pids = run("pidof", "screenrecord")?.trim()?.split(Regex("\\s+")).orEmpty()
+            pids.filter { it.all(Char::isDigit) && it.isNotEmpty() }.forEach { pid ->
+                run("kill", "-2", pid)
+            }
         }
-        val exited = runCatching { exitLatch.await(2500L, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        val exited = runCatching { state.exitLatch.await(2500L, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)
         if (!exited) {
-            runCatching { proc.destroy() }
-            runCatching { exitLatch.await(500L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            runCatching { state.remoteProcess?.destroy() }
+            runCatching { state.localProcess?.destroyForcibly() }
+            runCatching { state.exitLatch.await(500L, java.util.concurrent.TimeUnit.MILLISECONDS) }
         }
-        scanRecording(path)
+        scanRecording(state.path)
         notifyAction("videocam", "Screen recording saved")
-        return path
+        return state.path
     }
 
     fun toggleScreenRecord(): Boolean =
@@ -1217,7 +1302,9 @@ internal class PlasmaSystemControls(
 
     companion object {
         private data class ActiveRecording(
-            val process: moe.shizuku.server.IRemoteProcess,
+            val remoteProcess: moe.shizuku.server.IRemoteProcess?,
+            val localProcess: Process?,
+            val pid: String?,
             val exitLatch: java.util.concurrent.CountDownLatch,
             val path: String,
         )
@@ -1266,12 +1353,14 @@ internal class PlasmaSystemControls(
         }
 
         private fun setRecordingState(
-            process: moe.shizuku.server.IRemoteProcess,
+            remoteProcess: moe.shizuku.server.IRemoteProcess?,
+            localProcess: Process?,
+            pid: String?,
             exitLatch: java.util.concurrent.CountDownLatch,
             path: String,
             startedAtMs: Long,
         ) {
-            activeRecording = ActiveRecording(process, exitLatch, path)
+            activeRecording = ActiveRecording(remoteProcess, localProcess, pid, exitLatch, path)
             activeRecordingStartedAtMs = startedAtMs
             screenRecordListeners.forEach { runCatching { it() } }
         }
@@ -1284,9 +1373,9 @@ internal class PlasmaSystemControls(
             return prev
         }
 
-        private fun clearIfProcess(process: moe.shizuku.server.IRemoteProcess): String? {
+        private fun clearIfProcess(process: Any): String? {
             val cur = activeRecording
-            if (cur == null || cur.process !== process) return null
+            if (cur == null || (cur.remoteProcess !== process && cur.localProcess !== process)) return null
             activeRecording = null
             activeRecordingStartedAtMs = 0L
             screenRecordListeners.forEach { runCatching { it() } }

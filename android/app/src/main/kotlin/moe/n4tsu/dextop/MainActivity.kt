@@ -224,6 +224,7 @@ open class MainActivity : ComponentActivity() {
             instance = this
             phoneTaskId = taskId
         }
+        moe.n4tsu.dextop.privilege.RootBinderClient.init(applicationContext)
         suModeEnabled = RootSuBridge.isSuModeEnabled(this)
         if (suModeEnabled) probeRootAsync(silent = true)
         runCatching { Shizuku.addRequestPermissionResultListener(permissionListener) }
@@ -348,17 +349,33 @@ open class MainActivity : ComponentActivity() {
         onOpenShizukuApp = {
             runCatching { packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let(::startActivity) }
         },
-        onRequestShizuku = ::requestShizukuPermission,
+        onRequestShizuku = {
+            if (RootSuBridge.isSuModeActive()) {
+                probeRootAsync(silent = false, enableOnGrant = true)
+            } else {
+                requestShizukuPermission()
+            }
+        },
         onGrantSecureSettings = ::grantSecureSettingsAsync,
         onOpenOverlaySettings = {
-            runCatching {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            if (RootSuBridge.isSuModeActive()) {
+                bgExecutor.execute {
+                    RootSuBridge.execute("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
+                    runOnUiThread {
+                        statusMessage = "Overlay permission granted via Root."
+                        refreshTick++
+                    }
+                }
+            } else {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                }
             }
         },
         onGrantNotifications = ::grantNotificationAccessAsync,
         onOpenAccessibility = {
             val perms = permissionSnapshot()
-            if (perms.shizukuGranted && !perms.secureSettings) {
+            if (perms.suActive || (perms.shizukuGranted && !perms.secureSettings)) {
                 grantSecureSettingsAsync()
             } else {
                 runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -424,13 +441,17 @@ open class MainActivity : ComponentActivity() {
     }
 
     private fun grantSecureSettingsAsync() {
+        val hasRoot = RootSuBridge.isSuModeActive()
         val (binder, granted) = shizukuStatus()
-        if (!binder || !granted) {
+        if (!hasRoot && (!binder || !granted)) {
             requestShizukuPermission()
             return
         }
-        statusMessage = "Asking Shizuku to unlock secure settings..."
+        statusMessage = if (hasRoot) "Unlocking secure settings via Root..." else "Asking Shizuku to unlock secure settings..."
         bgExecutor.execute {
+            if (hasRoot) {
+                RootSuBridge.execute("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
+            }
             val res = grantSecureSettingsBlocking()
             runOnUiThread {
                 res.onSuccess {
@@ -444,15 +465,16 @@ open class MainActivity : ComponentActivity() {
     }
 
     private fun grantNotificationAccessAsync() {
+        val hasRoot = RootSuBridge.isSuModeActive()
         val (binder, granted) = shizukuStatus()
-        if (binder && granted) {
+        if (hasRoot || (binder && granted)) {
             bgExecutor.execute {
                 val comp = DextopNotificationListener.component(this).flattenToString()
                 val res = PrivilegedAccess("VdexCompose").execute("cmd", "notification", "allow_listener", comp)
                 DextopNotificationListener.requestRebindIfNeeded(this)
                 runOnUiThread {
                     if (res.succeeded) {
-                        statusMessage = "Notifications hooked up via Shizuku."
+                        statusMessage = if (hasRoot) "Notifications hooked up via Root." else "Notifications hooked up via Shizuku."
                     } else {
                         runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                     }
@@ -510,8 +532,23 @@ open class MainActivity : ComponentActivity() {
     private fun probeRootAsync(silent: Boolean = false, enableOnGrant: Boolean = false) {
         bgExecutor.execute {
             val res = RootSuBridge.probeRoot()
-            if (res.rootGranted && enableOnGrant && !hasGrantedPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
-                RootSuBridge.execute("pm", "grant", packageName, Manifest.permission.WRITE_SECURE_SETTINGS)
+            if (res.rootGranted && (enableOnGrant || RootSuBridge.isSuModeEnabled(this))) {
+                RootSuBridge.setSuModeEnabled(this, true)
+                if (!hasGrantedPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
+                    RootSuBridge.execute("pm", "grant", packageName, Manifest.permission.WRITE_SECURE_SETTINGS)
+                }
+                if (!Settings.canDrawOverlays(this)) {
+                    RootSuBridge.execute("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
+                }
+                if (!DextopNotificationListener.isConnected()) {
+                    val notifComp = DextopNotificationListener.component(this).flattenToString()
+                    RootSuBridge.execute("cmd", "notification", "allow_listener", notifComp)
+                    DextopNotificationListener.requestRebindIfNeeded(this)
+                }
+                if (!isAccessibilityServiceEnabled()) {
+                    grantSecureSettingsBlocking()
+                }
+                moe.n4tsu.dextop.privilege.RootBinderClient.ensureConnected(this, timeoutMs = 4_000L)
             }
             runOnUiThread {
                 rootGranted = res.rootGranted
@@ -519,7 +556,7 @@ open class MainActivity : ComponentActivity() {
                     if (res.rootGranted) {
                         RootSuBridge.setSuModeEnabled(this, true)
                         suModeEnabled = true
-                        statusMessage = "Root (SU) mode enabled. Zero-VirtualDisplay Display 0 ready."
+                        statusMessage = "Root (SU) mode enabled. Built-in root binder active (no Shizuku needed)."
                     } else {
                         RootSuBridge.setSuModeEnabled(this, false)
                         suModeEnabled = false
@@ -549,16 +586,9 @@ open class MainActivity : ComponentActivity() {
     private fun startDesktopSession(width: Int, height: Int, density: Int, onStarted: (() -> Unit)? = null) {
         val (binder, granted) = shizukuStatus()
         val hasRoot = RootSuBridge.isSuModeActive()
-        val selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.current(this)
-        val needsShizukuForBookWindows =
-            selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.DEXTOP_NATIVE &&
-                selection != moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM
-        if ((!hasRoot || needsShizukuForBookWindows) && (!binder || !granted)) {
-            statusMessage = when {
-                !binder && hasRoot -> "Start Shizuku first so Book desktop app windows can open."
-                !binder -> "Start Shizuku (or enable SU mode) first, then try again."
-                else -> "Give Vdex the okay in Shizuku first."
-            }
+        if (!hasRoot && (!binder || !granted)) {
+            statusMessage = if (!binder) "Start Shizuku (or enable SU mode) first, then try again."
+            else "Give Vdex the okay in Shizuku first."
             requestShizukuPermission()
             return
         }
@@ -574,14 +604,32 @@ open class MainActivity : ComponentActivity() {
             bgExecutor.execute { VdexAssetCache.precompileAllBlocking(this, width, height, density) }
         }
         val needsSecure = !hasGrantedPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
-        if (!needsCompile && !needsSecure) {
+        val needsRootBinder = hasRoot && !moe.n4tsu.dextop.privilege.RootBinderClient.isAlive()
+        val needsRootOverlay = hasRoot && !Settings.canDrawOverlays(this)
+        if (!needsCompile && !needsSecure && !needsRootBinder && !needsRootOverlay) {
             launchMirror(width, height, density, secureDisplay, onStarted)
             return
         }
-        if (needsCompile) {
+        if (needsRootBinder) {
+            statusMessage = "Starting built-in root binder service..."
+        } else if (needsCompile) {
             statusMessage = "Warming up icons and animations for ${width}x${height}..."
         }
         bgExecutor.execute {
+            if (needsRootOverlay) {
+                RootSuBridge.execute("appops", "set", packageName, "SYSTEM_ALERT_WINDOW", "allow")
+            }
+            if (needsRootBinder) {
+                val rootBinder = moe.n4tsu.dextop.privilege.RootBinderClient.ensureConnected(this, timeoutMs = 6_000L)
+                if (rootBinder == null) {
+                    runOnUiThread {
+                        startingSession = false
+                        statusMessage = "Built-in root binder service failed to start. Check su permission."
+                        refreshTick++
+                    }
+                    return@execute
+                }
+            }
             if (needsSecure) {
                 val grantResult = grantSecureSettingsBlocking()
                 if (grantResult.isFailure) {

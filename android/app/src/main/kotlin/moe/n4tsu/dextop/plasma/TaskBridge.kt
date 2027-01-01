@@ -348,7 +348,7 @@ internal class TaskBridge(
         val binder: IBinder? = runCatching {
             val controller = checkNotNull(method("getWindowOrganizerController")).invoke(atm())
             val raw = controller.javaClass.getMethod("asBinder").invoke(controller) as IBinder
-            ShizukuBinderWrapper(raw)
+            moe.n4tsu.dextop.PrivilegedAccess.wrapBinderGlobal(raw)
         }.onFailure { log("organizer", it) }.getOrNull()
         if (binder == null) {
             organizerUnavailable = true

@@ -610,32 +610,42 @@ internal class VirtualDisplayPlatform private constructor(
             visibility or FLAG_OWN_CONTENT_ONLY or FLAG_TRUSTED,
             visibility or FLAG_OWN_CONTENT_ONLY,
         ), alwaysUnlocked, ownGroup = virtualDevice == null)
+        val packageCandidates: List<String?> = if (RootSuBridge.isSuModeActive()) {
+            listOf("android", "com.android.shell", null)
+        } else {
+            listOf("com.android.shell")
+        }
         var lastFailure: Throwable? = null
         flagLadder.forEach { flags ->
-            val callback = createCallback()
-            try {
-                builderType.getMethod("setFlags", Int::class.javaPrimitiveType).invoke(builder, flags)
-                val descriptor = builderType.getMethod("build").invoke(builder)
-                val bindings = mapOf<Class<*>, Any>(configurationType to descriptor, callbackType to callback)
-                val arguments = createOperation.parameterTypes.map { parameter ->
-                    bindings.entries.firstOrNull { parameter.isAssignableFrom(it.key) }?.value
-                        ?: defaultArgument(parameter)
-                }.toTypedArray()
-                val displayId = virtualDevice?.let { createOnDevice(it, descriptor, callback) }
-                    ?: (createOperation.invoke(service, *arguments) as? Number)?.toInt() ?: -1
-                if (displayId >= 0) {
-                    android.util.Log.i("DextopDisplay", "application display $name id=$displayId flags=0x${flags.toString(16)}")
-                    return OwnedVirtualDisplay(
-                        displayId,
-                        ManagedVirtualDisplay(
-                            service, releaseOperation, resizeOperation, surfaceOperation, callback,
-                            width, height, width, height, density
+            for (pkgArg in packageCandidates) {
+                val callback = createCallback()
+                try {
+                    builderType.getMethod("setFlags", Int::class.javaPrimitiveType).invoke(builder, flags)
+                    val descriptor = builderType.getMethod("build").invoke(builder)
+                    val bindings = mapOf<Class<*>, Any>(configurationType to descriptor, callbackType to callback)
+                    val arguments = createOperation.parameterTypes.map { parameter ->
+                        when {
+                            parameter == String::class.java -> pkgArg
+                            else -> bindings.entries.firstOrNull { parameter.isAssignableFrom(it.key) }?.value
+                                ?: defaultArgument(parameter)
+                        }
+                    }.toTypedArray()
+                    val displayId = virtualDevice?.let { createOnDevice(it, descriptor, callback) }
+                        ?: (createOperation.invoke(service, *arguments) as? Number)?.toInt() ?: -1
+                    if (displayId >= 0) {
+                        android.util.Log.i("DextopDisplay", "application display $name id=$displayId flags=0x${flags.toString(16)} pkg=$pkgArg")
+                        return OwnedVirtualDisplay(
+                            displayId,
+                            ManagedVirtualDisplay(
+                                service, releaseOperation, resizeOperation, surfaceOperation, callback,
+                                width, height, width, height, density
+                            )
                         )
-                    )
+                    }
+                } catch (error: Throwable) {
+                    lastFailure = error
+                    OperationLog.w(context, "PlasmaV2", "window display flags rejected 0x${flags.toString(16)} pkg=$pkgArg", error)
                 }
-            } catch (error: Throwable) {
-                lastFailure = error
-                OperationLog.w(context, "PlasmaV2", "window display flags rejected 0x${flags.toString(16)}", error)
             }
         }
         throw IllegalStateException(moe.n4tsu.dextop.localText("uiTheWindowDisplayRequestWasDeclined"), lastFailure)

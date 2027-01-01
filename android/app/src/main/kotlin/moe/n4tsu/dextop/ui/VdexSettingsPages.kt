@@ -162,44 +162,70 @@ internal fun SetupPermissionsFlow(
                 ) { activeStep ->
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         if (activeStep == 0) {
-                            SetupStepHeader(
-                                symbol = "bolt",
-                                title = "Hook up Shizuku",
-                                subtitle = "Start Shizuku with Wireless debugging, then give Vdex the nod.",
-                            )
-                            SettingsGroup("First up") {
-                                checklistRow(
-                                    title = "Get Shizuku",
-                                    summary = if (perms.shizukuInstalled) "Installed and ready" else "Grab it so Vdex can run without root",
-                                    symbol = "open_in_new",
-                                    done = perms.shizukuInstalled,
-                                    actionLabel = "Get",
-                                    onClick = actions.onOpenShizukuDownload,
+                            if (perms.suActive) {
+                                SetupStepHeader(
+                                    symbol = "bolt",
+                                    title = "Root (su) ready",
+                                    subtitle = "Running on built-in root privileges — Shizuku is not required.",
                                 )
-                                checklistRow(
-                                    title = "Wake up Shizuku",
-                                    summary = if (perms.shizukuBinder) "Awake and listening" else "Open Shizuku, pair it, and hit Start",
-                                    symbol = "play_arrow",
-                                    done = perms.shizukuBinder,
-                                    actionLabel = "Open",
-                                    onClick = actions.onOpenShizukuApp,
+                                SettingsGroup("Root privileges") {
+                                    checklistRow(
+                                        title = "Superuser (uid 0)",
+                                        summary = "Root granted and built-in binder ready",
+                                        symbol = "bolt",
+                                        done = true,
+                                        actionLabel = "Verified",
+                                        onClick = actions.onRequestShizuku,
+                                    )
+                                    checklistRow(
+                                        title = "Unlock secure settings",
+                                        summary = if (perms.secureSettings) "All good" else "Grant via Root in one tap",
+                                        symbol = "shield",
+                                        done = perms.secureSettings,
+                                        actionLabel = "Unlock",
+                                        onClick = actions.onGrantSecureSettings,
+                                    )
+                                }
+                            } else {
+                                SetupStepHeader(
+                                    symbol = "bolt",
+                                    title = "Hook up Shizuku",
+                                    subtitle = "Start Shizuku with Wireless debugging, then give Vdex the nod.",
                                 )
-                                checklistRow(
-                                    title = "Let Vdex talk to it",
-                                    summary = if (perms.shizukuGranted) "We're in" else "Allow Vdex in Shizuku",
-                                    symbol = "vpn_key",
-                                    done = perms.shizukuGranted,
-                                    actionLabel = "Allow",
-                                    onClick = actions.onRequestShizuku,
-                                )
-                                checklistRow(
-                                    title = "Unlock secure settings",
-                                    summary = if (perms.secureSettings) "All good" else "Lets Shizuku flip the switch for you",
-                                    symbol = "shield",
-                                    done = perms.secureSettings,
-                                    actionLabel = "Unlock",
-                                    onClick = actions.onGrantSecureSettings,
-                                )
+                                SettingsGroup("First up") {
+                                    checklistRow(
+                                        title = "Get Shizuku",
+                                        summary = if (perms.shizukuInstalled) "Installed and ready" else "Grab it so Vdex can run without root",
+                                        symbol = "open_in_new",
+                                        done = perms.shizukuInstalled,
+                                        actionLabel = "Get",
+                                        onClick = actions.onOpenShizukuDownload,
+                                    )
+                                    checklistRow(
+                                        title = "Wake up Shizuku",
+                                        summary = if (perms.shizukuBinder) "Awake and listening" else "Open Shizuku, pair it, and hit Start",
+                                        symbol = "play_arrow",
+                                        done = perms.shizukuBinder,
+                                        actionLabel = "Open",
+                                        onClick = actions.onOpenShizukuApp,
+                                    )
+                                    checklistRow(
+                                        title = "Let Vdex talk to it",
+                                        summary = if (perms.shizukuGranted) "We're in" else "Allow Vdex in Shizuku",
+                                        symbol = "vpn_key",
+                                        done = perms.shizukuGranted,
+                                        actionLabel = "Allow",
+                                        onClick = actions.onRequestShizuku,
+                                    )
+                                    checklistRow(
+                                        title = "Unlock secure settings",
+                                        summary = if (perms.secureSettings) "All good" else "Lets Shizuku flip the switch for you",
+                                        symbol = "shield",
+                                        done = perms.secureSettings,
+                                        actionLabel = "Unlock",
+                                        onClick = actions.onGrantSecureSettings,
+                                    )
+                                }
                             }
                         } else {
                             SetupStepHeader(
@@ -254,15 +280,15 @@ internal fun SetupPermissionsFlow(
                     Spacer(Modifier.width(1.dp))
                 }
                 when {
-                    step == 0 && (!perms.shizukuGranted || !perms.secureSettings) -> {
+                    step == 0 && ((!perms.suActive && !perms.shizukuGranted) || !perms.secureSettings) -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { step = 1 }) { Text("Next") }
                             Button(
                                 onClick = {
                                     when {
-                                        !perms.shizukuInstalled -> actions.onOpenShizukuDownload()
-                                        !perms.shizukuBinder -> actions.onOpenShizukuApp()
-                                        !perms.shizukuGranted -> actions.onRequestShizuku()
+                                        !perms.suActive && !perms.shizukuInstalled -> actions.onOpenShizukuDownload()
+                                        !perms.suActive && !perms.shizukuBinder -> actions.onOpenShizukuApp()
+                                        !perms.suActive && !perms.shizukuGranted -> actions.onRequestShizuku()
                                         else -> actions.onGrantSecureSettings()
                                     }
                                 },
@@ -270,9 +296,9 @@ internal fun SetupPermissionsFlow(
                             ) {
                                 Text(
                                     when {
-                                        !perms.shizukuInstalled -> "Get Shizuku"
-                                        !perms.shizukuBinder -> "Open Shizuku"
-                                        !perms.shizukuGranted -> "Allow Shizuku"
+                                        !perms.suActive && !perms.shizukuInstalled -> "Get Shizuku"
+                                        !perms.suActive && !perms.shizukuBinder -> "Open Shizuku"
+                                        !perms.suActive && !perms.shizukuGranted -> "Allow Shizuku"
                                         else -> "Unlock settings"
                                     }
                                 )
@@ -350,7 +376,9 @@ internal fun VdexHomePage(
     }
     val fpsSuffix = if (sessionState == DesktopSessionState.Running && liveFps > 0) " · $liveFps fps" else ""
     val summary = when (sessionState) {
-        DesktopSessionState.MissingPermissions -> "Shizuku or overlay access is still missing"
+        DesktopSessionState.MissingPermissions ->
+            if (suModeEnabled) "Root or overlay access is still missing"
+            else "Shizuku or overlay access is still missing"
         DesktopSessionState.PausedForAndroid -> if (systemPromptDetail.isNotBlank()) {
             "$systemPromptDetail · Tap Jump in when done"
         } else {
@@ -1068,21 +1096,32 @@ internal fun PermissionsSettingsPage(
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingsGroup("What Vdex needs") {
-            checklistRow(
-                title = "Shizuku",
-                summary = when {
-                    perms.shizukuGranted -> "Connected and happy"
-                    perms.shizukuBinder -> "Awake — tap to let Vdex in"
-                    else -> "Asleep — tap to open Shizuku"
-                },
-                symbol = "bolt",
-                done = perms.shizukuGranted,
-                actionLabel = if (perms.shizukuBinder) "Allow" else "Open",
-                onClick = actions.onRequestShizuku,
-            )
+            if (perms.suActive) {
+                checklistRow(
+                    title = "Superuser (root)",
+                    summary = "Active — built-in root binder handles everything (no Shizuku needed)",
+                    symbol = "bolt",
+                    done = true,
+                    actionLabel = "Re-check",
+                    onClick = actions.onRequestShizuku,
+                )
+            } else {
+                checklistRow(
+                    title = "Shizuku",
+                    summary = when {
+                        perms.shizukuGranted -> "Connected and happy"
+                        perms.shizukuBinder -> "Awake — tap to let Vdex in"
+                        else -> "Asleep — tap to open Shizuku"
+                    },
+                    symbol = "bolt",
+                    done = perms.shizukuGranted,
+                    actionLabel = if (perms.shizukuBinder) "Allow" else "Open",
+                    onClick = actions.onRequestShizuku,
+                )
+            }
             checklistRow(
                 title = "Secure settings",
-                summary = if (perms.secureSettings) "All good" else "Tap to unlock via Shizuku",
+                summary = if (perms.secureSettings) "All good" else if (perms.suActive) "Tap to unlock via Root" else "Tap to unlock via Shizuku",
                 symbol = "shield",
                 done = perms.secureSettings,
                 actionLabel = "Unlock",
@@ -1090,7 +1129,7 @@ internal fun PermissionsSettingsPage(
             )
             checklistRow(
                 title = "Draw over other apps",
-                summary = if (perms.overlay) "Allowed for taskbar, shade, and menus" else "Tap to let Vdex draw its overlays",
+                summary = if (perms.overlay) "Allowed for taskbar, shade, and menus" else if (perms.suActive) "Tap to grant via Root" else "Tap to let Vdex draw its overlays",
                 symbol = "desktop_windows",
                 done = perms.overlay,
                 actionLabel = "Allow",
@@ -1098,7 +1137,7 @@ internal fun PermissionsSettingsPage(
             )
             checklistRow(
                 title = "Read notifications",
-                summary = if (perms.notifications) "Connected for shade alerts and music" else "Tap to turn on via Shizuku or settings",
+                summary = if (perms.notifications) "Connected for shade alerts and music" else if (perms.suActive) "Tap to turn on via Root" else "Tap to turn on via Shizuku or settings",
                 symbol = "notifications",
                 done = perms.notifications,
                 actionLabel = "Turn on",
@@ -1106,10 +1145,10 @@ internal fun PermissionsSettingsPage(
             )
             checklistRow(
                 title = "Accessibility service",
-                summary = if (perms.accessibility) "Listening for keyboard shortcuts" else "Tap to open Android Accessibility settings",
+                summary = if (perms.accessibility) "Listening for keyboard shortcuts" else if (perms.suActive) "Tap to enable via Root" else "Tap to open Android Accessibility settings",
                 symbol = "accessibility_new",
                 done = perms.accessibility,
-                actionLabel = "Open",
+                actionLabel = if (perms.suActive) "Enable" else "Open",
                 onClick = actions.onOpenAccessibility,
             )
         }

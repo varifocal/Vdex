@@ -21,7 +21,8 @@ internal class DeviceDiagnostics(private val context: Context) {
         }.isSuccess || runCatching {
             context.packageManager.getPackageInfo("moe.shizuku.manager", 0)
         }.isSuccess
-        val privilegeProvider = "shizuku"
+        val rootMode = RootSuBridge.isSuModeActive()
+        val privilegeProvider = if (rootMode) "root" else "shizuku"
         val managerEnabled = context.getSystemService(AccessibilityManager::class.java)
             .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             .any { it.resolveInfo.serviceInfo.packageName == context.packageName }
@@ -58,7 +59,7 @@ internal class DeviceDiagnostics(private val context: Context) {
             info.permission == android.Manifest.permission.BIND_ACCESSIBILITY_SERVICE &&
                 info.metaData != null
         }.getOrDefault(false)
-        val canManageAccessibility = secureSettings || shizukuGranted || embeddedRuntime
+        val canManageAccessibility = secureSettings || shizukuGranted || rootMode || embeddedRuntime
         val accessibilityCapable = serviceDeclared && (accessibility || canManageAccessibility)
         val overlayCapable = accessibilityCapable
         val displayCapable = Build.VERSION.SDK_INT >= 29 && canManageAccessibility
@@ -78,9 +79,11 @@ internal class DeviceDiagnostics(private val context: Context) {
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
         return mapOf(
-            "shizuku" to shizukuGranted,
+            "shizuku" to (shizukuGranted || rootMode),
+            "rootMode" to rootMode,
+            "rootBinderAlive" to moe.n4tsu.dextop.privilege.RootBinderClient.isAlive(),
             "privilegeProvider" to privilegeProvider,
-            "privilegeProviderName" to "Shizuku",
+            "privilegeProviderName" to if (rootMode) "Root (su)" else "Shizuku",
             "suiAvailable" to false,
             "stellarInstalled" to false,
             "originalShizukuInstalled" to originalShizukuInstalled,

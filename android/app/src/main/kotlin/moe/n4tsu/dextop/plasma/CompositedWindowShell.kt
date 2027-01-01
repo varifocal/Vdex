@@ -1030,6 +1030,10 @@ internal abstract class CompositedWindowShell(
         wmExecutor.execute {
             val vdm = if (autoMode) {
                 moe.n4tsu.dextop.AutoVirtualDevice.current
+            } else if (moe.n4tsu.dextop.RootSuBridge.isSuModeActive()) {
+                // In uid-0 Root Binder mode, IDisplayManager.createVirtualDisplay directly grants
+                // FLAG_TRUSTED and FLAG_OWN_DISPLAY_GROUP without needing IVirtualDeviceManager.
+                null
             } else {
                 cachedWindowVdm ?: moe.n4tsu.dextop.AutoVirtualDevice.open(
                     moe.n4tsu.dextop.PrivilegedAccess("VdexWindowVdm"),
@@ -1047,13 +1051,17 @@ internal abstract class CompositedWindowShell(
             }.onFailure { host.log("Plasma v2 window display failed: ${it.message}") }.getOrNull()
             handler.post {
                 if (created == null) {
+                    val rootMode = moe.n4tsu.dextop.RootSuBridge.isSuModeActive()
                     val shizukuAlive = runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
-                    if (!shizukuAlive) {
-                        android.widget.Toast.makeText(
-                            service,
-                            "Start Shizuku first to open desktop app windows",
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
+                    val msg = when {
+                        rootMode && !moe.n4tsu.dextop.privilege.RootBinderClient.isAlive() ->
+                            "Built-in root binder unavailable (check su permission)"
+                        !rootMode && !shizukuAlive ->
+                            "Start Shizuku or enable Root mode to open desktop app windows"
+                        else -> null
+                    }
+                    if (msg != null) {
+                        android.widget.Toast.makeText(service, msg, android.widget.Toast.LENGTH_SHORT).show()
                     }
                     removeWindowView(window)
                     return@post

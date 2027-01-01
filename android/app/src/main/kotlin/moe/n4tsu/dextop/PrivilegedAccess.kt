@@ -2,6 +2,7 @@ package moe.n4tsu.dextop
 
 import android.os.IBinder
 import android.util.Log
+import moe.n4tsu.dextop.privilege.RootBinderClient
 import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
@@ -12,11 +13,26 @@ internal class PrivilegedAccess(private val tag: String) {
         Shizuku.getBinder()?.isBinderAlive == true
     }.getOrDefault(false)
 
-    fun isAvailable(): Boolean = isShizukuAvailable() || RootSuBridge.isSuModeActive()
+    fun isRootBinderAvailable(): Boolean =
+        RootSuBridge.isSuModeActive() && (RootBinderClient.isAlive() || RootBinderClient.ensureConnected() != null)
+
+    fun isAvailable(): Boolean = RootSuBridge.isSuModeActive() || isShizukuAvailable()
+
+    fun wrapBinder(original: IBinder): IBinder = wrapBinderGlobal(original)
+
+    fun serviceBinder(name: String): IBinder {
+        if (RootSuBridge.isSuModeActive()) {
+            RootBinderClient.getSystemService(name)?.let { return it }
+            if (!isShizukuAvailable()) {
+                error("Root Binder server unavailable for service '$name'")
+            }
+        }
+        check(isShizukuAvailable()) { NativeStrings.text("nativeShizukuUnavailable") }
+        return ShizukuBinderWrapper(SystemServiceHelper.getSystemService(name))
+    }
 
     fun service(name: String, interfaceName: String): Any {
-        check(isShizukuAvailable()) { NativeStrings.text("nativeShizukuUnavailable") }
-        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService(name))
+        val binder = serviceBinder(name)
         return Class.forName("$interfaceName\$Stub")
             .getMethod("asInterface", IBinder::class.java)
             .invoke(null, binder)
@@ -47,5 +63,14 @@ internal class PrivilegedAccess(private val tag: String) {
 
     data class CommandResult(val exitCode: Int, val output: String, val error: String) {
         val succeeded: Boolean get() = exitCode == 0
+    }
+
+    companion object {
+        fun wrapBinderGlobal(original: IBinder): IBinder {
+            if (RootSuBridge.isSuModeActive()) {
+                RootBinderClient.wrapBinder(original)?.let { return it }
+            }
+            return ShizukuBinderWrapper(original)
+        }
     }
 }

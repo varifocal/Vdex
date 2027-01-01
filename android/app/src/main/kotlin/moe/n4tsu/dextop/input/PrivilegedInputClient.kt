@@ -40,6 +40,8 @@ internal class PrivilegedInputClient(
     @Volatile
     private var remote: IPrivilegedInputService? = null
     @Volatile
+    private var boundViaRootBinder = false
+    @Volatile
     private var binding = false
     @Volatile
     private var engineRunning = false
@@ -271,6 +273,26 @@ internal class PrivilegedInputClient(
 
     private fun bind() {
         if (binding || released) return
+        if (moe.n4tsu.dextop.RootSuBridge.isSuModeActive()) {
+            binding = true
+            Thread({
+                val binder = moe.n4tsu.dextop.privilege.RootBinderClient.getInputService(appContext)
+                mainHandler.post {
+                    if (binder != null && binder.isBinderAlive) {
+                        boundViaRootBinder = true
+                        connection.onServiceConnected(
+                            ComponentName(appContext, PrivilegedInputService::class.java),
+                            binder,
+                        )
+                    } else {
+                        binding = false
+                        boundViaRootBinder = false
+                        listener.onInputState("client_error", "Root Binder input service unavailable")
+                    }
+                }
+            }, "VdexRootInputBind").apply { isDaemon = true }.start()
+            return
+        }
         if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
             listener.onInputState("client_error", "Shizuku-compatible binder unavailable")
             return
@@ -280,6 +302,7 @@ internal class PrivilegedInputClient(
             return
         }
         binding = true
+        boundViaRootBinder = false
         runCatching { Shizuku.bindUserService(args, connection) }
             .onFailure { error ->
                 binding = false
@@ -291,6 +314,10 @@ internal class PrivilegedInputClient(
     }
 
     private fun unbindExternalUserService(reason: String? = null) {
+        if (boundViaRootBinder) {
+            boundViaRootBinder = false
+            return
+        }
         runCatching { Shizuku.unbindUserService(args, connection, true) }
             .onFailure { error ->
                 Log.w(TAG, "UserService unbind failed${reason?.let { " reason=$it" }.orEmpty()}", error)

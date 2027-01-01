@@ -562,7 +562,7 @@ class DisplayTopologyController(private val context: Context) {
         read: (Parcel, Parcel) -> T
     ): T {
         check(privilegedAccess.isAvailable()) { NativeStrings.text("nativeShizukuUnavailable") }
-        val binder: IBinder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService(Context.DISPLAY_SERVICE))
+        val binder: IBinder = privilegedAccess.serviceBinder(Context.DISPLAY_SERVICE)
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
