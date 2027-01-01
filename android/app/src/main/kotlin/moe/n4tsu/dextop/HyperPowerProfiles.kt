@@ -32,21 +32,22 @@ internal object HyperPowerProfiles {
     private const val UNLIMITED_KHZ = 2_147_483_647L
 
     // SM-X216B calibrated 3-zone thermal thresholds (Celsius).
-    // Die Tjmax on SM6375 is 105C; Li-ion safe ceiling is 45C.
-    const val DIE_WARN_C = 66
-    const val DIE_LIMIT_C = 72
-    const val DIE_EMERGENCY_C = 78
-    const val DIE_RECOVER_C = 58
+    // SM6375 Tjmax is 105C; sustained die boost allowed up to 80-85C while keeping
+    // outer chassis (`quiet-therm`, tz32) and Li-ion battery (`battery`, tz38) strictly safe.
+    const val DIE_WARN_C = 80
+    const val DIE_LIMIT_C = 85
+    const val DIE_EMERGENCY_C = 90
+    const val DIE_RECOVER_C = 74
 
-    const val SKIN_WARN_C = 44
-    const val SKIN_LIMIT_C = 47
-    const val SKIN_EMERGENCY_C = 50
-    const val SKIN_RECOVER_C = 41
+    const val SKIN_WARN_C = 48
+    const val SKIN_LIMIT_C = 52
+    const val SKIN_EMERGENCY_C = 56
+    const val SKIN_RECOVER_C = 44
 
-    const val BATT_WARN_C = 40
-    const val BATT_LIMIT_C = 42
-    const val BATT_EMERGENCY_C = 44
-    const val BATT_RECOVER_C = 38
+    const val BATT_WARN_C = 43
+    const val BATT_LIMIT_C = 45
+    const val BATT_EMERGENCY_C = 47
+    const val BATT_RECOVER_C = 40
 
     // Verified SM-X216B bus_dcvs & UFS sysfs paths.
     private const val DDR_BOOST_PATH = "/sys/devices/system/cpu/bus_dcvs/DDR/boost_freq"
@@ -445,16 +446,16 @@ internal object HyperPowerProfiles {
             id = PROFILE_PERFORMANCE,
             title = "Performance",
             shortTitle = "Perf",
-            subtitle = "All 8 cores, fast WALT ramp, DDR/L3 boost, 90 Hz",
-            specBadge = "2.21GHz · 840MHz · DDR 1.0G · 90Hz",
+            subtitle = "All 8 cores, fast WALT ramp, DDR 1.35G / L3 1.17G, 90 Hz",
+            specBadge = "2.21GHz · 840MHz · DDR 1.35G · 90Hz",
             symbol = "bolt",
         ),
         DynamicProfile(
             id = PROFILE_OVERCLOCK,
             title = "Overclock",
             shortTitle = "Turbo OC",
-            subtitle = "Thermal-guarded peak A78 + Adreno 840MHz + DDR 1.8G/L3 1.4G",
-            specBadge = "2.21GHz · 840MHz · DDR 1.8G · <72°C",
+            subtitle = "Peak 2.21GHz A78 + 840MHz Adreno + 2.09GHz DDR + 1.50GHz L3",
+            specBadge = "2.21GHz · 840MHz · DDR 2.09G · <85°C",
             symbol = "sports_esports",
         ),
     )
@@ -495,7 +496,7 @@ internal object HyperPowerProfiles {
         return ThermalTier.NOMINAL to false
     }
 
-    /** Reads the exact verified SM-X216B Die, Skin, and Battery temperatures in <1ms. */
+    /** Reads the exact verified SM-X216B Die, outer chassis (`quiet-therm`), and Battery temperatures in <1ms. */
     fun readSmX216bThermals(): ThermalReading {
         val script = """
             DIE=0
@@ -504,7 +505,7 @@ internal object HyperPowerProfiles {
               case "${'$'}v" in ''|*[!0-9]*) v=0 ;; esac
               [ "${'$'}v" -gt "${'$'}DIE" ] && DIE="${'$'}v"
             done
-            SKIN=${'$'}(cat /sys/class/thermal/thermal_zone33/temp 2>/dev/null || echo 0)
+            SKIN=${'$'}(cat /sys/class/thermal/thermal_zone32/temp 2>/dev/null || echo 0)
             BATT=${'$'}(cat /sys/class/thermal/thermal_zone38/temp 2>/dev/null || echo 0)
             printf '%s|%s|%s\n' "${'$'}DIE" "${'$'}SKIN" "${'$'}BATT"
         """.trimIndent()
@@ -651,12 +652,12 @@ internal object HyperPowerProfiles {
                         rtgBoostFreq = if (isGoldCluster(cpu)) 1_401_600L else 940_800L,
                     )
                 }
-                appendGpuSettings(hw, minFreq = 390_000_000L, maxFreq = 840_000_000L, busSplit = 1, idleTimer = 120, thermalPwrlevel = 0)
-                appendBusTuning(ddrBoost = 1_017_000L, ddrGold = 1_017_000L, ddrSilver = 547_000L, l3Boost = 921_600L, l3Gold = 921_600L, l3Silver = 652_800L)
+                appendGpuSettings(hw, minFreq = 490_000_000L, maxFreq = 840_000_000L, busSplit = 1, idleTimer = 140, thermalPwrlevel = 0)
+                appendBusTuning(ddrBoost = 1_353_000L, ddrGold = 1_353_000L, ddrSilver = 681_000L, l3Boost = 1_171_200L, l3Gold = 1_171_200L, l3Silver = 768_000L)
                 appendLine("echo 256 > $UFS_READ_AHEAD_PATH 2>/dev/null || true")
                 appendLine("echo 0 > $UFS_IOSTATS_PATH 2>/dev/null || true")
                 appendLine("echo max > /dev/cpuctl/top-app/cpu.uclamp.max 2>/dev/null || true")
-                appendLine("echo 15 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+                appendLine("echo 20 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
                 appendLine("echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
                 appendLine("echo 0 > /proc/sys/walt/sched_boost 2>/dev/null || true")
                 appendLine("echo 20 > /proc/sys/vm/swappiness 2>/dev/null || true")
@@ -666,14 +667,13 @@ internal object HyperPowerProfiles {
             }
 
             else -> {
-                // PROFILE_OVERCLOCK (SM-X216B Thermal-Guarded Turbo OC):
-                // Maximum safe SM6375 throughput under closed-loop 3-zone thermal protection:
-                // - WALT governor (never idle-burning `performance` gov!) with instant peak ramp
-                // - Gold A78 940.8-2208 MHz (hispeed 2208, load 70, rtg 1651.2)
-                // - Silver A55 576-1804.8 MHz (hispeed 1804.8, load 75, rtg 1113.6)
-                // - Adreno 619: thermal_pwrlevel=0 (840 MHz unlocked below 66C die/44C skin/40C batt),
-                //   min=490 MHz, max=840 MHz, bus_split=0, idle_timer=160
-                // - LPDDR4X DDR boost=1804 MHz / gold min=1353 MHz; L3 boost=1382 MHz / gold min=1171 MHz
+                // PROFILE_OVERCLOCK (SM-X216B Sustained Peak Turbo OC up to 80-85C Die):
+                // - WALT governor (keeps idle power sane while sustaining max clocks under load)
+                // - Gold A78 1401.6-2208 MHz (hispeed 2208, load 65, rtg 1900.8)
+                // - Silver A55 940.8-1804.8 MHz (hispeed 1804.8, load 70, rtg 1324.8)
+                // - Adreno 619: thermal_pwrlevel=0 (840 MHz unlocked up to 80C die / 48C chassis / 43C batt),
+                //   min=650 MHz, max=840 MHz, bus_split=0, idle_timer=200
+                // - LPDDR4X DDR boost=2092 MHz (peak) / gold min=1804 MHz; L3 boost=1497.6 MHz (peak) / gold min=1382.4 MHz
                 if (sdkInt >= 31 && !targetPackage.isNullOrBlank()) {
                     appendLine("cmd game mode performance ${RootSuBridge.shellQuote(targetPackage)} 2>/dev/null || true")
                 }
@@ -682,24 +682,24 @@ internal object HyperPowerProfiles {
                 appendUnlockMsmMax(hw)
                 for (cpu in hw.cpuPolicies) {
                     val gov = preferredDynamicGovernor(cpu)
-                    val floor = if (isGoldCluster(cpu)) 940_800L else 576_000L
+                    val floor = if (isGoldCluster(cpu)) 1_401_600L else 940_800L
                     if (cpu.maxFreqKhz > 0) appendLine("echo ${cpu.maxFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                     if (gov.isNotEmpty()) appendLine("echo ${RootSuBridge.shellQuote(gov)} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_governor")} 2>/dev/null || true")
                     appendLine("echo ${floor.coerceAtLeast(cpu.minFreqKhz)} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                     appendWaltTunables(
                         cpu = cpu,
                         hispeedFreq = cpu.maxFreqKhz,
-                        hispeedLoad = if (isGoldCluster(cpu)) 70 else 75,
-                        rtgBoostFreq = if (isGoldCluster(cpu)) 1_651_200L else 1_113_600L,
+                        hispeedLoad = if (isGoldCluster(cpu)) 65 else 70,
+                        rtgBoostFreq = if (isGoldCluster(cpu)) 1_900_800L else 1_324_800L,
                     )
                 }
-                appendMsmMin(hw) { if (isGoldCluster(it)) 940_800L else 576_000L }
-                appendGpuSettings(hw, minFreq = 490_000_000L, maxFreq = 840_000_000L, busSplit = 0, idleTimer = 160, thermalPwrlevel = 0)
-                appendBusTuning(ddrBoost = 1_804_000L, ddrGold = 1_353_000L, ddrSilver = 768_000L, l3Boost = 1_382_400L, l3Gold = 1_171_200L, l3Silver = 768_000L)
+                appendMsmMin(hw) { if (isGoldCluster(it)) 1_401_600L else 940_800L }
+                appendGpuSettings(hw, minFreq = 650_000_000L, maxFreq = 840_000_000L, busSplit = 0, idleTimer = 200, thermalPwrlevel = 0)
+                appendBusTuning(ddrBoost = 2_092_000L, ddrGold = 1_804_000L, ddrSilver = 1_017_000L, l3Boost = 1_497_600L, l3Gold = 1_382_400L, l3Silver = 921_600L)
                 appendLine("echo 256 > $UFS_READ_AHEAD_PATH 2>/dev/null || true")
                 appendLine("echo 0 > $UFS_IOSTATS_PATH 2>/dev/null || true")
                 appendLine("echo max > /dev/cpuctl/top-app/cpu.uclamp.max 2>/dev/null || true")
-                appendLine("echo 25 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+                appendLine("echo 35 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
                 appendLine("echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
                 appendLine("echo 1 > /proc/sys/walt/sched_boost 2>/dev/null || true")
                 appendLine("echo 10 > /proc/sys/vm/swappiness 2>/dev/null || true")
@@ -722,7 +722,8 @@ internal object HyperPowerProfiles {
     ): String = buildString {
         when (tier) {
             ThermalTier.NOMINAL -> {
-                // Keep ceilings unlocked against OEM re-clamping while safely cool.
+                // While safely below 80C die / 48C chassis / 43C battery, continuously beat
+                // Samsung's premature 55C thermal-engine-v2 / sdhms re-clamping so OC lasts.
                 if (requestedProfileId != PROFILE_ECO) {
                     appendUnpauseCores(hw)
                     appendUnlockMsmMax(hw)
@@ -731,7 +732,14 @@ internal object HyperPowerProfiles {
                             appendLine("echo ${cpu.maxFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                         }
                     }
-                    if (requestedProfileId == PROFILE_OVERCLOCK || requestedProfileId == PROFILE_PERFORMANCE) {
+                    if (requestedProfileId == PROFILE_OVERCLOCK) {
+                        appendLine("echo 0 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel 2>/dev/null || true")
+                        appendLine("echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq 2>/dev/null || true")
+                        appendLine("echo 650000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq 2>/dev/null || true")
+                        appendLine("echo 0 > /sys/class/kgsl/kgsl-3d0/bus_split 2>/dev/null || true")
+                        appendLine("echo 2092000 > $DDR_BOOST_PATH 2>/dev/null || true")
+                        appendLine("echo 1497600 > $L3_BOOST_PATH 2>/dev/null || true")
+                    } else if (requestedProfileId == PROFILE_PERFORMANCE) {
                         appendLine("echo 0 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel 2>/dev/null || true")
                         appendLine("echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq 2>/dev/null || true")
                     }
@@ -739,7 +747,7 @@ internal object HyperPowerProfiles {
             }
 
             ThermalTier.STEP_DOWN_1 -> {
-                // Warm warning (>=66C die / >=44C skin / >=40C batt): step down smoothly to cool sustained clocks.
+                // Warm warning (>=80C die / >=48C chassis / >=43C batt): gentle step-down, still high FPS.
                 appendMsmMin(hw) { 0L }
                 appendMsmMax(hw) { if (isGoldCluster(it)) 1_900_800L else 1_651_200L }
                 for (cpu in hw.cpuPolicies) {
@@ -747,14 +755,14 @@ internal object HyperPowerProfiles {
                     appendLine("echo ${cpu.minFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                     appendLine("echo $cap > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                 }
-                appendGpuSettings(hw, minFreq = 266_000_000L, maxFreq = 650_000_000L, busSplit = 1, idleTimer = 80, thermalPwrlevel = 2)
-                appendBusTuning(ddrBoost = 547_000L, ddrGold = 547_000L, ddrSilver = 300_000L, l3Boost = 556_800L, l3Gold = 556_800L, l3Silver = 300_000L)
-                appendLine("echo 10 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+                appendGpuSettings(hw, minFreq = 390_000_000L, maxFreq = 770_000_000L, busSplit = 1, idleTimer = 100, thermalPwrlevel = 1)
+                appendBusTuning(ddrBoost = 1_017_000L, ddrGold = 1_017_000L, ddrSilver = 547_000L, l3Boost = 921_600L, l3Gold = 921_600L, l3Silver = 556_800L)
+                appendLine("echo 15 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
                 appendLine("echo 0 > /proc/sys/walt/sched_boost 2>/dev/null || true")
             }
 
             ThermalTier.STEP_DOWN_2 -> {
-                // Hard thermal limit (>=72C die / >=47C skin / >=42C batt): drop clocks hard until cooled!
+                // Hard thermal limit (>=85C die / >=52C chassis / >=45C batt): drop clocks cleanly until cooled!
                 appendRestoreCoreCtl(hw)
                 appendMsmMin(hw) { 0L }
                 appendMsmMax(hw) { if (isGoldCluster(it)) 1_516_800L else 1_324_800L }
@@ -770,7 +778,7 @@ internal object HyperPowerProfiles {
             }
 
             ThermalTier.EMERGENCY_COOL -> {
-                // Emergency cutout (>=78C die / >=50C skin / >=44C batt): minimum safe Eco + 60Hz!
+                // Emergency cutout (>=90C die / >=56C chassis / >=47C batt): minimum safe Eco + 60Hz!
                 appendRestoreCoreCtl(hw)
                 appendMsmMin(hw) { 0L }
                 appendMsmMax(hw) { if (isGoldCluster(it)) 1_228_800L else 1_113_600L }

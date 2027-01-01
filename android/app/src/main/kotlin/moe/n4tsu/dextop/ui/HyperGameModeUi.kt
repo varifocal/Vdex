@@ -210,7 +210,7 @@ internal fun HyperGamePage(
                         text = if (app != null) {
                             "${activeProfileObj?.title ?: config.powerProfile} · ${activeProfileObj?.specBadge ?: app.packageName}"
                         } else {
-                            "SM-X216B (SM6375 · Adreno 619 · 90Hz) · thermal guard <72°C"
+                            "SM-X216B (SM6375 · Adreno 619 · 90Hz) · thermal guard <85°C"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = heroSubFg,

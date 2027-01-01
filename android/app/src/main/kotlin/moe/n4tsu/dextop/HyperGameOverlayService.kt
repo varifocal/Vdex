@@ -173,7 +173,7 @@ class HyperGameOverlayService : Service() {
             while (guardRunning) {
                 runCatching { HyperGameModeController.runClampGuardOnce(applicationContext) }
                 try {
-                    Thread.sleep(2500L)
+                    Thread.sleep(1500L)
                 } catch (_: InterruptedException) {
                     break
                 }

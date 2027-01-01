@@ -19,54 +19,54 @@ class HyperGameModeControllerTest {
 
     @Test
     fun thermalGovernorStepsDownAndHoldsHysteresisUntilCooled() {
-        // Cool -> NOMINAL
+        // 65C-76C Die with cool chassis/battery must stay NOMINAL (no premature culling at 61C!)
         val (t0, l0) = HyperPowerProfiles.evaluateThermalTier(
-            HyperPowerProfiles.ThermalReading(dieC = 54, skinC = 38, battC = 31),
+            HyperPowerProfiles.ThermalReading(dieC = 76, skinC = 42, battC = 38),
             HyperPowerProfiles.ThermalTier.NOMINAL,
             wasLatched = false,
         )
         assertEquals(HyperPowerProfiles.ThermalTier.NOMINAL, t0)
         assertFalse(l0)
 
-        // Warm (>=66C die) -> STEP_DOWN_1
+        // Warm (>=80C die) -> STEP_DOWN_1
         val (t1, l1) = HyperPowerProfiles.evaluateThermalTier(
-            HyperPowerProfiles.ThermalReading(dieC = 67, skinC = 42, battC = 35),
+            HyperPowerProfiles.ThermalReading(dieC = 81, skinC = 45, battC = 40),
             t0,
             wasLatched = l0,
         )
         assertEquals(HyperPowerProfiles.ThermalTier.STEP_DOWN_1, t1)
         assertFalse(l1)
 
-        // Hard limit (>=72C die or >=47C skin or >=42C batt) -> STEP_DOWN_2 latched
+        // Hard limit (>=85C die or >=52C chassis or >=45C batt) -> STEP_DOWN_2 latched
         val (t2, l2) = HyperPowerProfiles.evaluateThermalTier(
-            HyperPowerProfiles.ThermalReading(dieC = 73, skinC = 45, battC = 39),
+            HyperPowerProfiles.ThermalReading(dieC = 86, skinC = 47, battC = 41),
             t1,
             wasLatched = l1,
         )
         assertEquals(HyperPowerProfiles.ThermalTier.STEP_DOWN_2, t2)
         assertTrue(l2)
 
-        // Partial cool to 63C die -> stays latched in STEP_DOWN_2 until <=58C die & <=41C skin & <=38C batt
+        // Partial cool to 78C die -> stays latched in STEP_DOWN_2 until <=74C die & <=44C chassis & <=40C batt
         val (tHold, lHold) = HyperPowerProfiles.evaluateThermalTier(
-            HyperPowerProfiles.ThermalReading(dieC = 63, skinC = 40, battC = 36),
+            HyperPowerProfiles.ThermalReading(dieC = 78, skinC = 43, battC = 39),
             t2,
             wasLatched = l2,
         )
         assertEquals(HyperPowerProfiles.ThermalTier.STEP_DOWN_2, tHold)
         assertTrue(lHold)
 
-        // Full cool to 57C die / 40C skin / 36C batt -> clears latch back to NOMINAL
+        // Full cool to 73C die / 42C chassis / 39C batt -> clears latch back to NOMINAL
         val (tRec, lRec) = HyperPowerProfiles.evaluateThermalTier(
-            HyperPowerProfiles.ThermalReading(dieC = 57, skinC = 40, battC = 36),
+            HyperPowerProfiles.ThermalReading(dieC = 73, skinC = 42, battC = 39),
             tHold,
             wasLatched = lHold,
         )
         assertEquals(HyperPowerProfiles.ThermalTier.NOMINAL, tRec)
         assertFalse(lRec)
 
-        // Emergency (>=78C die or >=50C skin or >=44C batt) -> EMERGENCY_COOL
+        // Emergency (>=90C die or >=56C chassis or >=47C batt) -> EMERGENCY_COOL
         val (tEm, lEm) = HyperPowerProfiles.evaluateThermalTier(
-            HyperPowerProfiles.ThermalReading(dieC = 70, skinC = 46, battC = 44),
+            HyperPowerProfiles.ThermalReading(dieC = 75, skinC = 46, battC = 47),
             HyperPowerProfiles.ThermalTier.NOMINAL,
             wasLatched = false,
         )
@@ -230,11 +230,11 @@ class HyperGameModeControllerTest {
         assertFalse(engage.contains("pm trim-caches"))
         assertFalse(engage.contains("drop_caches"))
         assertFalse(engage.contains("renice -n -15"))
-        assertContains(engage, "echo 25 > /dev/cpuctl/top-app/cpu.uclamp.min")
+        assertContains(engage, "echo 35 > /dev/cpuctl/top-app/cpu.uclamp.min")
         assertContains(engage, "echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive")
         assertContains(engage, "echo 1 > /proc/sys/walt/sched_boost")
-        assertContains(engage, "echo 1804000 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq")
-        assertContains(engage, "echo 1382400 > /sys/devices/system/cpu/bus_dcvs/L3/boost_freq")
+        assertContains(engage, "echo 2092000 > /sys/devices/system/cpu/bus_dcvs/DDR/boost_freq")
+        assertContains(engage, "echo 1497600 > /sys/devices/system/cpu/bus_dcvs/L3/boost_freq")
         assertContains(engage, "echo 256 > /sys/block/sda/queue/read_ahead_kb")
         assertContains(engage, "echo 0 > /sys/class/kgsl/kgsl-3d0/thermal_pwrlevel")
         assertContains(engage, "settings put global navigation_bar_gesture_hint 0")
@@ -242,7 +242,7 @@ class HyperGameModeControllerTest {
         assertContains(engage, "am force-stop com.samsung.android.game.gos")
         assertContains(engage, "echo 2208000 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
         assertContains(engage, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/max_freq")
-        assertContains(engage, "echo 490000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
+        assertContains(engage, "echo 650000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
         assertContains(engage, "echo 10 > /proc/sys/vm/swappiness")
 
         val stepDown2 = HyperPowerProfiles.buildThermalEnforcementScript(

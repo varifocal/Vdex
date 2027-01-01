@@ -642,13 +642,13 @@ private fun MainQsPage(
                 val tempSummary = snap?.let { s ->
                     val battStr = if (s.battTempC > 0) " · Batt ${s.battTempC}°C" else ""
                     if (thermalSteppedDown) {
-                        "Clocks lowered safely · Die ${s.dieTempC}°C / Skin ${s.skinTempC}°C$battStr"
+                        "Clocks lowered safely · Die ${s.dieTempC}°C / Frame ${s.skinTempC}°C$battStr"
                     } else if (overclockOn) {
-                        "2.21GHz + 840MHz + DDR 1.8G · Guard <${HyperPowerProfiles.DIE_LIMIT_C}°C/${HyperPowerProfiles.SKIN_LIMIT_C}°C"
+                        "2.21GHz + 840MHz + DDR 2.09G · Guard ${HyperPowerProfiles.DIE_WARN_C}-${HyperPowerProfiles.DIE_LIMIT_C}°C"
                     } else {
-                        "Tap to unlock peak SM6375 clocks · auto step-down at ${HyperPowerProfiles.DIE_LIMIT_C}°C"
+                        "Tap to unlock peak SM6375 clocks · auto step-down at ${HyperPowerProfiles.DIE_WARN_C}-${HyperPowerProfiles.DIE_LIMIT_C}°C"
                     }
-                } ?: "Closed-loop thermal protection (<72°C die / <47°C skin)"
+                } ?: "Closed-loop thermal protection (80-85°C die / 45°C batt)"
                 Text(
                     text = tempSummary,
                     style = MaterialTheme.typography.bodySmall,
