@@ -1123,7 +1123,7 @@ internal class RootPlasmaShell(
     private fun refreshSystemSnapshotAsync() {
         val dark = state.darkTheme
         runSys {
-            val snap = runCatching { systemBridge.readFullSnapshot(dark) }.getOrNull() ?: return@execute
+            val snap = runCatching { systemBridge.readFullSnapshot(dark) }.getOrNull() ?: return@runSys
             handler.post {
                 if (!running) return@post
                 state = state.copy(

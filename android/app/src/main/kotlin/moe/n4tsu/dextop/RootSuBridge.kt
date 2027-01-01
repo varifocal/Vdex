@@ -223,7 +223,7 @@ internal object RootSuBridge {
 
     /** Executes a latency-sensitive window-management script without blocking behind background QS/telemetry polls. */
     fun executeWmScript(script: String, timeoutSeconds: Long = 6L): PrivilegedAccess.CommandResult {
-        if (usePersistentChannel) {
+        if (rootGrantedCached) {
             wmChannel.execute(script, timeoutSeconds)?.let { return it }
         }
         return executeScriptOneShot(script, timeoutSeconds)

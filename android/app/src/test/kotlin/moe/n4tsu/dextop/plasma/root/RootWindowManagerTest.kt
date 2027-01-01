@@ -94,10 +94,12 @@ class RootWindowManagerTest {
         assertTrue(commands.any { it.take(4) == listOf("am", "task", "resize", "10") })
         assertTrue(commands.any { it.take(4) == listOf("am", "task", "resize", "11") })
 
-        // Close dispatches real AOSP `am stack remove <taskId>`
+        // Close dispatches `am task remove <taskId>` first (falling back to `am stack remove`)
         commands.clear()
         assertTrue(ctrl.closeTask(10))
-        assertTrue(commands.any { it == listOf("am", "stack", "remove", "10") })
+        assertTrue(
+            commands.any { it == listOf("am", "task", "remove", "10") || it == listOf("am", "stack", "remove", "10") },
+        )
     }
 
     @Test

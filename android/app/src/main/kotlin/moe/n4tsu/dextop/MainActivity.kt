@@ -216,7 +216,7 @@ open class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 31) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
             runCatching { window.setHideOverlayWindows(true) }
         }
         window.decorView.filterTouchesWhenObscured = true

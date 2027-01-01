@@ -16,6 +16,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.view.KeyEvent
+import moe.n4tsu.dextop.RootSuBridge
 
 /**
  * Reads and changes the phone's network, audio and power state for the
