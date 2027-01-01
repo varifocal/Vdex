@@ -152,6 +152,8 @@ internal class RootPlasmaShell(
     // Active drag tracking (primitive fields, zero per-move allocations).
     private var dragTaskId = -1
     private var dragStartBounds = Rect()
+    private val dragTitlebarRect = Rect()
+    private val lastHudBounds = Rect(0, 0, 1, 1)
     private var dragAccumDx = 0
     private var dragAccumDy = 0
     private var lastResizeDispatchMs = 0L
@@ -312,13 +314,17 @@ internal class RootPlasmaShell(
             val topBarState by remember { derivedStateOf { state.topBar } }
             val tokens = rememberRootPlasmaTokens(darkTheme)
             val metrics = rememberRootAdaptiveMetrics()
+            val onLauncher = remember { { togglePanel(RootPlasmaPanel.LAUNCHER) } }
+            val onNotifs = remember { { togglePanel(RootPlasmaPanel.NOTIFICATIONS) } }
+            val onQs = remember { { togglePanel(RootPlasmaPanel.QUICK_SETTINGS) } }
+            val onPower = remember { { togglePanel(RootPlasmaPanel.POWER_MENU) } }
             RootPlasmaTopBar(
                 state = topBarState,
                 tokens = tokens,
-                onToggleLauncher = { togglePanel(RootPlasmaPanel.LAUNCHER) },
-                onToggleNotifications = { togglePanel(RootPlasmaPanel.NOTIFICATIONS) },
-                onToggleQs = { togglePanel(RootPlasmaPanel.QUICK_SETTINGS) },
-                onTogglePowerMenu = { togglePanel(RootPlasmaPanel.POWER_MENU) },
+                onToggleLauncher = onLauncher,
+                onToggleNotifications = onNotifs,
+                onToggleQs = onQs,
+                onTogglePowerMenu = onPower,
                 compact = metrics.compact,
             )
         }.also { view ->
@@ -336,16 +342,21 @@ internal class RootPlasmaShell(
             val dockItems by remember { derivedStateOf { state.dockApps } }
             val launcherOpen by remember { derivedStateOf { state.launcherOpen } }
             val tokens = rememberRootPlasmaTokens(darkTheme)
+            val onLauncher = remember { { togglePanel(RootPlasmaPanel.LAUNCHER) } }
+            val onDesk = remember { { showHome(); Unit } }
+            val onAppClick = remember { { entry: RootPlasmaAppEntry -> handleDockClick(entry) } }
+            val onAppMenu = remember { { entry: RootPlasmaAppEntry -> openDockContextMenu(entry) } }
+            val onAppMid = remember { { entry: RootPlasmaAppEntry -> handleDockMiddleClick(entry) } }
             RootPlasmaDock(
                 items = dockItems,
                 launcherOpen = launcherOpen,
                 interaction = interaction,
                 tokens = tokens,
-                onToggleLauncher = { togglePanel(RootPlasmaPanel.LAUNCHER) },
-                onShowDesktop = { showHome() },
-                onAppClick = { entry -> handleDockClick(entry) },
-                onAppContextMenu = { entry -> openDockContextMenu(entry) },
-                onAppMiddleClick = { entry -> handleDockMiddleClick(entry) },
+                onToggleLauncher = onLauncher,
+                onShowDesktop = onDesk,
+                onAppClick = onAppClick,
+                onAppContextMenu = onAppMenu,
+                onAppMiddleClick = onAppMid,
             )
         }.also { view ->
             val dockTop = (height - state.dockHeightPx).coerceAtLeast(state.topBarHeightPx)
@@ -641,9 +652,10 @@ internal class RootPlasmaShell(
             updateSnapPreview(zone, work)
         }
         titlebarViews[tid]?.let { view ->
+            dragTitlebarRect.set(moved.left, moved.top, moved.right, moved.top + titlebarHeightPx)
             layer.show(
                 view,
-                Rect(moved.left, moved.top, moved.right, moved.top + titlebarHeightPx),
+                dragTitlebarRect,
                 focusable = false,
                 title = "VdexRootTitle_$tid",
             )
@@ -905,12 +917,14 @@ internal class RootPlasmaShell(
         handler.removeCallbacks(collapseHudOverlay)
         if (!needHud) {
             hudView?.let { v ->
-                layer.show(v, computeHudBounds(false, false), touchable = false, focusable = false, title = "VdexRootHud")
+                // Keep existing pill rect (non-touchable) during exit fade instead of expanding fullscreen.
+                layer.show(v, lastHudBounds, touchable = false, focusable = false, title = "VdexRootHud")
                 handler.postDelayed(collapseHudOverlay, 150L)
             }
             return
         }
         val hudBounds = computeHudBounds(hasHeadsUp, state.volumeOsd.visible)
+        lastHudBounds.set(hudBounds)
         val view = ensureWarmHudOverlay()
         if (view.visibility != android.view.View.VISIBLE) {
             view.visibility = android.view.View.VISIBLE
@@ -921,15 +935,16 @@ internal class RootPlasmaShell(
     private fun computeHudBounds(hasHeadsUp: Boolean, hasVolume: Boolean): Rect {
         return when {
             hasHeadsUp && !hasVolume -> {
-                val pillW = layer.dp(400).coerceAtMost(width)
-                val pillH = layer.dp(96).coerceAtMost(height)
+                val pillW = layer.dp(424).coerceAtMost(width)
+                val pillH = layer.dp(80).coerceAtMost(height)
                 val left = ((width - pillW) / 2).coerceAtLeast(0)
                 val top = state.topBarHeightPx + layer.dp(8)
                 Rect(left, top, left + pillW, (top + pillH).coerceAtMost(height))
             }
             hasVolume && !hasHeadsUp -> {
-                val pillW = layer.dp(96).coerceAtMost(width)
-                val pillH = layer.dp(240).coerceAtMost(height)
+                // RootVolumeOsdPill is a horizontal 240dp slider + 16dp end padding.
+                val pillW = layer.dp(272).coerceAtMost(width)
+                val pillH = layer.dp(72).coerceAtMost(height)
                 val top = ((height - pillH) / 2).coerceAtLeast(state.topBarHeightPx)
                 Rect((width - pillW).coerceAtLeast(0), top, width, (top + pillH).coerceAtMost(height))
             }
@@ -946,134 +961,183 @@ internal class RootPlasmaShell(
         return buildOverlayComposeView {
             val darkTheme by remember { derivedStateOf { state.darkTheme } }
             val hasPopup by remember { derivedStateOf { state.hasAnyPopup } }
+            val activeMenu by remember { derivedStateOf { state.contextMenu } }
+            val activePanel by remember { derivedStateOf { state.activePanel } }
             val tokens = rememberRootPlasmaTokens(darkTheme)
             val metrics = rememberRootAdaptiveMetrics()
+
+            // Hold last active panel/menu so exit transitions fade out real content instead of a blank box.
+            var lastPanel by remember { mutableStateOf(RootPlasmaPanel.NONE) }
+            var lastMenu by remember { mutableStateOf<RootPlasmaContextMenuState?>(null) }
+            if (activeMenu != null) {
+                lastMenu = activeMenu
+                lastPanel = RootPlasmaPanel.NONE
+            } else if (activePanel != RootPlasmaPanel.NONE) {
+                lastPanel = activePanel
+                lastMenu = null
+            }
+
+            val onDismiss = remember { { dismissPopups() } }
+            val onExit = remember { { dismissPopups(); host.stopSession() } }
+            val onOpenLauncher = remember { { togglePanel(RootPlasmaPanel.LAUNCHER) } }
+            val onOpenPower = remember { { togglePanel(RootPlasmaPanel.POWER_MENU) } }
+
             AnimatedVisibility(
                 visible = hasPopup,
-                enter = fadeIn(tween(170, easing = AospEasings.EmphasizedDecelerate)) +
-                    scaleIn(initialScale = 0.94f, animationSpec = AospMotion.spatialExpressive()),
+                enter = fadeIn(tween(160, easing = AospEasings.EmphasizedDecelerate)) +
+                    scaleIn(initialScale = 0.95f, animationSpec = AospMotion.spatialExpressive()),
                 exit = fadeOut(tween(115, easing = AospEasings.EmphasizedAccelerate)) +
                     scaleOut(targetScale = 0.97f, animationSpec = tween(115, easing = AospEasings.EmphasizedAccelerate)),
             ) {
-            val menu = state.contextMenu
-            if (menu != null) {
-                RootPlasmaContextMenuSheet(
-                    menu = menu,
-                    tokens = tokens,
-                    onDismiss = { dismissPopups() },
-                    onOpenOrFocus = { handleContextMenuAction("open") },
-                    onTogglePin = { handleContextMenuAction("pin") },
-                    onSnapLeft = { handleContextMenuAction("snap_left") },
-                    onSnapRight = { handleContextMenuAction("snap_right") },
-                    onCloseTask = { handleContextMenuAction("close") },
-                    onOpenLauncher = { togglePanel(RootPlasmaPanel.LAUNCHER) },
-                    onOpenPowerMenu = { togglePanel(RootPlasmaPanel.POWER_MENU) },
-                    onExitSession = {
-                        dismissPopups()
-                        host.stopSession()
-                    },
-                )
-            } else {
-                when (state.activePanel) {
-                    RootPlasmaPanel.NONE -> Unit
-                    RootPlasmaPanel.LAUNCHER -> RootPlasmaLauncherSheet(
-                        apps = state.allApps,
-                        query = state.launcherQuery,
-                        runningOnly = state.launcherFilterRunningOnly,
+                val menu = activeMenu ?: lastMenu
+                val panel = if (activePanel != RootPlasmaPanel.NONE) activePanel else lastPanel
+                if (menu != null) {
+                    RootPlasmaContextMenuSheet(
+                        menu = menu,
                         tokens = tokens,
-                        metrics = metrics,
-                        onQueryChange = { q -> state = state.copy(launcherQuery = q) },
-                        onFilterChange = { f -> state = state.copy(launcherFilterRunningOnly = f) },
-                        onLaunch = { entry ->
-                            dismissPopups()
-                            handleDockClick(entry)
-                        },
-                        onPinToggle = { entry -> togglePinPackage(entry.packageName) },
-                        onDismiss = { dismissPopups() },
+                        onDismiss = onDismiss,
+                        onOpenOrFocus = remember { { handleContextMenuAction("open") } },
+                        onTogglePin = remember { { handleContextMenuAction("pin") } },
+                        onSnapLeft = remember { { handleContextMenuAction("snap_left") } },
+                        onSnapRight = remember { { handleContextMenuAction("snap_right") } },
+                        onCloseTask = remember { { handleContextMenuAction("close") } },
+                        onOpenLauncher = onOpenLauncher,
+                        onOpenPowerMenu = onOpenPower,
+                        onExitSession = onExit,
                     )
-                    RootPlasmaPanel.QUICK_SETTINGS -> RootPlasmaQsPanel(
-                        topBar = state.topBar,
-                        qs = state.qs,
-                        tokens = tokens,
-                        metrics = metrics,
-                        onToggleTile = { tile ->
-                            if (tile.id == "dark_theme") {
-                                state = state.copy(darkTheme = !state.darkTheme)
-                            }
-                            runSys {
-                                systemBridge.toggleTile(tile)
-                                refreshSystemSnapshotAsync()
-                            }
-                        },
-                        onBrightnessChange = { lvl ->
-                            state = state.copy(qs = state.qs.copy(brightness = lvl))
-                            runSys { systemBridge.setBrightness(lvl) }
-                        },
-                        onVolumeChange = { stream, lvl ->
-                            val cur = state.qs
-                            val nextQs = when (stream) {
-                                AudioManager.STREAM_RING -> cur.copy(ringVolume = lvl)
-                                AudioManager.STREAM_ALARM -> cur.copy(alarmVolume = lvl)
-                                else -> cur.copy(mediaVolume = lvl)
-                            }
-                            state = state.copy(qs = nextQs)
-                            runSys { systemBridge.setVolume(stream, lvl) }
-                        },
-                        onMediaKey = { code -> runSys { systemBridge.sendMediaKey(code) } },
-                        onScreenshot = {
-                            dismissPopups()
-                            runSys { systemBridge.takeScreenshot(displayId) }
-                        },
-                        onToggleRecord = {
-                            runSys {
-                                systemBridge.toggleScreenRecord()
-                                refreshSystemSnapshotAsync()
-                            }
-                        },
-                        onOpenPowerMenu = { togglePanel(RootPlasmaPanel.POWER_MENU) },
-                        onExitSession = {
-                            dismissPopups()
-                            host.stopSession()
-                        },
-                        onDismiss = { dismissPopups() },
-                    )
-                    RootPlasmaPanel.NOTIFICATIONS -> RootNotificationPanel(
-                        notifications = state.notifications,
-                        tokens = tokens,
-                        metrics = metrics,
-                        onDismissItem = { key ->
-                            runSys { systemBridge.dismissNotification(key) }
-                            refreshNotifications()
-                        },
-                        onClearAll = {
-                            runSys { systemBridge.clearAllNotifications() }
-                            refreshNotifications()
-                        },
-                        onDismissPanel = { dismissPopups() },
-                    )
-                    RootPlasmaPanel.POWER_MENU -> RootPowerMenuSheet(
-                        tokens = tokens,
-                        metrics = metrics,
-                        onSoftExit = {
-                            dismissPopups()
-                            host.stopSession()
-                        },
-                        onLockScreen = {
-                            dismissPopups()
-                            runSys { systemBridge.lockScreen() }
-                        },
-                        onScreenshot = {
-                            dismissPopups()
-                            runSys { systemBridge.takeScreenshot(displayId) }
-                        },
-                        onReboot = { recovery ->
-                            dismissPopups()
-                            runSys { systemBridge.rebootDevice(recovery) }
-                        },
-                        onDismiss = { dismissPopups() },
-                    )
+                } else {
+                    when (panel) {
+                        RootPlasmaPanel.NONE -> Unit
+                        RootPlasmaPanel.LAUNCHER -> {
+                            val apps by remember { derivedStateOf { state.allApps } }
+                            val query by remember { derivedStateOf { state.launcherQuery } }
+                            val runningOnly by remember { derivedStateOf { state.launcherFilterRunningOnly } }
+                            RootPlasmaLauncherSheet(
+                                apps = apps,
+                                query = query,
+                                runningOnly = runningOnly,
+                                tokens = tokens,
+                                metrics = metrics,
+                                onQueryChange = remember { { q: String -> state = state.copy(launcherQuery = q) } },
+                                onFilterChange = remember { { f: Boolean -> state = state.copy(launcherFilterRunningOnly = f) } },
+                                onLaunch = remember {
+                                    { entry: RootPlasmaAppEntry ->
+                                        dismissPopups()
+                                        handleDockClick(entry)
+                                    }
+                                },
+                                onPinToggle = remember { { entry: RootPlasmaAppEntry -> togglePinPackage(entry.packageName) } },
+                                onDismiss = onDismiss,
+                            )
+                        }
+                        RootPlasmaPanel.QUICK_SETTINGS -> {
+                            val topBarState by remember { derivedStateOf { state.topBar } }
+                            val qsState by remember { derivedStateOf { state.qs } }
+                            RootPlasmaQsPanel(
+                                topBar = topBarState,
+                                qs = qsState,
+                                tokens = tokens,
+                                metrics = metrics,
+                                onToggleTile = remember {
+                                    { tile: RootQsTileState ->
+                                        if (tile.id == "dark_theme") {
+                                            state = state.copy(darkTheme = !state.darkTheme)
+                                        }
+                                        runSys {
+                                            systemBridge.toggleTile(tile)
+                                            refreshSystemSnapshotAsync()
+                                        }
+                                    }
+                                },
+                                onBrightnessChange = remember {
+                                    { lvl: Float ->
+                                        state = state.copy(qs = state.qs.copy(brightness = lvl))
+                                        runSys { systemBridge.setBrightness(lvl) }
+                                    }
+                                },
+                                onVolumeChange = remember {
+                                    { stream: Int, lvl: Float ->
+                                        val cur = state.qs
+                                        val nextQs = when (stream) {
+                                            AudioManager.STREAM_RING -> cur.copy(ringVolume = lvl)
+                                            AudioManager.STREAM_ALARM -> cur.copy(alarmVolume = lvl)
+                                            else -> cur.copy(mediaVolume = lvl)
+                                        }
+                                        state = state.copy(qs = nextQs)
+                                        runSys { systemBridge.setVolume(stream, lvl) }
+                                    }
+                                },
+                                onMediaKey = remember { { code: Int -> runSys { systemBridge.sendMediaKey(code) } } },
+                                onScreenshot = remember {
+                                    {
+                                        dismissPopups()
+                                        runSys { systemBridge.takeScreenshot(displayId) }
+                                    }
+                                },
+                                onToggleRecord = remember {
+                                    {
+                                        runSys {
+                                            systemBridge.toggleScreenRecord()
+                                            refreshSystemSnapshotAsync()
+                                        }
+                                    }
+                                },
+                                onOpenPowerMenu = onOpenPower,
+                                onExitSession = onExit,
+                                onDismiss = onDismiss,
+                            )
+                        }
+                        RootPlasmaPanel.NOTIFICATIONS -> {
+                            val notifications by remember { derivedStateOf { state.notifications } }
+                            RootNotificationPanel(
+                                notifications = notifications,
+                                tokens = tokens,
+                                metrics = metrics,
+                                onDismissItem = remember {
+                                    { key: String ->
+                                        runSys {
+                                            systemBridge.dismissNotification(key)
+                                            refreshNotifications()
+                                        }
+                                    }
+                                },
+                                onClearAll = remember {
+                                    {
+                                        runSys {
+                                            systemBridge.clearAllNotifications()
+                                            refreshNotifications()
+                                        }
+                                    }
+                                },
+                                onDismissPanel = onDismiss,
+                            )
+                        }
+                        RootPlasmaPanel.POWER_MENU -> RootPowerMenuSheet(
+                            tokens = tokens,
+                            metrics = metrics,
+                            onSoftExit = onExit,
+                            onLockScreen = remember {
+                                {
+                                    dismissPopups()
+                                    runSys { systemBridge.lockScreen() }
+                                }
+                            },
+                            onScreenshot = remember {
+                                {
+                                    dismissPopups()
+                                    runSys { systemBridge.takeScreenshot(displayId) }
+                                }
+                            },
+                            onReboot = remember {
+                                { recovery: Boolean ->
+                                    dismissPopups()
+                                    runSys { systemBridge.rebootDevice(recovery) }
+                                }
+                            },
+                            onDismiss = onDismiss,
+                        )
+                    }
                 }
-            }
             }
         }.also { view ->
             popupView = view
@@ -1162,6 +1226,8 @@ internal class RootPlasmaShell(
     private fun loadAppsAsync() {
         runWm {
             val apps = windowController.loadLaunchableApps()
+            // Prewarm dock and initial launcher icons off the main thread so first open has zero pop-in.
+            RootAppIconCache.prewarm(displayContext, apps.take(24).map { it.packageName })
             handler.post {
                 if (!running) return@post
                 if (pinnedPackages.isEmpty()) {

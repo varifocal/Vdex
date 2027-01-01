@@ -365,7 +365,7 @@ private fun QsTilePill(
         animationSpec = AospMotion.spatialFast(),
         label = "qs_tile_radius",
     )
-    val tileShape = RoundedCornerShape(cornerRadius)
+    val tileShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val iconTint = if (tile.active) tokens.accent else tokens.textSecondary
     Row(
         modifier = modifier
@@ -663,7 +663,6 @@ internal fun RootHeadsUpPill(
 ) {
     Row(
         modifier = modifier
-            .padding(top = 44.dp)
             .widthIn(min = 240.dp, max = 420.dp)
             .clip(TilePillShape)
             .background(tokens.sheetBg)
@@ -714,6 +713,8 @@ internal fun RootVolumeOsdPill(
     modifier: Modifier = Modifier,
 ) {
     if (!osd.visible) return
+    var localLevel by remember(osd.level) { mutableStateOf(osd.level) }
+    val lastDispatchMs = remember { longArrayOf(0L) }
     Row(
         modifier = modifier
             .padding(end = 16.dp)
@@ -733,8 +734,19 @@ internal fun RootVolumeOsdPill(
             modifier = Modifier.width(46.dp),
         )
         Slider(
-            value = osd.level,
-            onValueChange = onChange,
+            value = localLevel,
+            onValueChange = { next ->
+                localLevel = next
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastDispatchMs[0] >= 75L) {
+                    lastDispatchMs[0] = now
+                    onChange(next)
+                }
+            },
+            onValueChangeFinished = {
+                lastDispatchMs[0] = android.os.SystemClock.uptimeMillis()
+                onChange(localLevel)
+            },
             colors = SliderDefaults.colors(
                 thumbColor = tokens.accent,
                 activeTrackColor = tokens.accent,
@@ -743,7 +755,7 @@ internal fun RootVolumeOsdPill(
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = "${(osd.level * 100f).roundToInt()}%",
+            text = "${(localLevel * 100f).roundToInt()}%",
             color = tokens.textSecondary,
             fontSize = 11.sp,
             modifier = Modifier.width(34.dp),

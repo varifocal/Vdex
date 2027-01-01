@@ -127,10 +127,13 @@ class RootPlasmaActivity : ComponentActivity() {
         val lightTheme = intent?.getBooleanExtra(EXTRA_LIGHT_THEME, false) ?: false
         val initialPanel = parseInitialPanel(intent?.getStringExtra(EXTRA_INITIAL_PANEL))
 
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
+        if (!backdropOnly && android.os.Build.VERSION.SDK_INT >= 31) {
             runCatching { window.setHideOverlayWindows(true) }
         }
-        window.decorView.filterTouchesWhenObscured = true
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFF0E131D.toInt()))
+        if (!backdropOnly) {
+            window.decorView.filterTouchesWhenObscured = true
+        }
         SystemUiCuller.applyImmersiveChrome(window)
         VdexNativeBridge.tuneRenderThread()
         VdexNativeBridge.resetFrameStats()

@@ -120,7 +120,12 @@ internal fun RootWindowTitlebar(
                                 PointerType.Stylus, PointerType.Eraser -> PlasmaInputRouter.TOOL_STYLUS
                                 else -> PlasmaInputRouter.TOOL_TOUCH
                             }
-                            if (event.type == PointerEventType.Press) {
+                            // Refresh window origin on every Press/Move/Release because moving the
+                            // overlay window under the pointer shifts window-local target.position.
+                            if (event.type == PointerEventType.Press ||
+                                event.type == PointerEventType.Move ||
+                                event.type == PointerEventType.Release
+                            ) {
                                 hostView.getLocationOnScreen(screenLoc)
                             }
                             val screenX = screenLoc[0] + target.position.x
@@ -199,6 +204,10 @@ internal fun RootWindowTitlebar(
                                         }
                                     }
                                 }
+
+                                PointerEventType.Enter,
+                                PointerEventType.Exit,
+                                PointerEventType.Scroll -> Unit
 
                                 else -> {
                                     activePointerId = -1L

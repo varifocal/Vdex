@@ -34,6 +34,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
@@ -70,11 +71,20 @@ private val DockItemShape = RoundedCornerShape(16.dp)
 private val SheetShape = RoundedCornerShape(26.dp)
 private val SearchBarShape = RoundedCornerShape(18.dp)
 
-private object RootAppIconCache {
+internal object RootAppIconCache {
+    private const val MAX_ENTRIES = 128
     private val cache = ConcurrentHashMap<String, Drawable>()
     private val missing = ConcurrentHashMap<String, Boolean>()
 
     fun peek(packageName: String): Drawable? = cache[packageName]
+
+    fun prewarm(context: Context, packages: List<String>) {
+        val appCtx = context.applicationContext
+        for (pkg in packages) {
+            if (cache.size >= MAX_ENTRIES) break
+            load(appCtx, pkg)
+        }
+    }
 
     fun load(context: Context, packageName: String): Drawable? {
         cache[packageName]?.let { return it }
@@ -83,8 +93,10 @@ private object RootAppIconCache {
             context.packageManager.getApplicationIcon(packageName)
         }.getOrNull()
         if (drawable != null) {
-            cache[packageName] = drawable
-        } else {
+            if (cache.size < MAX_ENTRIES) {
+                cache[packageName] = drawable
+            }
+        } else if (missing.size < MAX_ENTRIES) {
             missing[packageName] = true
         }
         return drawable
@@ -364,6 +376,13 @@ internal fun RootPlasmaDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val isAppsHovered = remember(interaction) { { interaction.hoveredDockIndex == -2 } }
+            val onAppsHover = remember(interaction) {
+                { hovered: Boolean ->
+                    interaction.hoveredDockIndex =
+                        if (hovered) -2 else if (interaction.hoveredDockIndex == -2) -1 else interaction.hoveredDockIndex
+                }
+            }
             DockButton(
                 idKey = "__apps__",
                 badge = "Apps",
@@ -371,12 +390,9 @@ internal fun RootPlasmaDock(
                 packageName = null,
                 active = launcherOpen,
                 running = false,
-                hovered = interaction.hoveredDockIndex == -2,
+                hoveredProvider = isAppsHovered,
                 tokens = tokens,
-                onHoverChanged = { hovered ->
-                    interaction.hoveredDockIndex =
-                        if (hovered) -2 else if (interaction.hoveredDockIndex == -2) -1 else interaction.hoveredDockIndex
-                },
+                onHoverChanged = onAppsHover,
                 onPrimaryClick = onToggleLauncher,
                 onContextMenu = onToggleLauncher,
                 onMiddleClick = {},
@@ -384,9 +400,10 @@ internal fun RootPlasmaDock(
 
             items.forEachIndexed { index, entry ->
                 key(entry.packageName) {
-                    val onClickEntry = remember(entry) { { onAppClick(entry) } }
-                    val onMenuEntry = remember(entry) { { onAppContextMenu(entry) } }
-                    val onMiddleEntry = remember(entry) { { onAppMiddleClick(entry) } }
+                    val onClickEntry = remember(entry, onAppClick) { { onAppClick(entry) } }
+                    val onMenuEntry = remember(entry, onAppContextMenu) { { onAppContextMenu(entry) } }
+                    val onMiddleEntry = remember(entry, onAppMiddleClick) { { onAppMiddleClick(entry) } }
+                    val isEntryHovered = remember(index, interaction) { { interaction.hoveredDockIndex == index } }
                     val onHoverEntry = remember(index, interaction) {
                         { hovered: Boolean ->
                             interaction.hoveredDockIndex =
@@ -400,7 +417,7 @@ internal fun RootPlasmaDock(
                         packageName = entry.packageName,
                         active = entry.focused,
                         running = entry.runningTaskId >= 0,
-                        hovered = interaction.hoveredDockIndex == index,
+                        hoveredProvider = isEntryHovered,
                         tokens = tokens,
                         onHoverChanged = onHoverEntry,
                         onPrimaryClick = onClickEntry,
@@ -410,6 +427,13 @@ internal fun RootPlasmaDock(
                 }
             }
 
+            val isDeskHovered = remember(interaction) { { interaction.hoveredDockIndex == -3 } }
+            val onDeskHover = remember(interaction) {
+                { hovered: Boolean ->
+                    interaction.hoveredDockIndex =
+                        if (hovered) -3 else if (interaction.hoveredDockIndex == -3) -1 else interaction.hoveredDockIndex
+                }
+            }
             DockButton(
                 idKey = "__show_desktop__",
                 badge = "Desk",
@@ -417,12 +441,9 @@ internal fun RootPlasmaDock(
                 packageName = null,
                 active = false,
                 running = false,
-                hovered = interaction.hoveredDockIndex == -3,
+                hoveredProvider = isDeskHovered,
                 tokens = tokens,
-                onHoverChanged = { hovered ->
-                    interaction.hoveredDockIndex =
-                        if (hovered) -3 else if (interaction.hoveredDockIndex == -3) -1 else interaction.hoveredDockIndex
-                },
+                onHoverChanged = onDeskHover,
                 onPrimaryClick = onShowDesktop,
                 onContextMenu = onShowDesktop,
                 onMiddleClick = {},
@@ -439,7 +460,7 @@ private fun DockButton(
     packageName: String?,
     active: Boolean,
     running: Boolean,
-    hovered: Boolean,
+    hoveredProvider: () -> Boolean,
     tokens: RootPlasmaTokens,
     onHoverChanged: (Boolean) -> Unit,
     onPrimaryClick: () -> Unit,
@@ -447,6 +468,7 @@ private fun DockButton(
     onMiddleClick: () -> Unit,
 ) {
     val iconDrawable = rememberAppIconDrawable(packageName)
+    val hovered by remember(hoveredProvider) { derivedStateOf(hoveredProvider) }
     val scale by animateFloatAsState(
         targetValue = if (hovered) 1.12f else 1f,
         animationSpec = AospMotion.spatialFast(),
@@ -522,7 +544,8 @@ private fun DockButton(
                     )
                 }
             }
-            if (symbolName != null || active || hovered) {
+            // Keep dock width stable on mouse hover (scale-only GPU feedback avoids neighbor shift loops).
+            if (symbolName != null || active) {
                 Text(
                     text = badge,
                     color = tokens.textPrimary,
@@ -943,7 +966,9 @@ internal fun RootPlasmaDesktopHost(
                     headsUp = hu,
                     tokens = tokens,
                     onDismiss = onDismissHeadsUp,
-                    modifier = Modifier.align(Alignment.TopCenter),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 44.dp),
                 )
             }
 
