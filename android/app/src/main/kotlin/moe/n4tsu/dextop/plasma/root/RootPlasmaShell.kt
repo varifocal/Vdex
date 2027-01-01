@@ -17,6 +17,12 @@ import android.text.format.DateFormat
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.derivedStateOf
@@ -42,7 +48,10 @@ import moe.n4tsu.dextop.plasma.DesktopShell
 import moe.n4tsu.dextop.plasma.DextopNotification
 import moe.n4tsu.dextop.plasma.NotificationCenter
 import moe.n4tsu.dextop.plasma.OverlayLayer
+import moe.n4tsu.dextop.plasma.AospEasings
+import moe.n4tsu.dextop.plasma.AospMotion
 import moe.n4tsu.dextop.plasma.SystemUiCuller
+import moe.n4tsu.dextop.plasma.VdexAssetCache
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -182,6 +191,22 @@ internal class RootPlasmaShell(
         if (state.headsUp != null) {
             state = state.copy(headsUp = null)
             syncHudOverlay()
+        }
+    }
+    private val collapsePopupOverlay = Runnable {
+        if (!state.hasAnyPopup) {
+            popupView?.let { v ->
+                v.visibility = android.view.View.GONE
+                layer.show(v, Rect(0, 0, 1, 1), touchable = false, focusable = false, title = "VdexRootPopup")
+            }
+        }
+    }
+    private val collapseHudOverlay = Runnable {
+        if (state.headsUp == null && !state.volumeOsd.visible) {
+            hudView?.let { v ->
+                v.visibility = android.view.View.GONE
+                layer.show(v, Rect(0, 0, 1, 1), touchable = false, focusable = false, title = "VdexRootHud")
+            }
         }
     }
 
@@ -341,6 +366,13 @@ internal class RootPlasmaShell(
             host.log("RootPlasmaShell ITaskStackListener registered=$registered")
         }
 
+        ensureWarmPopupOverlay()
+        ensureWarmHudOverlay()
+        runSys {
+            if (!VdexAssetCache.isCompiledFor(width, height, densityDpi)) {
+                VdexAssetCache.precompileAllBlocking(displayContext, width, height, densityDpi)
+            }
+        }
         refreshTopBarSystemState()
         refreshNotifications()
         refreshSystemSnapshotAsync()
@@ -441,8 +473,10 @@ internal class RootPlasmaShell(
             val dockTop = (height - state.dockHeightPx).coerceAtLeast(state.topBarHeightPx)
             layer.show(it, Rect(0, dockTop, width, height), focusable = false, title = "VdexRootDock")
         }
-        popupView?.let { layer.show(it, Rect(0, 0, width, height), focusable = true, watchOutside = true, title = "VdexRootPopup", secure = true) }
-        if (hudView != null) syncHudOverlay()
+        if (state.hasAnyPopup) {
+            popupView?.let { layer.show(it, Rect(0, 0, width, height), touchable = true, focusable = true, watchOutside = true, title = "VdexRootPopup", secure = true) }
+        }
+        if (state.headsUp != null || state.volumeOsd.visible) syncHudOverlay()
         val newWork = currentWorkArea()
         val currentWins = state.windows
         runWm {
@@ -812,38 +846,41 @@ internal class RootPlasmaShell(
         syncPopupOverlay()
     }
 
-    private fun syncHudOverlay() {
-        val needHud = state.headsUp != null || state.volumeOsd.visible
-        if (!needHud) {
-            hudView?.let { hideAndDispose(it) }
-            hudView = null
-            return
-        }
-        val hasHeadsUp = state.headsUp != null
-        val hudBounds = computeHudBounds(hasHeadsUp, state.volumeOsd.visible)
-        val existingHud = hudView
-        if (existingHud != null) {
-            layer.show(existingHud, hudBounds, focusable = false, title = "VdexRootHud", secure = hasHeadsUp)
-            return
-        }
-        hudView = buildOverlayComposeView {
+    private fun ensureWarmHudOverlay(): ComposeView {
+        hudView?.let { return it }
+        return buildOverlayComposeView {
             val darkTheme by remember { derivedStateOf { state.darkTheme } }
             val headsUp by remember { derivedStateOf { state.headsUp } }
             val volumeOsd by remember { derivedStateOf { state.volumeOsd } }
             val tokens = rememberRootPlasmaTokens(darkTheme)
             Box(modifier = Modifier.fillMaxSize()) {
-                headsUp?.let { hu ->
-                    RootHeadsUpPill(
-                        headsUp = hu,
-                        tokens = tokens,
-                        onDismiss = {
-                            state = state.copy(headsUp = null)
-                            syncHudOverlay()
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter),
-                    )
+                AnimatedVisibility(
+                    visible = headsUp != null,
+                    enter = fadeIn(tween(150, easing = AospEasings.EmphasizedDecelerate)) +
+                        scaleIn(initialScale = 0.94f, animationSpec = AospMotion.spatialFast()),
+                    exit = fadeOut(tween(110, easing = AospEasings.EmphasizedAccelerate)) +
+                        scaleOut(targetScale = 0.96f, animationSpec = tween(110, easing = AospEasings.EmphasizedAccelerate)),
+                    modifier = Modifier.align(Alignment.TopCenter),
+                ) {
+                    headsUp?.let { hu ->
+                        RootHeadsUpPill(
+                            headsUp = hu,
+                            tokens = tokens,
+                            onDismiss = {
+                                state = state.copy(headsUp = null)
+                                syncHudOverlay()
+                            },
+                        )
+                    }
                 }
-                if (volumeOsd.visible) {
+                AnimatedVisibility(
+                    visible = volumeOsd.visible,
+                    enter = fadeIn(tween(140, easing = AospEasings.EmphasizedDecelerate)) +
+                        scaleIn(initialScale = 0.92f, animationSpec = AospMotion.spatialFast()),
+                    exit = fadeOut(tween(100, easing = AospEasings.EmphasizedAccelerate)) +
+                        scaleOut(targetScale = 0.95f, animationSpec = tween(100, easing = AospEasings.EmphasizedAccelerate)),
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                ) {
                     RootVolumeOsdPill(
                         osd = volumeOsd,
                         tokens = tokens,
@@ -851,14 +888,34 @@ internal class RootPlasmaShell(
                             state = state.copy(volumeOsd = state.volumeOsd.copy(level = lvl))
                             runSys { systemBridge.setVolume(AudioManager.STREAM_MUSIC, lvl) }
                         },
-                        modifier = Modifier.align(Alignment.CenterEnd),
                     )
                 }
             }
         }.also { view ->
-            layer.show(view, hudBounds, focusable = false, title = "VdexRootHud", secure = hasHeadsUp)
+            hudView = view
+            view.visibility = android.view.View.GONE
+            layer.show(view, Rect(0, 0, 1, 1), touchable = false, focusable = false, title = "VdexRootHud")
             SystemUiCuller.applyImmersiveChrome(view)
         }
+    }
+
+    private fun syncHudOverlay() {
+        val hasHeadsUp = state.headsUp != null
+        val needHud = hasHeadsUp || state.volumeOsd.visible
+        handler.removeCallbacks(collapseHudOverlay)
+        if (!needHud) {
+            hudView?.let { v ->
+                layer.show(v, computeHudBounds(false, false), touchable = false, focusable = false, title = "VdexRootHud")
+                handler.postDelayed(collapseHudOverlay, 150L)
+            }
+            return
+        }
+        val hudBounds = computeHudBounds(hasHeadsUp, state.volumeOsd.visible)
+        val view = ensureWarmHudOverlay()
+        if (view.visibility != android.view.View.VISIBLE) {
+            view.visibility = android.view.View.VISIBLE
+        }
+        layer.show(view, hudBounds, touchable = true, focusable = false, title = "VdexRootHud", secure = hasHeadsUp)
     }
 
     private fun computeHudBounds(hasHeadsUp: Boolean, hasVolume: Boolean): Rect {
@@ -884,16 +941,20 @@ internal class RootPlasmaShell(
         }
     }
 
-    private fun syncPopupOverlay() {
-        if (!state.hasAnyPopup) {
-            popupView?.let { hideAndDispose(it) }
-            popupView = null
-            return
-        }
-        if (popupView != null) return
-        popupView = buildOverlayComposeView {
-            val tokens = rememberRootPlasmaTokens(state.darkTheme)
+    private fun ensureWarmPopupOverlay(): ComposeView {
+        popupView?.let { return it }
+        return buildOverlayComposeView {
+            val darkTheme by remember { derivedStateOf { state.darkTheme } }
+            val hasPopup by remember { derivedStateOf { state.hasAnyPopup } }
+            val tokens = rememberRootPlasmaTokens(darkTheme)
             val metrics = rememberRootAdaptiveMetrics()
+            AnimatedVisibility(
+                visible = hasPopup,
+                enter = fadeIn(tween(170, easing = AospEasings.EmphasizedDecelerate)) +
+                    scaleIn(initialScale = 0.94f, animationSpec = AospMotion.spatialExpressive()),
+                exit = fadeOut(tween(115, easing = AospEasings.EmphasizedAccelerate)) +
+                    scaleOut(targetScale = 0.97f, animationSpec = tween(115, easing = AospEasings.EmphasizedAccelerate)),
+            ) {
             val menu = state.contextMenu
             if (menu != null) {
                 RootPlasmaContextMenuSheet(
@@ -1013,17 +1074,37 @@ internal class RootPlasmaShell(
                     )
                 }
             }
+            }
         }.also { view ->
-            layer.show(
-                view,
-                Rect(0, 0, width, height),
-                focusable = true,
-                watchOutside = true,
-                title = "VdexRootPopup",
-                secure = true,
-            )
+            popupView = view
+            view.visibility = android.view.View.GONE
+            layer.show(view, Rect(0, 0, 1, 1), touchable = false, focusable = false, title = "VdexRootPopup")
             SystemUiCuller.applyImmersiveChrome(view)
         }
+    }
+
+    private fun syncPopupOverlay() {
+        handler.removeCallbacks(collapsePopupOverlay)
+        if (!state.hasAnyPopup) {
+            popupView?.let { v ->
+                layer.show(v, Rect(0, 0, width, height), touchable = false, focusable = false, title = "VdexRootPopup", secure = true)
+                handler.postDelayed(collapsePopupOverlay, 160L)
+            }
+            return
+        }
+        val view = ensureWarmPopupOverlay()
+        if (view.visibility != android.view.View.VISIBLE) {
+            view.visibility = android.view.View.VISIBLE
+        }
+        layer.show(
+            view,
+            Rect(0, 0, width, height),
+            touchable = true,
+            focusable = true,
+            watchOutside = true,
+            title = "VdexRootPopup",
+            secure = true,
+        )
     }
 
     private fun handleDockClick(entry: RootPlasmaAppEntry) {
