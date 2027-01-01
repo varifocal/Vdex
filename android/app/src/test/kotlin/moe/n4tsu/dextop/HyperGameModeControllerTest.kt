@@ -65,10 +65,13 @@ class HyperGameModeControllerTest {
         val hw = HyperPowerProfiles.parseProbeOutput(
             output = """
                 __CPU__
-                /sys/devices/system/cpu/cpufreq/policy0|300000|1804800|300000|1324800|walt|walt conservative powersave performance schedutil|300000 1190400 1804800
-                /sys/devices/system/cpu/cpufreq/policy6|691200|2208000|691200|1228800|walt|walt conservative powersave performance schedutil|691200 1555200 2208000
+                /sys/devices/system/cpu/cpufreq/policy0|0 1 2 3 4 5|300000|1804800|300000|1324800|walt|walt conservative powersave performance schedutil|300000 1190400 1804800|/sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_freq|1113600
+                /sys/devices/system/cpu/cpufreq/policy6|6 7|691200|2208000|691200|1228800|walt|walt conservative powersave performance schedutil|691200 1555200 2208000|/sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq|1228800
+                __MSMPERF__
+                max=0:1324800 1:1324800 2:1324800 3:1324800 4:1324800 5:1324800 6:1228800 7:1228800
+                min=0:0 1:0 2:0 3:0 4:0 5:0 6:0 7:0
                 __CORECTL__
-                /sys/devices/system/cpu/cpu0/core_ctl/enable=1
+                /sys/devices/system/cpu/cpu0/core_ctl|1|4|6
                 __GPU__
                 /sys/class/kgsl/kgsl-3d0/devfreq|msm-adreno-tz|msm-adreno-tz|266000000|840000000|266000000 650000000 840000000|/sys/class/kgsl/kgsl-3d0|0|0|0
                 __SCHED__
@@ -98,6 +101,7 @@ class HyperGameModeControllerTest {
             "saved_disable_window_blurs" to "0",
             "saved_restricted_perf" to "1,1",
             "saved_low_power" to "0",
+            "saved_sem_cpu_resp" to "0",
             "oem_global_task_bar" to "1",
             "oem_global_nav_gesture_hint" to "1",
         )
@@ -119,7 +123,16 @@ class HyperGameModeControllerTest {
         assertContains(engage, "cmd power set-fixed-performance-mode-enabled false")
         assertFalse(engage.contains("set-fixed-performance-mode-enabled true"))
         assertContains(engage, "settings put global restricted_device_performance 0,0")
+        assertContains(engage, "settings put global sem_enhanced_cpu_responsiveness 1")
+        assertContains(engage, "echo 6 > /sys/devices/system/cpu/cpu0/core_ctl/min_cpus")
         assertContains(engage, "echo 0 > /sys/devices/system/cpu/cpu0/core_ctl/enable")
+        // msm_performance cpu_max_freq MUST be unlocked BEFORE policy scaling_max_freq!
+        val msmUnlockIdx = engage.indexOf("/sys/kernel/msm_performance/parameters/cpu_max_freq")
+        val policyMaxIdx = engage.indexOf("echo 2208000 > /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
+        assertTrue(msmUnlockIdx in 0 until policyMaxIdx, "msm_performance must unlock before scaling_max_freq")
+        assertContains(engage, "0:2147483647")
+        assertContains(engage, "6:2147483647")
+        assertContains(engage, "echo 2208000 > /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq")
         assertContains(engage, "echo 85 > /dev/cpuctl/top-app/cpu.uclamp.min")
         assertContains(engage, "echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive")
         assertContains(engage, "echo 2 > /proc/sys/walt/sched_boost")
@@ -130,6 +143,15 @@ class HyperGameModeControllerTest {
         assertContains(engage, "echo performance > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
         assertContains(engage, "echo 840000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
         assertContains(engage, "echo 10 > /proc/sys/vm/swappiness")
+
+        val guard = HyperPowerProfiles.buildClampGuardScript(
+            profileId = HyperPowerProfiles.PROFILE_OVERCLOCK,
+            hw = hw,
+            targetPackage = "com.example.game",
+        )
+        assertContains(guard, "82000")
+        assertContains(guard, "/sys/kernel/msm_performance/parameters/cpu_max_freq")
+        assertContains(guard, "/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")
 
         val restore = HyperGameModeController.buildRestoreScript(
             sdkInt = 36,
@@ -144,10 +166,14 @@ class HyperGameModeControllerTest {
         )
         assertContains(restore, "am force-stop com.example.game")
         assertContains(restore, "cmd power set-fixed-performance-mode-enabled false")
+        assertContains(restore, "/sys/kernel/msm_performance/parameters/cpu_max_freq")
+        assertContains(restore, "echo 4 > /sys/devices/system/cpu/cpu0/core_ctl/min_cpus")
         assertContains(restore, "echo 1 > /sys/devices/system/cpu/cpu0/core_ctl/enable")
+        assertContains(restore, "echo 1228800 > /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq")
         assertContains(restore, "echo 1.00 > /dev/cpuctl/top-app/cpu.uclamp.min")
         assertContains(restore, "echo 0 > /proc/sys/walt/sched_boost")
         assertContains(restore, "settings put global restricted_device_performance 1,1")
+        assertContains(restore, "settings put global sem_enhanced_cpu_responsiveness 0")
         assertContains(restore, "echo walt > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
         assertContains(restore, "echo 266000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
         assertContains(restore, "echo 160 > /proc/sys/vm/swappiness")

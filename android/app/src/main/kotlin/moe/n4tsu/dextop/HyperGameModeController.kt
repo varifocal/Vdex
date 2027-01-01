@@ -165,6 +165,7 @@ internal object HyperGameModeController {
         SettingSpec("saved_nav_gesture_while_hidden", "global", "navigation_bar_gesture_while_hidden"),
         SettingSpec("saved_restricted_perf", "global", "restricted_device_performance"),
         SettingSpec("saved_low_power", "global", "low_power"),
+        SettingSpec("saved_sem_cpu_resp", "global", "sem_enhanced_cpu_responsiveness"),
         SettingSpec("saved_back_gesture_left", "secure", "back_gesture_inset_scale_left"),
         SettingSpec("saved_back_gesture_right", "secure", "back_gesture_inset_scale_right"),
         SettingSpec("saved_game_double_swipe", "secure", "game_double_swipe_enable"),
@@ -440,6 +441,26 @@ internal object HyperGameModeController {
         currentPowerProfile = profileId
         prefs(context).edit().putString(KEY_PROFILE, profileId).apply()
         return res.succeeded
+    }
+
+    /**
+     * Thermally safe periodic check run by [HyperGameOverlayService] while gaming.
+     * Re-unlocks `msm_performance` / `scaling_max_freq` / `core_ctl` if an OEM daemon
+     * (`sdhms`, `gos`, `perf2-hal`) silently re-clamped clocks while CPU temp < 82°C.
+     */
+    fun runClampGuardOnce(context: Context) {
+        if (!RootSuBridge.isSuModeActive()) return
+        val profile = currentPowerProfile
+        if (profile == HyperPowerProfiles.PROFILE_ECO) return
+        val hw = cachedHwSnapshot ?: return
+        val script = HyperPowerProfiles.buildClampGuardScript(
+            profileId = profile,
+            hw = hw,
+            targetPackage = activeTargetPackage.ifBlank { null },
+        )
+        if (script.isNotBlank()) {
+            RootSuBridge.executeScript(script, timeoutSeconds = 3L)
+        }
     }
 
     /** Drops kernel RAM caches and kills stray background processes live mid-game. */
@@ -773,6 +794,12 @@ internal object HyperGameModeController {
                 "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
                 "-n $qComp 2>/dev/null || monkey -p $qTarget -c android.intent.category.LAUNCHER 1 2>/dev/null || true",
         )
+        val msmUnlockCmd = if (hw.hasMsmPerfMax && powerProfileId != HyperPowerProfiles.PROFILE_ECO) {
+            val pairs = HyperPowerProfiles.formatMsmCpuPairs(hw) { 2_147_483_647L }
+            if (pairs.isNotEmpty()) {
+                "echo ${RootSuBridge.shellQuote(pairs)} > /sys/kernel/msm_performance/parameters/cpu_max_freq 2>/dev/null || true; "
+            } else ""
+        } else ""
         appendLine(
             "(i=0; while [ \"\$i\" -lt 30 ]; do " +
                 "_gpid=\$(pidof $qTarget 2>/dev/null | awk '{print \$1}'); " +
@@ -782,6 +809,7 @@ internal object HyperGameModeController {
                 "for _tid in /proc/\$_gpid/task/*; do _t=\${_tid##*/}; renice -n -15 -p \"\$_t\" 2>/dev/null || true; done; " +
                 "ionice -c 1 -n 0 -p \"\$_gpid\" 2>/dev/null || true; " +
                 "echo -500 > \"/proc/\$_gpid/oom_score_adj\" 2>/dev/null || true; " +
+                msmUnlockCmd +
                 "for _p in /sys/devices/system/cpu/cpufreq/policy*; do " +
                 "_mx=\$(cat \"\$_p/cpuinfo_max_freq\" 2>/dev/null || true); " +
                 "[ -n \"\$_mx\" ] && echo \"\$_mx\" > \"\$_p/scaling_max_freq\" 2>/dev/null || true; done; " +
@@ -849,6 +877,7 @@ internal object HyperGameModeController {
         appendRestoreSetting("secure", "game_double_swipe_enable", snapshot["saved_game_double_swipe"])
         appendRestoreSetting("global", "restricted_device_performance", snapshot["saved_restricted_perf"])
         appendRestoreSetting("global", "low_power", snapshot["saved_low_power"])
+        appendRestoreSetting("global", "sem_enhanced_cpu_responsiveness", snapshot["saved_sem_cpu_resp"])
         appendRestoreSetting("global", "navigationbar_hide_bar_enabled", snapshot["oem_global_navbar_hide_bar"])
         appendRestoreSetting("secure", "hide_navigationbar_enable", snapshot["oem_secure_hide_navbar_enable"])
         appendRestoreSetting("global", "task_bar", snapshot["oem_global_task_bar"])

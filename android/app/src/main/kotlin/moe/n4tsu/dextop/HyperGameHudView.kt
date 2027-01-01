@@ -57,7 +57,7 @@ internal class HyperGameHudView(
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
 
-    @Volatile private var displayLine = "-- FPS  CPU --%  GPU --%  RAM --G"
+    @Volatile private var displayLine = "-- FPS  CPU --% -.--G  GPU --%  RAM --G"
     @Volatile private var lastFps = 0
     @Volatile private var draggable = false
     @Volatile private var running = false
@@ -111,6 +111,7 @@ internal class HyperGameHudView(
         // Single batched persistent root shell read: zero forks, < 2ms total.
         val script = buildString {
             appendLine("printf '__STAT__\\n'; head -n 1 /proc/stat 2>/dev/null || true")
+            appendLine("printf '__FREQ__\\n'; cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq 2>/dev/null || true")
             appendLine("printf '__MEM__\\n'; head -n 3 /proc/meminfo 2>/dev/null || true")
             appendLine("printf '__GPU__\\n'")
             appendLine(
@@ -134,6 +135,7 @@ internal class HyperGameHudView(
         if (out.isBlank()) return
 
         var cpuPct = -1
+        var peakCpuKhz = 0L
         var memTotalKb = 0L
         var memAvailKb = 0L
         var gpuPct = -1
@@ -142,8 +144,8 @@ internal class HyperGameHudView(
 
         out.lineSequence().forEach { raw ->
             val line = raw.trim()
-            if (line == "__STAT__" || line == "__MEM__" || line == "__GPU__" ||
-                line == "__LAYER__" || line == "__LAT__"
+            if (line == "__STAT__" || line == "__FREQ__" || line == "__MEM__" ||
+                line == "__GPU__" || line == "__LAYER__" || line == "__LAT__"
             ) {
                 section = line
                 return@forEach
@@ -165,6 +167,10 @@ internal class HyperGameHudView(
                             prevCpuIdle = idle
                         }
                     }
+                }
+                "__FREQ__" -> {
+                    val khz = line.toLongOrNull() ?: 0L
+                    if (khz > peakCpuKhz) peakCpuKhz = khz
                 }
                 "__MEM__" -> {
                     if (line.startsWith("MemTotal:")) {
@@ -202,7 +208,8 @@ internal class HyperGameHudView(
         }
 
         val fpsStr = if (fps > 0) String.format("%2d FPS", fps) else "-- FPS"
-        val cpuStr = if (cpuPct >= 0) String.format("CPU %2d%%", cpuPct) else "CPU --%"
+        val clkStr = if (peakCpuKhz > 0L) String.format(" %.1fG", peakCpuKhz / 1_000_000.0) else ""
+        val cpuStr = if (cpuPct >= 0) String.format("CPU %2d%%%s", cpuPct, clkStr) else "CPU --%$clkStr"
         val gpuStr = if (gpuPct >= 0) String.format("GPU %2d%%", gpuPct) else "GPU --%"
         val ramStr = if (ramUsedGb >= 0.0) String.format("RAM %.1fG", ramUsedGb) else "RAM --G"
         val nextLine = "$fpsStr  $cpuStr  $gpuStr  $ramStr"
@@ -211,7 +218,7 @@ internal class HyperGameHudView(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val sampleW = textPaint.measureText("120 FPS  CPU 99%  GPU 99%  RAM 9.9G")
+        val sampleW = textPaint.measureText("120 FPS  CPU 99% 3.9G  GPU 99%  RAM 9.9G")
         val padH = (12f * density).roundToInt()
         val dotSpace = (14f * density).roundToInt()
         val w = (sampleW + padH * 2 + dotSpace).roundToInt()

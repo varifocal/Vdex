@@ -86,6 +86,8 @@ class HyperGameOverlayService : Service() {
 
     private var hudView: HyperGameHudView? = null
     private var hudParams: WindowManager.LayoutParams? = null
+    private var clampGuardThread: Thread? = null
+    @Volatile private var guardRunning = false
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -135,15 +137,48 @@ class HyperGameOverlayService : Service() {
         } else {
             detachHud()
         }
+        startClampGuard()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
+        stopClampGuard()
         runCatching { unregisterReceiver(receiver) }
         detachOverlay()
         detachHud()
         super.onDestroy()
+    }
+
+    private fun startClampGuard() {
+        if (guardRunning) return
+        guardRunning = true
+        clampGuardThread = Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            // Initial re-check shortly after game launch to beat OEM PowerHAL/GOS launch hooks.
+            try {
+                Thread.sleep(2500L)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            while (guardRunning) {
+                runCatching { HyperGameModeController.runClampGuardOnce(applicationContext) }
+                try {
+                    Thread.sleep(4000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "VdexHyperClampGuard").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopClampGuard() {
+        guardRunning = false
+        clampGuardThread?.interrupt()
+        clampGuardThread = null
     }
 
     private fun startMinimalForeground() {
