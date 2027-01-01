@@ -3780,7 +3780,9 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 else -> moe.n4tsu.dextop.plasma.BookShell(
                     this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
                     fullscreenAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.fullscreenApplicationDisplays,
-                    passiveShellFocus = if (rootNativeDisplay0Session) false else desktopEnvironment.passivePlasmaShellFocus,
+                    // Passive shell focus keeps Display 0's overlay FLAG_NOT_FOCUSABLE while typing in
+                    // app windows so touching the soft keyboard never steals focus and closes the IME.
+                    passiveShellFocus = if (rootNativeDisplay0Session) true else desktopEnvironment.passivePlasmaShellFocus,
                     maxRateAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.maxRateApplicationDisplays,
                     applicationOverlay = if (rootNativeDisplay0Session) false else (desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null),
                     privateAppDisplays = if (rootNativeDisplay0Session) false else desktopEnvironment.privateApplicationDisplays,
@@ -3801,6 +3803,11 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             }
         }.onSuccess {
             setSamsungTaskbarHidden(true)
+            if (rootNativeDisplay0Session) {
+                serviceMainHandler.post {
+                    runCatching { MainActivity.currentActivity()?.moveTaskToBack(true) }
+                }
+            }
             moe.n4tsu.dextop.plasma.VdexAssetCache.prewarmSymbols()
             VdexPerfBoost.engage(this, privilegedAccess, targetDisplayId)
             OperationLog.i(this, "PlasmaShell", "Dextop window manager active display=$targetDisplayId mode=${perfMode.key} reason=$reason")

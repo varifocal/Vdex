@@ -281,7 +281,15 @@ internal class V2WindowView(
             }
 
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                if (width > 0 && height > 0) texture.setDefaultBufferSize(width, height)
+                // Keep the buffer matched to the VirtualDisplay's live frame size while an expand/restore
+                // GPU animation is in flight so TextureView smoothly scales the previous frame instead of
+                // clearing to black before resizeWindowDisplay() completes.
+                if (width > 0 && height > 0 &&
+                    (window.displayWidth <= 0 || window.displayHeight <= 0 ||
+                        (width == window.displayWidth && height == window.displayHeight))
+                ) {
+                    texture.setDefaultBufferSize(width, height)
+                }
             }
 
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {

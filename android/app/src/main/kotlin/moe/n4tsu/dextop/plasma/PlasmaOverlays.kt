@@ -47,6 +47,7 @@ internal class OverlayLayer(
     }
     private val attached = HashMap<View, WindowManager.LayoutParams>()
     private val preLockFlags = HashMap<View, Int>()
+    private val preLockFormat = HashMap<View, Int>()
 
     companion object {
         private val activeLayers = java.util.concurrent.CopyOnWriteArrayList<OverlayLayer>()
@@ -82,14 +83,19 @@ internal class OverlayLayer(
         attached.forEach { (view, params) ->
             if (hidden) {
                 preLockFlags.putIfAbsent(view, params.flags)
+                preLockFormat.putIfAbsent(view, params.format)
                 params.alpha = 0f
+                params.format = PixelFormat.TRANSLUCENT
                 params.flags = params.flags or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                runCatching { view.visibility = View.INVISIBLE }
             } else {
                 params.alpha = 1f
+                params.format = preLockFormat.remove(view) ?: params.format
                 params.flags = preLockFlags.remove(view)
                     ?: (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv())
+                runCatching { view.visibility = View.VISIBLE }
             }
             runCatching { windowManager.updateViewLayout(view, params) }
         }
@@ -162,12 +168,11 @@ internal class OverlayLayer(
         watchOutside: Boolean = false,
         title: String = "Dextop Plasma",
         secure: Boolean = false,
+        opaque: Boolean = false,
     ) {
-        if (!view.filterTouchesWhenObscured) {
-            view.filterTouchesWhenObscured = true
-        }
         val targetWidth = bounds.width().coerceAtLeast(1)
         val targetHeight = bounds.height().coerceAtLeast(1)
+        val targetFormat = if (opaque) PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -182,7 +187,8 @@ internal class OverlayLayer(
             existingParams.y == bounds.top &&
             existingParams.width == targetWidth &&
             existingParams.height == targetHeight &&
-            existingParams.flags == flags
+            existingParams.flags == flags &&
+            existingParams.format == targetFormat
         ) {
             return
         }
@@ -191,7 +197,7 @@ internal class OverlayLayer(
             targetHeight,
             windowType,
             0,
-            PixelFormat.TRANSLUCENT,
+            targetFormat,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             this.title = title
@@ -206,6 +212,7 @@ internal class OverlayLayer(
         params.width = targetWidth
         params.height = targetHeight
         params.flags = flags
+        params.format = targetFormat
         // Auto is composed in the display's accessibility overlay container,
         // above Samsung's system-decoration container (including DexTaskbarWindow).
         // WindowManager's accessibility window type alone is insufficient on One UI.

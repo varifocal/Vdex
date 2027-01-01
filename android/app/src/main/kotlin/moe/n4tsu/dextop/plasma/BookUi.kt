@@ -2645,7 +2645,14 @@ internal class BookUi(
             launcherQuery = ""
             launcherSelectedIndex = -1
             launcherPinned = BookStore.launcherPinned(context)
-            runCatching { focusRequester.requestFocus() }
+            // Only auto-focus the search box when a hardware keyboard is attached; on touch-only
+            // tablets auto-focus pops up the IME and fights with tapping apps in the grid.
+            val cfg = context.resources.configuration
+            val hasHardKeyboard = cfg.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS &&
+                cfg.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+            if (hasHardKeyboard) {
+                runCatching { focusRequester.requestFocus() }
+            }
         }
         val gridState = rememberLazyGridState()
         val calcResult = remember(query) { if (query.isNotBlank()) PlasmaSearch.calculate(query) else null }
@@ -3399,25 +3406,39 @@ internal class BookUi(
                     return@awaitEachGesture
                 }
                 val mouse = down.type == PointerType.Mouse
+                // Capture consumption BEFORE parent Surface.blockPointer() runs on PointerEventPass.Final
+                // and marks down consumed (which previously blocked all touch taps inside Launcher!).
+                val downConsumedAtMain = down.isConsumed
                 var lifted = false
                 if (holdFirst || !mouse) {
-                    val touchSlop = if (!mouse) viewConfiguration.touchSlop * 0.75f else viewConfiguration.touchSlop
+                    val touchSlop = viewConfiguration.touchSlop
                     var releasedUnconsumed = false
+                    var releaseChange: androidx.compose.ui.input.pointer.PointerInputChange? = null
                     val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                         while (true) {
                             val e = awaitPointerEvent(pass)
                             val c = e.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
-                            if (c.isConsumed) return@withTimeoutOrNull false
                             if (!c.pressed) {
-                                releasedUnconsumed = true
-                                return@withTimeoutOrNull true
+                                if (!c.isConsumed) {
+                                    releasedUnconsumed = true
+                                    releaseChange = c
+                                    return@withTimeoutOrNull true
+                                }
+                                return@withTimeoutOrNull false
                             }
+                            if (c.isConsumed) return@withTimeoutOrNull false
                             if ((c.position - down.position).getDistance() > touchSlop) return@withTimeoutOrNull false
                         }
                         @Suppress("UNREACHABLE_CODE") false
                     }
                     when (released) {
-                        true -> { if (!initialPass && releasedUnconsumed && !down.isConsumed) { down.consume(); tap?.invoke() }; return@awaitEachGesture }
+                        true -> {
+                            if (!initialPass && releasedUnconsumed && !downConsumedAtMain) {
+                                releaseChange?.consume()
+                                tap?.invoke()
+                            }
+                            return@awaitEachGesture
+                        }
                         false -> return@awaitEachGesture
                         null -> {
                             lifted = true

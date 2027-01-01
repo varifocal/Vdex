@@ -813,7 +813,7 @@ internal abstract class CompositedWindowShell(
         if (newWidth == width && newHeight == height) return
         width = newWidth
         height = newHeight
-        layer.show(root, Rect(0, 0, width, height), focusable = shellFocusable, title = shellTitle)
+        layer.show(root, Rect(0, 0, width, height), focusable = shellFocusable, title = shellTitle, opaque = true)
         if (autoMode) root.setBackgroundColor(AutoColors(palette).background) else wallpaper.refresh()
         layoutPanel()
         bookUi?.place(primaryOutput())
@@ -910,6 +910,9 @@ internal abstract class CompositedWindowShell(
             // Only application composition is shared with the desktop shell.
             root.setBackgroundColor(AutoColors(palette).background)
         } else {
+            // Solid opaque base guarantees SurfaceFlinger/HWC culls everything underneath Display 0
+            // (OEM launcher, VdexComposeActivity, stock bars) even while wallpaper/windows animate.
+            root.setBackgroundColor(0xFF0A0E17.toInt())
             wallpaper.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             root.addView(wallpaper, FrameLayout.LayoutParams(-1, -1))
         }
@@ -928,7 +931,7 @@ internal abstract class CompositedWindowShell(
         } else {
             buildDesktopChrome()
         }
-        layer.show(root, Rect(0, 0, width, height), focusable = shellFocusable, title = shellTitle)
+        layer.show(root, Rect(0, 0, width, height), focusable = shellFocusable, title = shellTitle, opaque = true)
         SystemUiCuller.applyImmersiveChrome(root)
         if (!autoMode) {
             PlasmaWallpaperProvider.registerChangeObserver(service, wallpaperChangedObserver)
@@ -1932,6 +1935,7 @@ internal abstract class CompositedWindowShell(
     private fun focusWindowDisplay(window: V2Window) {
         val appDisplay = window.displayId
         if (appDisplay < 0) return
+        focusedInputDisplayId = appDisplay
         runCatching {
             wmExecutor.execute {
                 runCatching { bridge.tasks(appDisplay).firstOrNull()?.let(bridge::focus) }
@@ -2325,6 +2329,8 @@ internal abstract class CompositedWindowShell(
     // endregion
 
     private val bookFrameAnimators = HashMap<Int, ValueAnimator>()
+    private val animatingFrames = HashSet<Int>()
+    private val animateFrameFailsafes = HashMap<Int, Runnable>()
     private val minimizeEndRunnables = HashMap<Int, Runnable>()
 
     /**
@@ -2337,16 +2343,23 @@ internal abstract class CompositedWindowShell(
         val from = Rect(window.frame)
         bookFrameAnimators.remove(window.id)?.cancel()
         frameAnimators.remove(window.id)?.cancel()
+        animateFrameFailsafes.remove(window.id)?.let(handler::removeCallbacks)
         val view = window.view
         view.animate().cancel()
         val duration = settings.duration(170L)
         if (duration <= 0L || from.isEmpty || to.isEmpty || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            animatingFrames.remove(window.id)
             view.scaleX = 1f
             view.scaleY = 1f
             setFrame(window, to, resizeDisplay = true)
             updateOccludedDisplays()
             updatePanelFloat()
             return
+        }
+        // Keep wallpaper and lower surfaces visible until the expand/restore animation finishes.
+        animatingFrames.add(window.id)
+        if (!gamingMode.isActive && wallpaper.visibility != View.VISIBLE) {
+            wallpaper.visibility = View.VISIBLE
         }
         // Lay out once at target dimensions, then visually transform from the old rect to the new rect.
         setFrame(window, to, resizeDisplay = false)
@@ -2360,14 +2373,9 @@ internal abstract class CompositedWindowShell(
         view.scaleY = (fromFullH / toFullH).coerceIn(0.15f, 4f)
         view.x = (from.left - grip).toFloat()
         view.y = (from.top - grip).toFloat()
-        view.animate()
-            .x((to.left - grip).toFloat())
-            .y((to.top - grip).toFloat())
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(duration)
-            .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_DECELERATE else PlasmaTheme.inOutCubic)
-            .withEndAction {
+        val finishAnim = {
+            if (animatingFrames.remove(window.id)) {
+                animateFrameFailsafes.remove(window.id)?.let(handler::removeCallbacks)
                 view.scaleX = 1f
                 view.scaleY = 1f
                 if (!window.closing && !window.minimized) {
@@ -2377,6 +2385,18 @@ internal abstract class CompositedWindowShell(
                     updatePanelFloat()
                 }
             }
+        }
+        val failsafe = Runnable { finishAnim() }
+        animateFrameFailsafes[window.id] = failsafe
+        handler.postDelayed(failsafe, duration + 80L)
+        view.animate()
+            .x((to.left - grip).toFloat())
+            .y((to.top - grip).toFloat())
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(duration)
+            .setInterpolator(if (book) AospMotion.VIEW_EMPHASIZED_DECELERATE else PlasmaTheme.inOutCubic)
+            .withEndAction { finishAnim() }
             .start()
     }
 
@@ -2400,11 +2420,12 @@ internal abstract class CompositedWindowShell(
             val lower = visibleOrdered[i]
             val covered = (i + 1 until visibleOrdered.size).any { j ->
                 val upper = visibleOrdered[j]
-                upper.frame.contains(lower.frame)
+                upper.id !in animatingFrames && upper.frame.contains(lower.frame)
             }
             if (covered) newlyOccluded += lower.id
         }
-        val wallpaperCovered = !overviewActive && !peeking && visibleOrdered.any { it.fullscreen || it.maximized }
+        val wallpaperCovered = !overviewActive && !peeking &&
+            visibleOrdered.any { it.id !in animatingFrames && (it.fullscreen || it.maximized) }
         if (!gamingMode.isActive) {
             val wantVis = if (wallpaperCovered) View.GONE else View.VISIBLE
             if (wallpaper.visibility != wantVis) wallpaper.visibility = wantVis
@@ -4040,6 +4061,7 @@ internal abstract class CompositedWindowShell(
         popupIsBottomAttached = false
         bookUi?.launcherOpen = false
         bookUi?.openPanel = null
+        updateShellFocus()
     }
 
     /**
@@ -4053,7 +4075,7 @@ internal abstract class CompositedWindowShell(
         val focusable = popup != null || overviewActive || bookFocus
         if (focusable == shellFocusable) return
         shellFocusable = focusable
-        layer.show(root, Rect(0, 0, width, height), focusable = focusable, title = shellTitle)
+        layer.show(root, Rect(0, 0, width, height), focusable = focusable, title = shellTitle, opaque = true)
         if (focusable) {
             focusedInputDisplayId = -1
             inputExecutor.execute { runCatching { bridge.focusDisplay(displayId) } }
