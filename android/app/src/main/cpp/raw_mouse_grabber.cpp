@@ -193,7 +193,7 @@ void RawMouseGrabber::runLoop() {
         return;
     }
 
-    struct PendingDelta { int dx = 0; int dy = 0; };
+    struct PendingDelta { int64_t dx = 0; int64_t dy = 0; };
     struct epoll_event events[8];
     struct input_event batch[kEventBatchSize];
     std::unordered_map<int, PendingDelta> deltas;
@@ -252,8 +252,11 @@ void RawMouseGrabber::runLoop() {
                         if (env->ExceptionCheck()) env->ExceptionClear();
                     } else if (ie.type == EV_SYN && ie.code == SYN_REPORT) {
                         if (delta.dx != 0 || delta.dy != 0) {
-                            env->CallVoidMethod(serviceRef_, onRawMouse,
-                                                static_cast<jint>(delta.dx), static_cast<jint>(delta.dy), 0, 0);
+                            const jint clampedDx = static_cast<jint>(
+                                std::clamp<int64_t>(delta.dx, INT32_MIN, INT32_MAX));
+                            const jint clampedDy = static_cast<jint>(
+                                std::clamp<int64_t>(delta.dy, INT32_MIN, INT32_MAX));
+                            env->CallVoidMethod(serviceRef_, onRawMouse, clampedDx, clampedDy, 0, 0);
                             if (env->ExceptionCheck()) env->ExceptionClear();
                             delta.dx = 0;
                             delta.dy = 0;

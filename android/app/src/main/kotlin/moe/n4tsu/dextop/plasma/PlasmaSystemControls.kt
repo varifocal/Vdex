@@ -697,11 +697,16 @@ internal class PlasmaSystemControls(
 
     fun captureDisplayBitmap(displayId: Int): android.graphics.Bitmap? {
         if (displayId <= 0) return null
-        val tmp = "/data/local/tmp/vdex_snip_${System.currentTimeMillis()}.png"
-        val ok = run("sh", "-c", "screencap -d $displayId -p '$tmp' && chmod 644 '$tmp'") != null
-        if (!ok) return null
-        val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(tmp) }.getOrNull()
-        run("sh", "-c", "rm -f '$tmp'")
+        val tmpFile = java.io.File(context.cacheDir, "vdex_snip_${System.nanoTime()}.png")
+        val qTmp = RootSuBridge.shellQuote(tmpFile.absolutePath)
+        val uid = android.os.Process.myUid()
+        val ok = run("sh", "-c", "screencap -d $displayId -p $qTmp && chown $uid:$uid $qTmp && chmod 600 $qTmp") != null
+        if (!ok) {
+            tmpFile.delete()
+            return null
+        }
+        val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(tmpFile.absolutePath) }.getOrNull()
+        tmpFile.delete()
         return bmp
     }
 
@@ -726,7 +731,10 @@ internal class PlasmaSystemControls(
             true
         }.getOrDefault(false)
         if (!wrote) return false
-        val copied = run("sh", "-c", "mkdir -p '$dir' && cp '${cacheFile.absolutePath}' '$destPath' && rm -f '${cacheFile.absolutePath}'") != null
+        val qDir = RootSuBridge.shellQuote(dir)
+        val qSrc = RootSuBridge.shellQuote(cacheFile.absolutePath)
+        val qDst = RootSuBridge.shellQuote(destPath)
+        val copied = run("sh", "-c", "mkdir -p $qDir && cp $qSrc $qDst && rm -f $qSrc") != null
         if (copied) {
             runCatching {
                 android.media.MediaScannerConnection.scanFile(context, arrayOf(destPath), arrayOf("image/png"), null)
@@ -742,7 +750,9 @@ internal class PlasmaSystemControls(
             val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
             val dir = "/sdcard/Pictures/Screenshots"
             val path = "$dir/Vdex_$ts.png"
-            val ok = run("sh", "-c", "mkdir -p '$dir' && screencap -d $displayId -p '$path'") != null
+            val qDir = RootSuBridge.shellQuote(dir)
+            val qPath = RootSuBridge.shellQuote(path)
+            val ok = run("sh", "-c", "mkdir -p $qDir && screencap -d $displayId -p $qPath") != null
             if (ok) {
                 runCatching {
                     android.media.MediaScannerConnection.scanFile(context, arrayOf(path), arrayOf("image/png"), null)
@@ -1068,7 +1078,12 @@ internal class PlasmaSystemControls(
      * `add-tile`, clicks it, and cleans up so every phone QS tile works with one tap.
      */
     fun clickOemTile(component: String): Boolean {
-        val raw = component.removePrefix("custom(").removeSuffix(")")
+        val raw = component.removePrefix("custom(").removeSuffix(")").trim()
+        if (raw.isEmpty() || raw.length > 200 ||
+            !raw.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '/' || it == '$' || it == '-' }
+        ) {
+            return false
+        }
         if (run("cmd", "statusbar", "click-tile", raw) != null) return true
         if (run("cmd", "statusbar", "click-tile", "custom($raw)") != null) return true
         // Fallback for unpinned TileServices: add -> click -> remove cleanly.

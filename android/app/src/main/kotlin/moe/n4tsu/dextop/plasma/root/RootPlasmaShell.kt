@@ -395,6 +395,10 @@ internal class RootPlasmaShell(
         }
     }
 
+    fun setLockScreenHidden(hidden: Boolean) {
+        layer.setLockScreenHidden(hidden)
+    }
+
     override fun onWindowsChanged() {
         if (!running) return
         handler.removeCallbacks(debouncedTaskSync)
@@ -411,7 +415,7 @@ internal class RootPlasmaShell(
             val dockTop = (height - state.dockHeightPx).coerceAtLeast(state.topBarHeightPx)
             layer.show(it, Rect(0, dockTop, width, height), focusable = false, title = "VdexRootDock")
         }
-        popupView?.let { layer.show(it, Rect(0, 0, width, height), focusable = true, watchOutside = true, title = "VdexRootPopup") }
+        popupView?.let { layer.show(it, Rect(0, 0, width, height), focusable = true, watchOutside = true, title = "VdexRootPopup", secure = true) }
         val newWork = currentWorkArea()
         val currentWins = state.windows
         wmExecutor.execute {
@@ -784,10 +788,11 @@ internal class RootPlasmaShell(
             hudView = null
             return
         }
-        val hudBounds = computeHudBounds(state.headsUp != null, state.volumeOsd.visible)
+        val hasHeadsUp = state.headsUp != null
+        val hudBounds = computeHudBounds(hasHeadsUp, state.volumeOsd.visible)
         val existingHud = hudView
         if (existingHud != null) {
-            layer.show(existingHud, hudBounds, focusable = false, title = "VdexRootHud")
+            layer.show(existingHud, hudBounds, focusable = false, title = "VdexRootHud", secure = hasHeadsUp)
             return
         }
         hudView = buildOverlayComposeView {
@@ -820,7 +825,7 @@ internal class RootPlasmaShell(
                 }
             }
         }.also { view ->
-            layer.show(view, hudBounds, focusable = false, title = "VdexRootHud")
+            layer.show(view, hudBounds, focusable = false, title = "VdexRootHud", secure = hasHeadsUp)
             SystemUiCuller.applyImmersiveChrome(view)
         }
     }
@@ -984,6 +989,7 @@ internal class RootPlasmaShell(
                 focusable = true,
                 watchOutside = true,
                 title = "VdexRootPopup",
+                secure = true,
             )
             SystemUiCuller.applyImmersiveChrome(view)
         }

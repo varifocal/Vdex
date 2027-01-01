@@ -161,7 +161,11 @@ internal class OverlayLayer(
         focusable: Boolean = false,
         watchOutside: Boolean = false,
         title: String = "Dextop Plasma",
+        secure: Boolean = false,
     ) {
+        if (!view.filterTouchesWhenObscured) {
+            view.filterTouchesWhenObscured = true
+        }
         val targetWidth = bounds.width().coerceAtLeast(1)
         val targetHeight = bounds.height().coerceAtLeast(1)
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -171,6 +175,7 @@ internal class OverlayLayer(
         if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         if (watchOutside) flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         if (focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        if (secure) flags = flags or WindowManager.LayoutParams.FLAG_SECURE
         val existingParams = attached[view]
         if (existingParams != null &&
             existingParams.x == bounds.left &&

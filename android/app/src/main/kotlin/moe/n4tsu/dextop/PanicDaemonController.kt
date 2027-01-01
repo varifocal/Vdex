@@ -14,10 +14,11 @@ internal object PanicDaemonController {
     private const val TAG = "VdexPanicDaemon"
 
     const val ACTION_PANIC_STOP = "moe.n4tsu.dextop.ACTION_PANIC_STOP"
-    const val DAEMON_PATH = "/data/local/tmp/vdex_panicd"
-    const val RESTORE_SCRIPT_PATH = "/data/local/tmp/vdex_panic_restore.sh"
-    const val PID_FILE_PATH = "/data/local/tmp/vdex_panicd.pid"
-    const val LOG_PATH = "/data/local/tmp/vdex_panicd.log"
+    const val RUNTIME_DIR = "/data/adb/vdex"
+    const val DAEMON_PATH = "$RUNTIME_DIR/vdex_panicd"
+    const val RESTORE_SCRIPT_PATH = "$RUNTIME_DIR/vdex_panic_restore.sh"
+    const val PID_FILE_PATH = "$RUNTIME_DIR/vdex_panicd.pid"
+    const val LOG_PATH = "$RUNTIME_DIR/vdex_panicd.log"
     private const val BUNDLED_LIB_NAME = "libvdex_panicd.so"
 
     internal fun formatRestoreScript(restoreCommands: String): String = buildString {
@@ -32,12 +33,9 @@ internal object PanicDaemonController {
 
     internal fun buildLaunchCommand(packageName: String): String {
         val qPkg = RootSuBridge.shellQuote(packageName)
-        return "nohup $DAEMON_PATH" +
-            " --package $qPkg" +
-            " --restore-script $RESTORE_SCRIPT_PATH" +
-            " --log $LOG_PATH" +
-            " --pid-file $PID_FILE_PATH" +
-            " </dev/null >/dev/null 2>&1 &"
+        val args = "--package $qPkg --restore-script $RESTORE_SCRIPT_PATH --log $LOG_PATH --pid-file $PID_FILE_PATH"
+        return "(command -v setsid >/dev/null 2>&1 && setsid $DAEMON_PATH $args </dev/null >/dev/null 2>&1 & " +
+            "|| nohup $DAEMON_PATH $args </dev/null >/dev/null 2>&1 &)"
     }
 
     /**
@@ -66,16 +64,19 @@ internal object PanicDaemonController {
         val launchCmd = buildLaunchCommand(appCtx.packageName)
 
         val setupScript = buildString {
-            // Stop any stale daemon and wait briefly for clean teardown before restarting.
-            appendLine("if [ -f $PID_FILE_PATH ]; then")
+            appendLine("mkdir -p $RUNTIME_DIR && chown 0:0 $RUNTIME_DIR && chmod 700 $RUNTIME_DIR")
+            // Stop any stale vdex_panicd instance only after verifying /proc/<pid>/cmdline.
+            appendLine("if [ -f $PID_FILE_PATH ] && [ ! -L $PID_FILE_PATH ]; then")
             appendLine("  old_pid=\$(cat $PID_FILE_PATH 2>/dev/null || true)")
-            appendLine("  if [ -n \"\$old_pid\" ]; then")
+            appendLine("  case \"\$old_pid\" in ''|*[!0-9]*) old_pid='' ;; esac")
+            appendLine("  if [ -n \"\$old_pid\" ] && grep -q 'vdex_panicd' \"/proc/\$old_pid/cmdline\" 2>/dev/null; then")
             appendLine("    kill \"\$old_pid\" 2>/dev/null || true")
             appendLine("    i=0; while [ \"\$i\" -lt 6 ] && kill -0 \"\$old_pid\" 2>/dev/null; do sleep 0.05; i=\$((i+1)); done")
             appendLine("  fi")
             appendLine("fi")
-            appendLine("cp -f $qBinSrc $DAEMON_PATH.tmp && chmod 700 $DAEMON_PATH.tmp && mv -f $DAEMON_PATH.tmp $DAEMON_PATH")
-            appendLine("cp -f $qRestoreSrc $RESTORE_SCRIPT_PATH.tmp && chmod 700 $RESTORE_SCRIPT_PATH.tmp && mv -f $RESTORE_SCRIPT_PATH.tmp $RESTORE_SCRIPT_PATH")
+            appendLine("rm -f $DAEMON_PATH.tmp $RESTORE_SCRIPT_PATH.tmp")
+            appendLine("cp -f $qBinSrc $DAEMON_PATH.tmp && chown 0:0 $DAEMON_PATH.tmp && chmod 700 $DAEMON_PATH.tmp && mv -f $DAEMON_PATH.tmp $DAEMON_PATH")
+            appendLine("cp -f $qRestoreSrc $RESTORE_SCRIPT_PATH.tmp && chown 0:0 $RESTORE_SCRIPT_PATH.tmp && chmod 700 $RESTORE_SCRIPT_PATH.tmp && mv -f $RESTORE_SCRIPT_PATH.tmp $RESTORE_SCRIPT_PATH")
             appendLine(launchCmd)
         }
 
@@ -91,9 +92,12 @@ internal object PanicDaemonController {
     fun disarm() {
         if (!RootSuBridge.isRootGranted()) return
         val stopScript = buildString {
-            appendLine("if [ -f $PID_FILE_PATH ]; then")
+            appendLine("if [ -f $PID_FILE_PATH ] && [ ! -L $PID_FILE_PATH ]; then")
             appendLine("  pid=\$(cat $PID_FILE_PATH 2>/dev/null || true)")
-            appendLine("  [ -n \"\$pid\" ] && kill \"\$pid\" 2>/dev/null || true")
+            appendLine("  case \"\$pid\" in ''|*[!0-9]*) pid='' ;; esac")
+            appendLine("  if [ -n \"\$pid\" ] && grep -q 'vdex_panicd' \"/proc/\$pid/cmdline\" 2>/dev/null; then")
+            appendLine("    kill \"\$pid\" 2>/dev/null || true")
+            appendLine("  fi")
             appendLine("  rm -f $PID_FILE_PATH")
             appendLine("fi")
             appendLine("rm -f $RESTORE_SCRIPT_PATH")

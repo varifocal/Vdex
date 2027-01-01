@@ -165,6 +165,8 @@ internal object SystemUiCuller {
     }
 
     internal fun StringBuilder.appendRestoreSetting(namespace: String, key: String, saved: String?) {
+        if (namespace !in setOf("global", "secure", "system")) return
+        if (key.isEmpty() || !key.all { it.isLetterOrDigit() || it == '_' || it == '.' || it == '-' }) return
         if (saved.isNullOrBlank()) {
             appendLine("settings delete $namespace $key 2>/dev/null || true")
         } else {

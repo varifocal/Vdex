@@ -216,6 +216,10 @@ open class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 31) {
+            runCatching { window.setHideOverlayWindows(true) }
+        }
+        window.decorView.filterTouchesWhenObscured = true
         if (this !is DesktopActivity) {
             instance = this
             phoneTaskId = taskId

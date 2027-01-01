@@ -24,9 +24,9 @@
 #define DEFAULT_WINDOW_MS   3500U
 #define REQUIRED_COMBOS     3U
 #define DEFAULT_GRACE_MS    220U
-#define DEFAULT_LOG_PATH    "/data/local/tmp/vdex_panicd.log"
-#define DEFAULT_RESTORE_SH  "/data/local/tmp/vdex_panic_restore.sh"
-#define DEFAULT_PID_FILE    "/data/local/tmp/vdex_panicd.pid"
+#define DEFAULT_LOG_PATH    "/data/adb/vdex/vdex_panicd.log"
+#define DEFAULT_RESTORE_SH  "/data/adb/vdex/vdex_panic_restore.sh"
+#define DEFAULT_PID_FILE    "/data/adb/vdex/vdex_panicd.pid"
 #define DEFAULT_PACKAGE     "com.varifocal.vdex"
 #define PANIC_ACTION        "moe.n4tsu.dextop.ACTION_PANIC_STOP"
 
@@ -123,14 +123,17 @@ static void log_line(const char *log_path, const char *msg)
     char ts[32];
     format_wall_time(ts, sizeof(ts));
 
-    int fd = open(log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    int fd = open(log_path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd >= 0) {
-        char line[512];
-        int n = snprintf(line, sizeof(line), "[%s] %s\n", ts, msg);
-        if (n > 0) {
-            size_t to_write = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1U;
-            ssize_t ignored = write(fd, line, to_write);
-            (void)ignored;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid()) {
+            char line[512];
+            int n = snprintf(line, sizeof(line), "[%s] %s\n", ts, msg);
+            if (n > 0) {
+                size_t to_write = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1U;
+                ssize_t ignored = write(fd, line, to_write);
+                (void)ignored;
+            }
         }
         (void)close(fd);
     }
@@ -302,6 +305,9 @@ static bool valid_safe_path(const char *path)
     if (path == NULL || path[0] != '/' || strlen(path) > 200U) {
         return false;
     }
+    if (strstr(path, "..") != NULL || strstr(path, "//") != NULL) {
+        return false;
+    }
     for (size_t i = 0; path[i] != '\0'; i++) {
         char c = path[i];
         bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -312,6 +318,25 @@ static bool valid_safe_path(const char *path)
         }
     }
     return true;
+}
+
+static bool is_trusted_executable_file(const char *path)
+{
+    if (!valid_safe_path(path)) {
+        return false;
+    }
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st;
+    bool trusted = (fstat(fd, &st) == 0 &&
+                    S_ISREG(st.st_mode) &&
+                    st.st_uid == geteuid() &&
+                    (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 &&
+                    (st.st_mode & S_IXUSR) != 0);
+    (void)close(fd);
+    return trusted;
 }
 
 static void reap_zombies(void)
@@ -417,7 +442,7 @@ static void trigger_panic_recovery(const struct daemon_config *cfg)
     if (cfg->dry_run) {
         int restore_rc = -1;
         if (cfg->run_restore_in_dry_run && cfg->restore_script != NULL &&
-            access(cfg->restore_script, X_OK) == 0) {
+            is_trusted_executable_file(cfg->restore_script)) {
             pid_t rpid = spawn_shell_async(cfg->restore_script);
             if (rpid > 0) {
                 int status = 0;
@@ -440,21 +465,39 @@ static void trigger_panic_recovery(const struct daemon_config *cfg)
                                  : DEFAULT_RESTORE_SH;
 
     // 1. Fire SystemUI/WM/OEM restore + ACTION_PANIC_STOP in parallel for <500ms recovery.
-    char restore_cmd[1024];
-    (void)snprintf(
-        restore_cmd, sizeof(restore_cmd),
-        "(cmd statusbar disable-for-setup false >/dev/null 2>&1 || true) & "
-        "(settings delete global policy_control >/dev/null 2>&1 || true) & "
-        "(cmd window set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || "
-        " wm set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || true) & "
-        "(wm set-display-engagement-mode -d 0 0 >/dev/null 2>&1 || true) & "
-        "(wm density reset -d 0 >/dev/null 2>&1 || wm density reset >/dev/null 2>&1 || true) & "
-        "(if [ -x '%s' ]; then '%s' >/dev/null 2>&1 || true; fi) & "
-        "(am broadcast -a %s --receiver-foreground >/dev/null 2>&1 || true) & "
-        "wait",
-        restore_sh, restore_sh, PANIC_ACTION);
+    bool trusted_restore = is_trusted_executable_file(restore_sh);
+    char restore_cmd[1280];
+    int rn;
+    if (trusted_restore) {
+        rn = snprintf(
+            restore_cmd, sizeof(restore_cmd),
+            "(cmd statusbar disable-for-setup false >/dev/null 2>&1 || true) & "
+            "(settings delete global policy_control >/dev/null 2>&1 || true) & "
+            "(cmd window set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || "
+            " wm set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || true) & "
+            "(wm set-display-engagement-mode -d 0 0 >/dev/null 2>&1 || true) & "
+            "(wm density reset -d 0 >/dev/null 2>&1 || wm density reset >/dev/null 2>&1 || true) & "
+            "('%s' >/dev/null 2>&1 || true) & "
+            "(am broadcast -a %s --receiver-foreground >/dev/null 2>&1 || true) & "
+            "wait",
+            restore_sh, PANIC_ACTION);
+    } else {
+        rn = snprintf(
+            restore_cmd, sizeof(restore_cmd),
+            "(cmd statusbar disable-for-setup false >/dev/null 2>&1 || true) & "
+            "(settings delete global policy_control >/dev/null 2>&1 || true) & "
+            "(cmd window set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || "
+            " wm set-display-windowing-mode -d 0 1 >/dev/null 2>&1 || true) & "
+            "(wm set-display-engagement-mode -d 0 0 >/dev/null 2>&1 || true) & "
+            "(wm density reset -d 0 >/dev/null 2>&1 || wm density reset >/dev/null 2>&1 || true) & "
+            "(am broadcast -a %s --receiver-foreground >/dev/null 2>&1 || true) & "
+            "wait",
+            PANIC_ACTION);
+    }
 
-    pid_t restore_pid = spawn_shell_async(restore_cmd);
+    pid_t restore_pid = (rn > 0 && (size_t)rn < sizeof(restore_cmd))
+                            ? spawn_shell_async(restore_cmd)
+                            : -1;
 
     // 2. Give Vdex a short grace window to exit on ACTION_PANIC_STOP; force-kill if frozen (SIGSTOP/ANR).
     pid_t target_pid = find_package_pid(pkg);
@@ -473,17 +516,21 @@ static void trigger_panic_recovery(const struct daemon_config *cfg)
             (void)kill(target_pid, SIGKILL);
             forced_kill = true;
             char force_cmd[256];
-            (void)snprintf(force_cmd, sizeof(force_cmd),
-                           "am force-stop %s >/dev/null 2>&1 || true", pkg);
-            pid_t fpid = spawn_shell_async(force_cmd);
-            wait_child_bounded(fpid, 150U);
+            int fn = snprintf(force_cmd, sizeof(force_cmd),
+                              "am force-stop %s >/dev/null 2>&1 || true", pkg);
+            if (fn > 0 && (size_t)fn < sizeof(force_cmd)) {
+                pid_t fpid = spawn_shell_async(force_cmd);
+                wait_child_bounded(fpid, 150U);
+            }
         }
     } else {
         char force_cmd[256];
-        (void)snprintf(force_cmd, sizeof(force_cmd),
-                       "am force-stop %s >/dev/null 2>&1 || true", pkg);
-        pid_t fpid = spawn_shell_async(force_cmd);
-        wait_child_bounded(fpid, 150U);
+        int fn = snprintf(force_cmd, sizeof(force_cmd),
+                          "am force-stop %s >/dev/null 2>&1 || true", pkg);
+        if (fn > 0 && (size_t)fn < sizeof(force_cmd)) {
+            pid_t fpid = spawn_shell_async(force_cmd);
+            wait_child_bounded(fpid, 150U);
+        }
     }
 
     uint64_t spent = monotonic_ms() - t0;
@@ -503,15 +550,18 @@ static void write_pid_file(const char *pid_file)
     if (pid_file == NULL || pid_file[0] == '\0') {
         return;
     }
-    int fd = open(pid_file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int fd = open(pid_file, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         return;
     }
-    char buf[32];
-    int n = snprintf(buf, sizeof(buf), "%ld\n", (long)getpid());
-    if (n > 0) {
-        ssize_t ignored = write(fd, buf, (size_t)n);
-        (void)ignored;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid()) {
+        char buf[32];
+        int n = snprintf(buf, sizeof(buf), "%ld\n", (long)getpid());
+        if (n > 0 && (size_t)n < sizeof(buf)) {
+            ssize_t ignored = write(fd, buf, (size_t)n);
+            (void)ignored;
+        }
     }
     (void)close(fd);
 }
@@ -522,7 +572,7 @@ static void remove_pid_file(const char *pid_file)
         return;
     }
     // only unlink if this process still owns the pid file (avoids restart race)
-    int fd = open(pid_file, O_RDONLY | O_CLOEXEC);
+    int fd = open(pid_file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         return;
     }
@@ -540,7 +590,7 @@ static void remove_pid_file(const char *pid_file)
 
 static int run_inject_loop(const struct daemon_config *cfg)
 {
-    int fd = open(cfg->inject_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    int fd = open(cfg->inject_path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         fprintf(stderr, "vdex_panicd: failed to open inject source %s: %s\n",
                 cfg->inject_path, strerror(errno));
@@ -694,6 +744,15 @@ int main(int argc, char **argv)
     chld_sa.sa_handler = SIG_DFL;
     (void)sigemptyset(&chld_sa.sa_mask);
     (void)sigaction(SIGCHLD, &chld_sa, NULL);
+
+    if (!valid_package_name(cfg.package_name) ||
+        !valid_safe_path(cfg.restore_script) ||
+        !valid_safe_path(cfg.log_path) ||
+        !valid_safe_path(cfg.pid_file) ||
+        (cfg.inject_path != NULL && !valid_safe_path(cfg.inject_path))) {
+        fprintf(stderr, "vdex_panicd: invalid argument value\n");
+        return 2;
+    }
 
     if (cfg.inject_path != NULL) {
         return run_inject_loop(&cfg);

@@ -211,7 +211,21 @@ internal object RootSuBridge {
         }
     }
 
-    private val persistentChannel = PersistentSuChannel()
+    private val persistentChannel = PersistentSuChannel(poolName = "VdexSuBg")
+    private val wmChannel = PersistentSuChannel(poolName = "VdexSuWm")
+
+    /** Executes a latency-sensitive window-management command on the dedicated WM root channel. */
+    fun executeWm(vararg arguments: String, timeoutSeconds: Long = 5L): PrivilegedAccess.CommandResult {
+        if (arguments.isEmpty()) return PrivilegedAccess.CommandResult(-1, "", "empty command")
+        return executeWmScript(joinShellCommand(arguments), timeoutSeconds = timeoutSeconds)
+    }
+
+    /** Executes a latency-sensitive window-management script without blocking behind background QS/telemetry polls. */
+    fun executeWmScript(script: String, timeoutSeconds: Long = 6L): PrivilegedAccess.CommandResult {
+        val pooled = wmChannel.execute(script, timeoutSeconds)
+        if (pooled != null) return pooled
+        return executeOneShot(script, timeoutSeconds)
+    }
 
     /**
      * Synchronized interactive `su` channel that amortizes `su` exec + policy IPC across
@@ -220,11 +234,25 @@ internal object RootSuBridge {
      */
     internal class PersistentSuChannel(
         private val shellCommand: Array<String> = arrayOf("su"),
+        private val poolName: String = "VdexSuPipe",
     ) {
         private val lock = Any()
         private val seq = AtomicLong(0L)
-        private val ioPool = Executors.newCachedThreadPool { r ->
-            Thread(r, "VdexSuPipe").apply { isDaemon = true }
+        private val rng = java.security.SecureRandom()
+        private val ioPool = Executors.newFixedThreadPool(2) { r ->
+            Thread(r, poolName).apply { isDaemon = true }
+        }
+
+        private fun nextMarker(): String {
+            val bytes = ByteArray(16)
+            rng.nextBytes(bytes)
+            val hex = StringBuilder(32)
+            for (b in bytes) {
+                val v = b.toInt() and 0xFF
+                hex.append(Character.forDigit(v ushr 4, 16))
+                hex.append(Character.forDigit(v and 0x0F, 16))
+            }
+            return "__VDEX_SU_DONE_${seq.incrementAndGet()}_${hex}__"
         }
 
         private var proc: Process? = null
@@ -235,7 +263,7 @@ internal object RootSuBridge {
         fun execute(script: String, timeoutSeconds: Long): PrivilegedAccess.CommandResult? {
             synchronized(lock) {
                 if (!ensureStartedLocked()) return null
-                val marker = "__VDEX_SU_DONE_${seq.incrementAndGet()}_${System.nanoTime()}__"
+                val marker = nextMarker()
                 val outReader = stdout ?: return null
                 val errReader = stderr ?: return null
                 val writer = stdin ?: return null
@@ -317,8 +345,10 @@ internal object RootSuBridge {
             while (true) {
                 val line = reader.readLine() ?: return Int.MIN_VALUE to buf.toString().trim()
                 if (line.startsWith(prefix)) {
-                    val rc = line.substring(prefix.length).trim().toIntOrNull() ?: 0
-                    return rc to buf.toString().trim()
+                    val rc = line.substring(prefix.length).trim().toIntOrNull()
+                    if (rc != null) {
+                        return rc to buf.toString().trim()
+                    }
                 }
                 if (buf.isNotEmpty()) buf.append('\n')
                 buf.append(line)

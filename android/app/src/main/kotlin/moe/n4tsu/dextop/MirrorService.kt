@@ -2129,6 +2129,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         }
         runCatching { windowManager?.updateViewLayout(frame, params) }
         (plasmaShell as? moe.n4tsu.dextop.plasma.CompositedWindowShell)?.setLockScreenHidden(hidden)
+        (plasmaShell as? moe.n4tsu.dextop.plasma.root.RootPlasmaShell)?.setLockScreenHidden(hidden)
         if (hidden) {
             setFloatingMenuButtonShown(false)
             updateVirtualCursorVisibility()
@@ -2244,7 +2245,8 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 cls.contains("Usb", ignoreCase = true) ||
                 cls.contains("Dialog", ignoreCase = true) ||
                 cls.contains("Biometric", ignoreCase = true) ||
-                cls.contains("Credential", ignoreCase = true)
+                cls.contains("Credential", ignoreCase = true) ||
+                cls.contains("Keyguard", ignoreCase = true)
         }
         if (pkg == "android" || pkg == "com.android.vpndialogs" || pkg == "com.android.packageinstaller" || pkg == "com.google.android.packageinstaller") {
             return cls.contains("Dialog", ignoreCase = true) ||
@@ -2637,6 +2639,12 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 (isSysDialog || shouldRedirectDisplayZeroWindow(pkg, windowClass))
             ) {
                 pullDisplayZeroTaskToVdex(pkg, windowClass, isSysDialog)
+            } else if (onAndroidDisplay && targetDisplayId == Display.DEFAULT_DISPLAY &&
+                isSysDialog && !suspendedForLockScreen && !hiddenForSystemDialog && !pausedForAndroid
+            ) {
+                hiddenForSystemDialog = true
+                serviceMainHandler.removeCallbacks(restoreAfterSystemDialog)
+                setHostOverlaysHiddenForLockScreen(true)
             } else if (hiddenForSystemDialog &&
                 pkg.isNotEmpty() &&
                 pkg != packageName &&
