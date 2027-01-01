@@ -54,6 +54,14 @@ internal data class RootAdaptiveMetrics(
 )
 
 internal object RootPlasmaTheme {
+    @Volatile private var cachedDark: RootPlasmaTokens? = null
+    @Volatile private var cachedLight: RootPlasmaTokens? = null
+
+    fun invalidateCache() {
+        cachedDark = null
+        cachedLight = null
+    }
+
     fun colorScheme(context: Context, dark: Boolean): ColorScheme {
         if (Build.VERSION.SDK_INT >= 31) {
             return runCatching {
@@ -65,8 +73,13 @@ internal object RootPlasmaTheme {
         return if (dark) darkColorScheme() else lightColorScheme()
     }
 
-    fun tokens(context: Context, dark: Boolean): RootPlasmaTokens =
-        tokensFromScheme(colorScheme(context, dark), dark)
+    fun tokens(context: Context, dark: Boolean): RootPlasmaTokens {
+        val existing = if (dark) cachedDark else cachedLight
+        if (existing != null) return existing
+        val built = tokensFromScheme(colorScheme(context, dark), dark)
+        if (dark) cachedDark = built else cachedLight = built
+        return built
+    }
 
     internal fun tokensFromScheme(scheme: ColorScheme, dark: Boolean): RootPlasmaTokens {
         return if (dark) {

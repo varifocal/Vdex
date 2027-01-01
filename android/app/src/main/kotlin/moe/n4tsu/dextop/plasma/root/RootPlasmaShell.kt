@@ -148,6 +148,29 @@ internal class RootPlasmaShell(
     private var lastResizeDispatchMs = 0L
     private val taskSyncInFlight = AtomicBoolean(false)
 
+    private fun runWm(block: () -> Unit) {
+        if (!running || wmExecutor.isShutdown) return
+        try {
+            wmExecutor.execute(block)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Shell stopped concurrently.
+        }
+    }
+
+    private fun runSys(block: () -> Unit) {
+        if (!running || sysExecutor.isShutdown) return
+        try {
+            sysExecutor.execute(block)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Shell stopped concurrently.
+        }
+    }
+
+    private fun hideAndDispose(view: ComposeView) {
+        layer.hide(view)
+        runCatching { view.disposeComposition() }
+    }
+
     private val debouncedTaskSync = Runnable { if (running) syncTasksAsync() }
     private val hideVolumeOsd = Runnable {
         if (state.volumeOsd.visible) {
@@ -310,7 +333,7 @@ internal class RootPlasmaShell(
             SystemUiCuller.applyImmersiveChrome(view)
         }
 
-        wmExecutor.execute {
+        runWm {
             val registered = windowController.registerTaskListener {
                 handler.removeCallbacks(debouncedTaskSync)
                 handler.postDelayed(debouncedTaskSync, TASK_SYNC_DEBOUNCE_MS)
@@ -330,6 +353,7 @@ internal class RootPlasmaShell(
     override fun stop(restoreWindows: Boolean) {
         if (!running) return
         running = false
+        taskSyncInFlight.set(false)
         unregisterScreenPowerReceiver()
         runCatching { displayManager.unregisterDisplayListener(displayListener) }
         NotificationCenter.removeListener(notifListener)
@@ -338,7 +362,9 @@ internal class RootPlasmaShell(
         hideSnapPreview()
         clearTitlebarOverlays()
         dismissPopups()
-        hudView?.let { layer.hide(it) }
+        hudView?.let { hideAndDispose(it) }
+        topBarView?.let { hideAndDispose(it) }
+        dockView?.let { hideAndDispose(it) }
         layer.clear()
         topBarView = null
         dockView = null
@@ -347,7 +373,7 @@ internal class RootPlasmaShell(
         snapPreviewView = null
         lifecycleOwner.destroy()
         RootPlasmaActivity.activeInstance?.finish()
-        wmExecutor.execute { windowController.unregisterTaskListener() }
+        runCatching { wmExecutor.execute { windowController.unregisterTaskListener() } }
         wmExecutor.shutdown()
         sysExecutor.shutdownNow()
         val stats = VdexNativeBridge.snapshotFrameStats(16.67f)
@@ -367,7 +393,7 @@ internal class RootPlasmaShell(
 
     override fun onVolumeChanged() {
         if (!running) return
-        sysExecutor.execute {
+        runSys {
             val osd = systemBridge.readMediaVolume()
             handler.post {
                 if (!running) return@post
@@ -416,15 +442,17 @@ internal class RootPlasmaShell(
             layer.show(it, Rect(0, dockTop, width, height), focusable = false, title = "VdexRootDock")
         }
         popupView?.let { layer.show(it, Rect(0, 0, width, height), focusable = true, watchOutside = true, title = "VdexRootPopup", secure = true) }
+        if (hudView != null) syncHudOverlay()
         val newWork = currentWorkArea()
         val currentWins = state.windows
-        wmExecutor.execute {
+        runWm {
             windowController.clampAllToWorkArea(currentWins, newWork)
             syncTasksBlocking()
         }
     }
 
     override fun reloadSettings() {
+        RootPlasmaTheme.invalidateCache()
         refreshTopBarSystemState()
         refreshSystemSnapshotAsync()
     }
@@ -457,12 +485,14 @@ internal class RootPlasmaShell(
         val visibleById = LinkedHashMap<Int, RootPlasmaWindow>(windows.size)
         val higherRects = ArrayList<Rect>(windows.size)
         for (w in windows) {
-            if (w.minimized || (w.right - w.left) < 160 || (w.bottom - w.top) < 120) continue
+            val minBarW = layer.dp(160)
+            val minWinH = layer.dp(120)
+            if (w.minimized || (w.right - w.left) < minBarW || (w.bottom - w.top) < minWinH) continue
             val winRect = Rect(w.left, w.top, w.right, w.bottom)
             val barRect = Rect(
-                w.left.coerceIn(0, (width - 160).coerceAtLeast(0)),
+                w.left.coerceIn(0, (width - minBarW).coerceAtLeast(0)),
                 w.top.coerceIn(state.topBarHeightPx, (height - state.dockHeightPx - titlebarHeightPx).coerceAtLeast(state.topBarHeightPx)),
-                w.right.coerceIn(160, width),
+                w.right.coerceIn(minBarW, width),
                 (w.top + titlebarHeightPx).coerceIn(state.topBarHeightPx + titlebarHeightPx, height),
             )
             val occluded = w.taskId != dragTaskId && higherRects.any { Rect.intersects(it, barRect) }
@@ -473,14 +503,15 @@ internal class RootPlasmaShell(
         }
         val staleIds = titlebarViews.keys.filter { !visibleById.containsKey(it) }
         for (id in staleIds) {
-            titlebarViews.remove(id)?.let { layer.hide(it) }
+            titlebarViews.remove(id)?.let { hideAndDispose(it) }
             titlebarStates.remove(id)
         }
         for ((taskId, win) in visibleById) {
+            val minBarW = layer.dp(160)
             val barRect = Rect(
-                win.left.coerceIn(0, (width - 160).coerceAtLeast(0)),
+                win.left.coerceIn(0, (width - minBarW).coerceAtLeast(0)),
                 win.top.coerceIn(state.topBarHeightPx, (height - state.dockHeightPx - titlebarHeightPx).coerceAtLeast(state.topBarHeightPx)),
-                win.right.coerceIn(160, width),
+                win.right.coerceIn(minBarW, width),
                 (win.top + titlebarHeightPx).coerceIn(state.topBarHeightPx + titlebarHeightPx, height),
             )
             val existingState = titlebarStates[taskId]
@@ -498,7 +529,7 @@ internal class RootPlasmaShell(
                     RootWindowTitlebar(
                         window = current,
                         onFocus = {
-                            wmExecutor.execute {
+                            runWm {
                                 windowController.focusTask(current.taskId)
                                 syncTasksBlocking()
                             }
@@ -508,7 +539,7 @@ internal class RootPlasmaShell(
                         onDragEnd = { finishWindowDrag() },
                         onContextMenu = { openWindowContextMenu(current) },
                         onMinimize = {
-                            wmExecutor.execute {
+                            runWm {
                                 val ok = windowController.minimizeTask(
                                     current.taskId,
                                     Rect(current.left, current.top, current.right, current.bottom),
@@ -519,7 +550,7 @@ internal class RootPlasmaShell(
                         },
                         onToggleMaximize = {
                             val work = currentWorkArea()
-                            wmExecutor.execute {
+                            runWm {
                                 windowController.toggleMaximize(
                                     current.taskId,
                                     Rect(current.left, current.top, current.right, current.bottom),
@@ -529,7 +560,7 @@ internal class RootPlasmaShell(
                             }
                         },
                         onClose = {
-                            wmExecutor.execute {
+                            runWm {
                                 windowController.closeTask(current.taskId)
                                 syncTasksBlocking()
                             }
@@ -544,7 +575,7 @@ internal class RootPlasmaShell(
     }
 
     private fun clearTitlebarOverlays() {
-        titlebarViews.values.forEach { layer.hide(it) }
+        titlebarViews.values.forEach { hideAndDispose(it) }
         titlebarViews.clear()
         titlebarStates.clear()
     }
@@ -588,7 +619,7 @@ internal class RootPlasmaShell(
             if (now - lastResizeDispatchMs >= DRAG_RESIZE_INTERVAL_MS) {
                 lastResizeDispatchMs = now
                 val snapshotRect = Rect(moved)
-                wmExecutor.execute { windowController.resizeTask(tid, snapshotRect) }
+                runWm { windowController.resizeTask(tid, snapshotRect) }
             }
         }
     }
@@ -605,7 +636,7 @@ internal class RootPlasmaShell(
         dragAccumDy = 0
         interaction.resetDrag()
         hideSnapPreview()
-        wmExecutor.execute {
+        runWm {
             if (zone != VdexNativeBridge.SNAP_NONE) {
                 windowController.snapTask(tid, startCopy, work, zone)
             } else {
@@ -629,7 +660,7 @@ internal class RootPlasmaShell(
     }
 
     private fun hideSnapPreview() {
-        snapPreviewView?.let { layer.hide(it) }
+        snapPreviewView?.let { hideAndDispose(it) }
     }
 
     private fun togglePanel(target: RootPlasmaPanel) {
@@ -675,7 +706,7 @@ internal class RootPlasmaShell(
 
     private fun handleDockMiddleClick(entry: RootPlasmaAppEntry) {
         if (entry.runningTaskId >= 0) {
-            wmExecutor.execute {
+            runWm {
                 windowController.closeTask(entry.runningTaskId)
                 syncTasksBlocking()
             }
@@ -703,7 +734,7 @@ internal class RootPlasmaShell(
         val work = currentWorkArea()
         val curWin = state.windows.firstOrNull { it.taskId == menu.taskId }
         val curBounds = curWin?.let { Rect(it.left, it.top, it.right, it.bottom) } ?: Rect()
-        wmExecutor.execute {
+        runWm {
             when (action) {
                 "open" -> {
                     if (menu.taskId >= 0) {
@@ -726,7 +757,7 @@ internal class RootPlasmaShell(
         val curIdx = list.indexOfFirst { it.focused }.coerceAtLeast(0)
         val nextIdx = if (forward) (curIdx + 1) % list.size else (curIdx - 1 + list.size) % list.size
         val targetId = list[nextIdx].taskId
-        wmExecutor.execute {
+        runWm {
             windowController.focusTask(targetId)
             syncTasksBlocking()
         }
@@ -736,7 +767,7 @@ internal class RootPlasmaShell(
         val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
         val work = currentWorkArea()
         val curBounds = Rect(focused.left, focused.top, focused.right, focused.bottom)
-        wmExecutor.execute {
+        runWm {
             windowController.snapTask(focused.taskId, curBounds, work, snapZone)
             syncTasksBlocking()
         }
@@ -746,7 +777,7 @@ internal class RootPlasmaShell(
         val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
         val work = currentWorkArea()
         val curBounds = Rect(focused.left, focused.top, focused.right, focused.bottom)
-        wmExecutor.execute {
+        runWm {
             windowController.toggleMaximize(focused.taskId, curBounds, work)
             syncTasksBlocking()
         }
@@ -755,7 +786,7 @@ internal class RootPlasmaShell(
     private fun minimizeFocusedWindow() {
         val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
         val curBounds = Rect(focused.left, focused.top, focused.right, focused.bottom)
-        wmExecutor.execute {
+        runWm {
             val ok = windowController.minimizeTask(focused.taskId, curBounds)
             if (!ok) handler.post { launchBackdropActivity() }
             syncTasksBlocking()
@@ -764,7 +795,7 @@ internal class RootPlasmaShell(
 
     private fun closeFocusedWindow() {
         val focused = state.windows.firstOrNull { it.focused } ?: state.windows.firstOrNull() ?: return
-        wmExecutor.execute {
+        runWm {
             windowController.closeTask(focused.taskId)
             syncTasksBlocking()
         }
@@ -784,7 +815,7 @@ internal class RootPlasmaShell(
     private fun syncHudOverlay() {
         val needHud = state.headsUp != null || state.volumeOsd.visible
         if (!needHud) {
-            hudView?.let { layer.hide(it) }
+            hudView?.let { hideAndDispose(it) }
             hudView = null
             return
         }
@@ -818,7 +849,7 @@ internal class RootPlasmaShell(
                         tokens = tokens,
                         onChange = { lvl ->
                             state = state.copy(volumeOsd = state.volumeOsd.copy(level = lvl))
-                            sysExecutor.execute { systemBridge.setVolume(AudioManager.STREAM_MUSIC, lvl) }
+                            runSys { systemBridge.setVolume(AudioManager.STREAM_MUSIC, lvl) }
                         },
                         modifier = Modifier.align(Alignment.CenterEnd),
                     )
@@ -855,7 +886,7 @@ internal class RootPlasmaShell(
 
     private fun syncPopupOverlay() {
         if (!state.hasAnyPopup) {
-            popupView?.let { layer.hide(it) }
+            popupView?.let { hideAndDispose(it) }
             popupView = null
             return
         }
@@ -908,14 +939,14 @@ internal class RootPlasmaShell(
                             if (tile.id == "dark_theme") {
                                 state = state.copy(darkTheme = !state.darkTheme)
                             }
-                            sysExecutor.execute {
+                            runSys {
                                 systemBridge.toggleTile(tile)
                                 refreshSystemSnapshotAsync()
                             }
                         },
                         onBrightnessChange = { lvl ->
                             state = state.copy(qs = state.qs.copy(brightness = lvl))
-                            sysExecutor.execute { systemBridge.setBrightness(lvl) }
+                            runSys { systemBridge.setBrightness(lvl) }
                         },
                         onVolumeChange = { stream, lvl ->
                             val cur = state.qs
@@ -925,15 +956,15 @@ internal class RootPlasmaShell(
                                 else -> cur.copy(mediaVolume = lvl)
                             }
                             state = state.copy(qs = nextQs)
-                            sysExecutor.execute { systemBridge.setVolume(stream, lvl) }
+                            runSys { systemBridge.setVolume(stream, lvl) }
                         },
-                        onMediaKey = { code -> sysExecutor.execute { systemBridge.sendMediaKey(code) } },
+                        onMediaKey = { code -> runSys { systemBridge.sendMediaKey(code) } },
                         onScreenshot = {
                             dismissPopups()
-                            sysExecutor.execute { systemBridge.takeScreenshot(displayId) }
+                            runSys { systemBridge.takeScreenshot(displayId) }
                         },
                         onToggleRecord = {
-                            sysExecutor.execute {
+                            runSys {
                                 systemBridge.toggleScreenRecord()
                                 refreshSystemSnapshotAsync()
                             }
@@ -950,11 +981,11 @@ internal class RootPlasmaShell(
                         tokens = tokens,
                         metrics = metrics,
                         onDismissItem = { key ->
-                            sysExecutor.execute { systemBridge.dismissNotification(key) }
+                            runSys { systemBridge.dismissNotification(key) }
                             refreshNotifications()
                         },
                         onClearAll = {
-                            sysExecutor.execute { systemBridge.clearAllNotifications() }
+                            runSys { systemBridge.clearAllNotifications() }
                             refreshNotifications()
                         },
                         onDismissPanel = { dismissPopups() },
@@ -968,15 +999,15 @@ internal class RootPlasmaShell(
                         },
                         onLockScreen = {
                             dismissPopups()
-                            sysExecutor.execute { systemBridge.lockScreen() }
+                            runSys { systemBridge.lockScreen() }
                         },
                         onScreenshot = {
                             dismissPopups()
-                            sysExecutor.execute { systemBridge.takeScreenshot(displayId) }
+                            runSys { systemBridge.takeScreenshot(displayId) }
                         },
                         onReboot = { recovery ->
                             dismissPopups()
-                            sysExecutor.execute { systemBridge.rebootDevice(recovery) }
+                            runSys { systemBridge.rebootDevice(recovery) }
                         },
                         onDismiss = { dismissPopups() },
                     )
@@ -998,7 +1029,7 @@ internal class RootPlasmaShell(
     private fun handleDockClick(entry: RootPlasmaAppEntry) {
         val work = currentWorkArea()
         val cascadeIdx = state.windows.size
-        wmExecutor.execute {
+        runWm {
             if (entry.runningTaskId >= 0) {
                 windowController.focusTask(entry.runningTaskId)
             } else {
@@ -1010,7 +1041,7 @@ internal class RootPlasmaShell(
 
     private fun refreshSystemSnapshotAsync() {
         val dark = state.darkTheme
-        sysExecutor.execute {
+        runSys {
             val snap = runCatching { systemBridge.readFullSnapshot(dark) }.getOrNull() ?: return@execute
             handler.post {
                 if (!running) return@post
@@ -1033,7 +1064,7 @@ internal class RootPlasmaShell(
     }
 
     private fun refreshNotifications() {
-        sysExecutor.execute {
+        runSys {
             val list = systemBridge.readNotifications()
             handler.post {
                 if (!running) return@post
@@ -1048,7 +1079,7 @@ internal class RootPlasmaShell(
     }
 
     private fun loadAppsAsync() {
-        wmExecutor.execute {
+        runWm {
             val apps = windowController.loadLaunchableApps()
             handler.post {
                 if (!running) return@post
@@ -1065,7 +1096,7 @@ internal class RootPlasmaShell(
 
     private fun syncTasksAsync() {
         if (!taskSyncInFlight.compareAndSet(false, true)) return
-        wmExecutor.execute {
+        runWm {
             try {
                 syncTasksBlocking()
             } finally {
@@ -1138,7 +1169,7 @@ internal class RootPlasmaShell(
     }
 
     private fun refreshTopBarSystemState() {
-        sysExecutor.execute {
+        runSys {
             val now = Date()
             val clock = synchronized(timeFormat) { timeFormat.format(now) }
             val date = synchronized(dateFormat) { dateFormat.format(now) }

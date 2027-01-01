@@ -29,6 +29,18 @@ internal class RootSystemSurfaceBridge(
     private val cachedTimeFormat: java.text.DateFormat by lazy(LazyThreadSafetyMode.PUBLICATION) {
         DateFormat.getTimeFormat(context.applicationContext)
     }
+    private val hasBluetoothCap: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching { controls.hasBluetooth() }.getOrDefault(false)
+    }
+    private val hasTelephonyCap: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching { controls.hasTelephony() }.getOrDefault(false)
+    }
+    private val hasNfcCap: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching { controls.hasNfc() }.getOrDefault(false)
+    }
+    private val hasTorchCap: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching { controls.hasTorch() }.getOrDefault(false)
+    }
 
     data class SystemSnapshot(
         val wifiConnected: Boolean,
@@ -63,7 +75,7 @@ internal class RootSystemSurfaceBridge(
         val airplaneOn = net?.airplaneMode ?: false
         val hotspotOn = runCatching { controls.hotspotEnabled() }.getOrDefault(false)
         val locOn = runCatching { controls.locationEnabled() }.getOrDefault(false)
-        val hasNfc = runCatching { controls.hasNfc() }.getOrDefault(false)
+        val hasNfc = hasNfcCap
         val nfcOn = if (hasNfc) runCatching { controls.nfcEnabled() }.getOrDefault(false) else false
         val autoSyncOn = runCatching { controls.autoSyncEnabled() }.getOrDefault(true)
         val batterySaverOn = power?.batterySaver ?: false
@@ -71,17 +83,17 @@ internal class RootSystemSurfaceBridge(
         val nightLightOn = runCatching { controls.nightLight() }.getOrDefault(false)
         val extraDimOn = runCatching { controls.extraDim() }.getOrDefault(false)
         val autoRotateOn = runCatching { controls.autoRotate() }.getOrDefault(true)
-        val hasTorch = runCatching { controls.hasTorch() }.getOrDefault(false)
+        val hasTorch = hasTorchCap
         val torchOn = if (hasTorch) runCatching { controls.torchEnabled() }.getOrDefault(false) else false
         val micBlocked = runCatching { controls.isSensorBlocked("microphone") }.getOrDefault(false)
         val camBlocked = runCatching { controls.isSensorBlocked("camera") }.getOrDefault(false)
 
         val coreTiles = buildList {
             add(RootQsTileState("wifi", "Wi-Fi", if (wifiOn) wifiSsid.ifBlank { "On" } else "Off", wifiOn))
-            if (controls.hasBluetooth()) {
+            if (hasBluetoothCap) {
                 add(RootQsTileState("bluetooth", "Bluetooth", if (btOn) "On" else "Off", btOn))
             }
-            if (controls.hasTelephony()) {
+            if (hasTelephonyCap) {
                 add(RootQsTileState("mobile_data", "Mobile data", if (mobileOn) "On" else "Off", mobileOn))
                 add(RootQsTileState("hotspot", "Hotspot", if (hotspotOn) "Active" else "Off", hotspotOn))
             }

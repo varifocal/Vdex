@@ -386,6 +386,7 @@ private fun QsSliderRow(
     modifier: Modifier = Modifier,
 ) {
     var localVal by remember(value) { mutableStateOf(value) }
+    val lastDispatchMs = remember { longArrayOf(0L) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -405,7 +406,15 @@ private fun QsSliderRow(
             value = localVal,
             onValueChange = { next ->
                 localVal = next
-                onValueChange(next)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastDispatchMs[0] >= 75L) {
+                    lastDispatchMs[0] = now
+                    onValueChange(next)
+                }
+            },
+            onValueChangeFinished = {
+                lastDispatchMs[0] = android.os.SystemClock.uptimeMillis()
+                onValueChange(localVal)
             },
             colors = SliderDefaults.colors(
                 thumbColor = tokens.accent,

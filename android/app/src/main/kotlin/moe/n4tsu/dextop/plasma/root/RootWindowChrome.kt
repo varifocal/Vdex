@@ -28,6 +28,10 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,34 +97,46 @@ internal fun RootWindowTitlebar(
                 .pointerHoverIcon(PointerIcon.Default)
                 .pointerInput(window.taskId) {
                     awaitPointerEventScope {
+                        var activePointerId = -1L
                         while (true) {
                             val event = awaitPointerEvent()
-                            val first = event.changes.firstOrNull() ?: continue
-                            val tool = when (first.type) {
+                            val changes = event.changes
+                            if (changes.isEmpty()) continue
+                            val target = if (activePointerId != -1L) {
+                                changes.firstOrNull { it.id.value == activePointerId } ?: continue
+                            } else {
+                                changes[0]
+                            }
+                            val tool = when (target.type) {
                                 PointerType.Mouse -> PlasmaInputRouter.TOOL_MOUSE
                                 PointerType.Stylus, PointerType.Eraser -> PlasmaInputRouter.TOOL_STYLUS
                                 else -> PlasmaInputRouter.TOOL_TOUCH
                             }
-                            hostView.getLocationOnScreen(screenLoc)
-                            val screenX = screenLoc[0] + first.position.x
-                            val screenY = screenLoc[1] + first.position.y
+                            if (event.type == PointerEventType.Press) {
+                                hostView.getLocationOnScreen(screenLoc)
+                            }
+                            val screenX = screenLoc[0] + target.position.x
+                            val screenY = screenLoc[1] + target.position.y
                             when (event.type) {
                                 PointerEventType.Press -> {
+                                    if (activePointerId != -1L) continue
+                                    activePointerId = target.id.value
                                     val btn = if (event.buttons.isSecondaryPressed) {
                                         PlasmaInputRouter.BUTTON_SECONDARY
                                     } else {
                                         PlasmaInputRouter.BUTTON_PRIMARY
                                     }
                                     val res = router.onDown(
-                                        first.id.value.toInt(),
+                                        target.id.value.toInt(),
                                         tool,
                                         btn,
                                         screenX,
                                         screenY,
-                                        first.uptimeMillis,
+                                        target.uptimeMillis,
                                     )
                                     if (res == PlasmaInputRouter.RESULT_CONTEXT_MENU) {
-                                        first.consume()
+                                        target.consume()
+                                        activePointerId = -1L
                                         curContext()
                                     }
                                 }
@@ -128,23 +144,24 @@ internal fun RootWindowTitlebar(
                                 PointerEventType.Move -> {
                                     if (router.pressed) {
                                         val res = router.onMove(
-                                            first.id.value.toInt(),
+                                            target.id.value.toInt(),
                                             screenX,
                                             screenY,
-                                            first.uptimeMillis,
+                                            target.uptimeMillis,
                                         )
                                         when (res) {
                                             PlasmaInputRouter.RESULT_DRAG_START -> {
-                                                first.consume()
+                                                target.consume()
                                                 curDragStart()
                                                 curDragDelta(router.deltaX.toInt(), router.deltaY.toInt())
                                             }
                                             PlasmaInputRouter.RESULT_DRAG_MOVE -> {
-                                                first.consume()
+                                                target.consume()
                                                 curDragDelta(router.deltaX.toInt(), router.deltaY.toInt())
                                             }
                                             PlasmaInputRouter.RESULT_CONTEXT_MENU -> {
-                                                first.consume()
+                                                target.consume()
+                                                activePointerId = -1L
                                                 curContext()
                                             }
                                         }
@@ -153,28 +170,30 @@ internal fun RootWindowTitlebar(
 
                                 PointerEventType.Release -> {
                                     val res = router.onUp(
-                                        first.id.value.toInt(),
+                                        target.id.value.toInt(),
                                         screenX,
                                         screenY,
-                                        first.uptimeMillis,
+                                        target.uptimeMillis,
                                     )
+                                    activePointerId = -1L
                                     when (res) {
                                         PlasmaInputRouter.RESULT_PRIMARY_CLICK -> {
-                                            first.consume()
+                                            target.consume()
                                             curFocus()
                                         }
                                         PlasmaInputRouter.RESULT_DRAG_END -> {
-                                            first.consume()
+                                            target.consume()
                                             curDragEnd()
                                         }
                                         PlasmaInputRouter.RESULT_CONTEXT_MENU -> {
-                                            first.consume()
+                                            target.consume()
                                             curContext()
                                         }
                                     }
                                 }
 
                                 else -> {
+                                    activePointerId = -1L
                                     if (router.dragging) {
                                         router.onCancel()
                                         curDragEnd()
@@ -205,18 +224,21 @@ internal fun RootWindowTitlebar(
             TitleControlChip(
                 idKey = "min_${window.taskId}",
                 glyph = "–",
+                description = "Minimize ${window.label}",
                 destructive = false,
                 onClick = onMinimize,
             )
             TitleControlChip(
                 idKey = "max_${window.taskId}",
                 glyph = if (window.maximized) "❐" else "□",
+                description = if (window.maximized) "Restore ${window.label}" else "Maximize ${window.label}",
                 destructive = false,
                 onClick = onToggleMaximize,
             )
             TitleControlChip(
                 idKey = "close_${window.taskId}",
                 glyph = "×",
+                description = "Close ${window.label}",
                 destructive = true,
                 onClick = onClose,
             )
@@ -228,13 +250,18 @@ internal fun RootWindowTitlebar(
 private fun TitleControlChip(
     idKey: String,
     glyph: String,
+    description: String,
     destructive: Boolean,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .widthIn(min = 36.dp)
-            .height(24.dp)
+            .widthIn(min = 38.dp)
+            .height(28.dp)
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            }
             .clip(ControlPillShape)
             .background(if (destructive) ClosePillBg else ControlPillBg)
             .plasmaUnifiedPointer(

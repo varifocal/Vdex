@@ -68,6 +68,7 @@ internal object PlasmaWallpaperProvider {
 
     private val generation = AtomicInteger(1)
     private val receiverRegistered = AtomicBoolean(false)
+    @Volatile private var registeredAppContext: Context? = null
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
     private val cacheLock = Any()
@@ -81,6 +82,7 @@ internal object PlasmaWallpaperProvider {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != Intent.ACTION_WALLPAPER_CHANGED) return
             invalidate()
+            moe.n4tsu.dextop.plasma.root.RootPlasmaTheme.invalidateCache()
             listeners.forEach { listener -> runCatching { listener() } }
         }
     }
@@ -99,6 +101,7 @@ internal object PlasmaWallpaperProvider {
                 } else {
                     appCtx.registerReceiver(wallpaperChangedReceiver, filter)
                 }
+                registeredAppContext = appCtx
             }.onFailure {
                 receiverRegistered.set(false)
                 Log.w(TAG, "failed to register ACTION_WALLPAPER_CHANGED receiver: ${it.message}")
@@ -108,6 +111,12 @@ internal object PlasmaWallpaperProvider {
 
     fun unregisterChangeObserver(onChanged: () -> Unit) {
         listeners.remove(onChanged)
+        if (listeners.isEmpty() && receiverRegistered.compareAndSet(true, false)) {
+            registeredAppContext?.let { ctx ->
+                runCatching { ctx.unregisterReceiver(wallpaperChangedReceiver) }
+            }
+            registeredAppContext = null
+        }
     }
 
     /** Bumps generation so the next load refreshes from disk/system. */
@@ -148,8 +157,12 @@ internal object PlasmaWallpaperProvider {
         }
         val appCtx = context.applicationContext
         ioExecutor.execute {
-            val snapshot = loadBlocking(appCtx, w, h, privilegedService)
-            onReady(snapshot)
+            runCatching {
+                val snapshot = loadBlocking(appCtx, w, h, privilegedService)
+                onReady(snapshot)
+            }.onFailure {
+                Log.w(TAG, "wallpaper async load failed: ${it.message}")
+            }
         }
     }
 

@@ -23,7 +23,11 @@ static atomic_flag g_ring_lock = ATOMIC_FLAG_INIT;
 static void ring_lock(void)
 {
     while (atomic_flag_test_and_set_explicit(&g_ring_lock, memory_order_acquire)) {
-        /* short spin; critical section is < 20 instructions */
+#if defined(__aarch64__) || defined(__arm__)
+        __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+        __asm__ __volatile__("pause" ::: "memory");
+#endif
     }
 }
 

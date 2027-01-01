@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.ComposeView
 import moe.n4tsu.dextop.plasma.DextopNotification
 import moe.n4tsu.dextop.plasma.NotificationCenter
 import moe.n4tsu.dextop.plasma.SystemUiCuller
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -45,7 +46,10 @@ class RootPlasmaActivity : ComponentActivity() {
         const val EXTRA_LIGHT_THEME = "vdex_light_theme"
 
         @Volatile
-        internal var activeInstance: RootPlasmaActivity? = null
+        private var activeRef: WeakReference<RootPlasmaActivity>? = null
+
+        internal val activeInstance: RootPlasmaActivity?
+            get() = activeRef?.get()
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -116,13 +120,17 @@ class RootPlasmaActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        activeInstance = this
+        activeRef = WeakReference(this)
         backdropOnly = intent?.getBooleanExtra(EXTRA_BACKDROP_ONLY, false) ?: false
         val actualDisplay = display?.displayId ?: Display.DEFAULT_DISPLAY
         targetDisplayId = intent?.getIntExtra(EXTRA_TARGET_DISPLAY_ID, actualDisplay) ?: actualDisplay
         val lightTheme = intent?.getBooleanExtra(EXTRA_LIGHT_THEME, false) ?: false
         val initialPanel = parseInitialPanel(intent?.getStringExtra(EXTRA_INITIAL_PANEL))
 
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            runCatching { window.setHideOverlayWindows(true) }
+        }
+        window.decorView.filterTouchesWhenObscured = true
         SystemUiCuller.applyImmersiveChrome(window)
         VdexNativeBridge.tuneRenderThread()
         VdexNativeBridge.resetFrameStats()
@@ -140,6 +148,17 @@ class RootPlasmaActivity : ComponentActivity() {
             darkTheme = !lightTheme,
             activePanel = initialPanel,
         )
+
+        if (backdropOnly) {
+            setContentView(
+                ComposeView(this).apply {
+                    setContent {
+                        moe.n4tsu.dextop.plasma.PlasmaWallpaperLayer()
+                    }
+                }
+            )
+            return
+        }
 
         val wmCtrl = RootWindowController(applicationContext, targetDisplayId)
         val sysBridge = RootSystemSurfaceBridge(applicationContext)
@@ -336,6 +355,9 @@ class RootPlasmaActivity : ComponentActivity() {
         super.onPause()
         running = false
         mainHandler.removeCallbacks(clockRunnable)
+        runCatching { window.removeOnFrameMetricsAvailableListener(frameMetricsListener) }
+        metricsThread?.quitSafely()
+        metricsThread = null
         val stats = VdexNativeBridge.snapshotFrameStats(16.67f)
         if (stats.sampleCount > 0) {
             Log.i(
@@ -377,7 +399,7 @@ class RootPlasmaActivity : ComponentActivity() {
         metricsThread = null
         mainHandler.removeCallbacksAndMessages(null)
         bgExecutor.shutdownNow()
-        if (activeInstance === this) activeInstance = null
+        if (activeRef?.get() === this) activeRef = null
         super.onDestroy()
     }
 

@@ -27,7 +27,9 @@ internal data class RootPlasmaAppEntry(
     val label: String,
     val runningTaskId: Int = -1,
     val focused: Boolean = false,
-)
+) {
+    val searchKey: String = "${label.lowercase()} ${packageName.lowercase()}"
+}
 
 @Immutable
 internal data class RootPlasmaTopBarState(
@@ -57,7 +59,6 @@ internal data class RootQsTileState(
     val oemComponent: String? = null,
 )
 
-@Immutable
 internal data class RootQsState(
     val tiles: List<RootQsTileState> = emptyList(),
     val oemTiles: List<RootQsTileState> = emptyList(),
@@ -116,7 +117,6 @@ internal data class RootPlasmaContextMenuState(
     val anchorY: Int = 0,
 )
 
-@Immutable
 internal data class RootPlasmaShellState(
     val displayId: Int = 0,
     val displayWidth: Int = 1280,

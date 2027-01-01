@@ -217,7 +217,7 @@ internal class RootWindowController(
             appendLine("wait")
         }
         if (RootSuBridge.isSuModeActive()) {
-            return RootSuBridge.executeScript(script, timeoutSeconds = 6L).succeeded
+            return RootSuBridge.executeWmScript(script, timeoutSeconds = 6L).succeeded
         }
         return updates.all { (id, r) -> resizeTask(id, r) }
     }
@@ -294,7 +294,8 @@ internal class RootWindowController(
             false
         }
         if (viaBridge) return true
-        // Android 10-16 AOSP ActivityManagerShellCommand uses `am stack remove <taskId>`.
+        // Prefer `am task remove` on modern Android, falling back to `am stack remove`.
+        if (runPrivileged("am", "task", "remove", taskId.toString()) != null) return true
         if (runPrivileged("am", "stack", "remove", taskId.toString()) != null) return true
         val pkg = snap?.packageName
         if (!pkg.isNullOrBlank()) {
@@ -361,7 +362,7 @@ internal class RootWindowController(
     private fun runPrivileged(vararg args: String): String? {
         privilegedCommand?.invoke(args)?.let { return it }
         if (RootSuBridge.isSuModeActive()) {
-            val res = RootSuBridge.execute(*args, timeoutSeconds = 5L)
+            val res = RootSuBridge.executeWm(*args, timeoutSeconds = 5L)
             if (res.succeeded) return res.output
         }
         return null
@@ -376,7 +377,7 @@ internal class RootWindowController(
         val tasks = ArrayList<TaskSnapshot>()
         var currentDisplay = -1
         val displayRegex = Regex("""displayId=(\d+)""")
-        val taskRegex = Regex("""taskId=(\d+):\s+([a-zA-Z0-9_.\$]+)/[^\s]+\s+bounds=\[(\d+),(\d+)\]\[(\d+),(\d+)\]""")
+        val taskRegex = Regex("""taskId=(\d+):\s+([a-zA-Z0-9_.\$]+)/[^\s]+\s+bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
         for (line in output.lineSequence()) {
             displayRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { currentDisplay = it }
             if (currentDisplay != targetDisplayId) continue

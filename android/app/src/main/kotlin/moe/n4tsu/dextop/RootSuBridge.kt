@@ -177,6 +177,7 @@ internal object RootSuBridge {
 
     fun closePersistentShell() {
         persistentChannel.close()
+        wmChannel.close()
     }
 
     internal fun executeScriptOneShot(script: String, timeoutSeconds: Long = 20L): PrivilegedAccess.CommandResult {
@@ -222,9 +223,10 @@ internal object RootSuBridge {
 
     /** Executes a latency-sensitive window-management script without blocking behind background QS/telemetry polls. */
     fun executeWmScript(script: String, timeoutSeconds: Long = 6L): PrivilegedAccess.CommandResult {
-        val pooled = wmChannel.execute(script, timeoutSeconds)
-        if (pooled != null) return pooled
-        return executeOneShot(script, timeoutSeconds)
+        if (usePersistentChannel) {
+            wmChannel.execute(script, timeoutSeconds)?.let { return it }
+        }
+        return executeScriptOneShot(script, timeoutSeconds)
     }
 
     /**

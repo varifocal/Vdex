@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -89,7 +90,6 @@ internal fun RootPlasmaTopBar(
         modifier = modifier
             .fillMaxWidth()
             .height(36.dp)
-            .graphicsLayer {}
             .background(tokens.barBg)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -166,16 +166,13 @@ internal fun RootPlasmaTopBar(
                     )
                 }
             }
-            if (!state.micBlocked || !state.cameraBlocked) {
-                // Subtle privacy status dot when privacy sensors are monitored
-                if (state.micBlocked || state.cameraBlocked) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(tokens.privacyGreen),
-                    )
-                }
+            if (state.micBlocked || state.cameraBlocked) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(tokens.privacyGreen),
+                )
             }
         }
 
@@ -311,7 +308,6 @@ internal fun RootPlasmaDock(
     ) {
         Row(
             modifier = Modifier
-                .graphicsLayer {}
                 .clip(DockContainerShape)
                 .background(tokens.dockBg)
                 .border(1.dp, tokens.border, DockContainerShape)
@@ -474,7 +470,7 @@ internal fun RootPlasmaLauncherSheet(
         val q = query.trim().lowercase()
         apps.filter { app ->
             (!runningOnly || app.runningTaskId >= 0) &&
-                (q.isEmpty() || app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q))
+                (q.isEmpty() || app.searchKey.contains(q))
         }
     }
 
@@ -491,11 +487,11 @@ internal fun RootPlasmaLauncherSheet(
     ) {
         Column(
             modifier = Modifier
+                .imePadding()
                 .padding(bottom = metrics.dockHeight + 10.dp, start = 16.dp, end = 16.dp)
                 .widthIn(max = metrics.launcherMaxWidth)
                 .fillMaxWidth()
                 .height(metrics.launcherHeight)
-                .graphicsLayer {}
                 .clip(SheetShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, SheetShape)
@@ -566,7 +562,7 @@ internal fun RootPlasmaLauncherSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(items = filtered, key = { it.packageName }) { app ->
+                items(items = filtered, key = { it.packageName }, contentType = { "app_tile" }) { app ->
                     val onLaunchApp = remember(app, onLaunch) { { onLaunch(app) } }
                     val onPinApp = remember(app, onPinToggle) { { _: Float, _: Float -> onPinToggle(app) } }
                     Box(

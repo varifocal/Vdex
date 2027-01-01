@@ -125,11 +125,16 @@ internal object VdexRootOptimizer {
         // Single batched su read for all core + OEM chrome/desktop keys (replaces 16+ su spawns).
         val snapshot: Map<String, String> = if (engaged.compareAndSet(false, true) && !prefs.getBoolean(KEY_ENGAGED, false)) {
             val fresh = SystemUiCuller.readSettingsBatch(ALL_SNAPSHOT_SPECS)
+            if (fresh.isEmpty()) {
+                engaged.set(false)
+                Log.w(TAG, "aborting Display 0 engage: failed to snapshot baseline settings")
+                return
+            }
             val editor = prefs.edit().putBoolean(KEY_ENGAGED, true)
             for (spec in ALL_SNAPSHOT_SPECS) {
                 editor.putString(spec.id, fresh[spec.id].orEmpty())
             }
-            editor.apply()
+            editor.commit()
             fresh
         } else {
             loadSnapshotFromPrefs(prefs)
@@ -356,6 +361,7 @@ internal object VdexRootOptimizer {
             }
             if (Build.VERSION.SDK_INT >= 31) {
                 appendLine("device_config set_sync_disabled_for_tests none 2>/dev/null || true")
+                appendLine("device_config delete activity_manager max_phantom_processes 2>/dev/null || true")
                 appendRestoreSetting("global", "settings_enable_monitor_phantom_procs", snapshot["saved_monitor_phantom_procs"])
             }
             appendRestoreSetting("system", "min_refresh_rate", snapshot["saved_min_refresh_rate"])
