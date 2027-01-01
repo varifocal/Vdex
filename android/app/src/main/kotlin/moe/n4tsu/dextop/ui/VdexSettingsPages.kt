@@ -1163,6 +1163,7 @@ internal fun ExtrasSettingsPage(
     context: Context,
     fPrefs: SharedPreferences,
     revision: Int,
+    suActive: Boolean = false,
     onStatusMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1172,6 +1173,12 @@ internal fun ExtrasSettingsPage(
     var samsungDesktop by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.experimental_samsung_desktop_settings", false)) }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (suActive) {
+            HyperGameModeSection(
+                context = context,
+                onStatusMessage = onStatusMessage,
+            )
+        }
         SettingsGroup("Foldables & odd toggles") {
             switchRow("Auto-adjust on fold", "Resize the desktop when you open or close a foldable", "devices", foldableAuto) {
                 foldableAuto = it

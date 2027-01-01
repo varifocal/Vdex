@@ -2546,6 +2546,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         moe.n4tsu.dextop.privilege.RootBinderClient.init(applicationContext)
         RootSuBridge.syncPreferences(this)
         VdexRootOptimizer.recoverIfDirty(this)
+        HyperGameModeController.recoverIfDirty(this)
         if (serviceDestroyed) {
             Log.w(logTag, "Ignoring accessibility connection delivered after service destruction")
             return

@@ -226,7 +226,10 @@ open class MainActivity : ComponentActivity() {
         }
         moe.n4tsu.dextop.privilege.RootBinderClient.init(applicationContext)
         suModeEnabled = RootSuBridge.isSuModeEnabled(this)
-        if (suModeEnabled) probeRootAsync(silent = true)
+        if (suModeEnabled) {
+            probeRootAsync(silent = true)
+            HyperGameModeController.recoverIfDirty(this)
+        }
         runCatching { Shizuku.addRequestPermissionResultListener(permissionListener) }
         VdexAssetCache.prewarmSymbols()
         DextopShortcuts.publish(this)
@@ -1077,6 +1080,7 @@ open class MainActivity : ComponentActivity() {
                         context = this@MainActivity,
                         fPrefs = fPrefs,
                         revision = revision,
+                        suActive = suModeEnabled && rootGranted,
                         onStatusMessage = { msg -> statusMessage = msg },
                     )
                 }
