@@ -28,20 +28,22 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
+import android.content.Context
+import android.graphics.drawable.Drawable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.platform.LocalConfiguration
@@ -52,14 +54,57 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import moe.n4tsu.dextop.plasma.AospHorizontalBattery
+import moe.n4tsu.dextop.plasma.AospMotion
+import moe.n4tsu.dextop.plasma.DrawableIcon
 import moe.n4tsu.dextop.plasma.PlasmaWallpaperLayer
+import moe.n4tsu.dextop.plasma.Sym
 
 private val TopBarPillShape = RoundedCornerShape(14.dp)
 private val DockContainerShape = RoundedCornerShape(24.dp)
 private val DockItemShape = RoundedCornerShape(16.dp)
 private val SheetShape = RoundedCornerShape(26.dp)
 private val SearchBarShape = RoundedCornerShape(18.dp)
+
+private object RootAppIconCache {
+    private val cache = ConcurrentHashMap<String, Drawable>()
+    private val missing = ConcurrentHashMap<String, Boolean>()
+
+    fun peek(packageName: String): Drawable? = cache[packageName]
+
+    fun load(context: Context, packageName: String): Drawable? {
+        cache[packageName]?.let { return it }
+        if (missing.containsKey(packageName)) return null
+        val drawable = runCatching {
+            context.packageManager.getApplicationIcon(packageName)
+        }.getOrNull()
+        if (drawable != null) {
+            cache[packageName] = drawable
+        } else {
+            missing[packageName] = true
+        }
+        return drawable
+    }
+}
+
+@Composable
+private fun rememberAppIconDrawable(packageName: String?): Drawable? {
+    if (packageName.isNullOrBlank()) return null
+    val ctx = LocalContext.current
+    val initial = remember(packageName) { RootAppIconCache.peek(packageName) }
+    val loaded by produceState(initialValue = initial, key1 = packageName, key2 = ctx) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                RootAppIconCache.load(ctx, packageName)
+            }
+        }
+    }
+    return loaded
+}
 
 @Composable
 internal fun rememberRootPlasmaTokens(dark: Boolean): RootPlasmaTokens {
@@ -99,7 +144,7 @@ internal fun RootPlasmaTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .clip(TopBarPillShape)
                     .background(tokens.chipActiveBg)
@@ -108,8 +153,15 @@ internal fun RootPlasmaTopBar(
                         cursor = PointerIcon.Hand,
                         onPrimaryClick = onToggleLauncher,
                     )
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                Sym(
+                    name = "apps",
+                    tint = tokens.accent,
+                    size = 14.dp,
+                )
                 Text(
                     text = "Plasma",
                     color = tokens.textPrimary,
@@ -204,35 +256,47 @@ internal fun RootPlasmaTopBar(
                     )
                 }
                 if (state.dndActive) {
+                    Sym(
+                        name = "do_not_disturb_on",
+                        tint = tokens.accent,
+                        size = 14.dp,
+                        filled = true,
+                    )
+                }
+                if (state.bluetoothOn) {
+                    Sym(
+                        name = "bluetooth",
+                        tint = tokens.textSecondary,
+                        size = 14.dp,
+                    )
+                }
+                Sym(
+                    name = when {
+                        state.airplaneOn -> "airplanemode_active"
+                        state.wifiConnected -> "wifi"
+                        else -> "wifi_off"
+                    },
+                    tint = if (state.wifiConnected || state.airplaneOn) tokens.textPrimary else tokens.textSecondary,
+                    size = 14.dp,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AospHorizontalBattery(
+                        level = (state.batteryPct.coerceIn(0, 100)) / 100f,
+                        charging = state.charging,
+                        tint = tokens.textPrimary,
+                        height = 11.dp,
+                    )
                     Text(
-                        text = "DND",
-                        color = tokens.accent,
+                        text = "${state.batteryPct}%",
+                        color = tokens.textPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
                 }
-                if (state.bluetoothOn) {
-                    Text(
-                        text = "BT",
-                        color = tokens.textSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                    )
-                }
-                Text(
-                    text = if (state.airplaneOn) "Airplane" else if (state.wifiConnected) "Wi-Fi" else "Off",
-                    color = tokens.textPrimary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                )
-                Text(
-                    text = if (state.charging) "${state.batteryPct}%+" else "${state.batteryPct}%",
-                    color = tokens.textPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
             }
 
             Box(
@@ -244,41 +308,13 @@ internal fun RootPlasmaTopBar(
                         cursor = PointerIcon.Hand,
                         onPrimaryClick = onTogglePowerMenu,
                     )
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // Vector power glyph avoids missing-font tofu across OEM ROMs; geometry cached per size.
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .drawWithCache {
-                            val strokePx = 1.8.dp.toPx()
-                            val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
-                            val inset = 1.5.dp.toPx()
-                            val arcTopLeft = Offset(inset, inset)
-                            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-                            val lineStart = Offset(size.width / 2f, 0.5.dp.toPx())
-                            val lineEnd = Offset(size.width / 2f, size.height * 0.48f)
-                            val glyphColor = tokens.textPrimary
-                            onDrawBehind {
-                                drawArc(
-                                    color = glyphColor,
-                                    startAngle = -55f,
-                                    sweepAngle = 290f,
-                                    useCenter = false,
-                                    topLeft = arcTopLeft,
-                                    size = arcSize,
-                                    style = stroke,
-                                )
-                                drawLine(
-                                    color = glyphColor,
-                                    start = lineStart,
-                                    end = lineEnd,
-                                    strokeWidth = strokePx,
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                        },
+                Sym(
+                    name = "power_settings_new",
+                    tint = tokens.textPrimary,
+                    size = 15.dp,
                 )
             }
         }
@@ -331,10 +367,12 @@ internal fun RootPlasmaDock(
             DockButton(
                 idKey = "__apps__",
                 badge = "Apps",
+                symbolName = "apps",
+                packageName = null,
                 active = launcherOpen,
                 running = false,
+                hovered = interaction.hoveredDockIndex == -2,
                 tokens = tokens,
-                scaleProvider = { if (interaction.hoveredDockIndex == -2) 1.06f else 1f },
                 onHoverChanged = { hovered ->
                     interaction.hoveredDockIndex =
                         if (hovered) -2 else if (interaction.hoveredDockIndex == -2) -1 else interaction.hoveredDockIndex
@@ -355,16 +393,15 @@ internal fun RootPlasmaDock(
                                 if (hovered) index else if (interaction.hoveredDockIndex == index) -1 else interaction.hoveredDockIndex
                         }
                     }
-                    val scaleFn = remember(index, interaction) {
-                        { if (interaction.hoveredDockIndex == index) 1.08f else 1f }
-                    }
                     DockButton(
                         idKey = entry.packageName,
                         badge = entry.label,
+                        symbolName = null,
+                        packageName = entry.packageName,
                         active = entry.focused,
                         running = entry.runningTaskId >= 0,
+                        hovered = interaction.hoveredDockIndex == index,
                         tokens = tokens,
-                        scaleProvider = scaleFn,
                         onHoverChanged = onHoverEntry,
                         onPrimaryClick = onClickEntry,
                         onContextMenu = onMenuEntry,
@@ -376,10 +413,12 @@ internal fun RootPlasmaDock(
             DockButton(
                 idKey = "__show_desktop__",
                 badge = "Desk",
+                symbolName = "desktop_windows",
+                packageName = null,
                 active = false,
                 running = false,
+                hovered = interaction.hoveredDockIndex == -3,
                 tokens = tokens,
-                scaleProvider = { if (interaction.hoveredDockIndex == -3) 1.06f else 1f },
                 onHoverChanged = { hovered ->
                     interaction.hoveredDockIndex =
                         if (hovered) -3 else if (interaction.hoveredDockIndex == -3) -1 else interaction.hoveredDockIndex
@@ -396,25 +435,51 @@ internal fun RootPlasmaDock(
 private fun DockButton(
     idKey: String,
     badge: String,
+    symbolName: String?,
+    packageName: String?,
     active: Boolean,
     running: Boolean,
+    hovered: Boolean,
     tokens: RootPlasmaTokens,
-    scaleProvider: () -> Float,
     onHoverChanged: (Boolean) -> Unit,
     onPrimaryClick: () -> Unit,
     onContextMenu: () -> Unit,
     onMiddleClick: () -> Unit,
 ) {
+    val iconDrawable = rememberAppIconDrawable(packageName)
+    val scale by animateFloatAsState(
+        targetValue = if (hovered) 1.12f else 1f,
+        animationSpec = AospMotion.spatialFast(),
+        label = "dock_scale",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            active -> tokens.chipActiveBg
+            hovered -> tokens.cardActiveBg
+            else -> tokens.chipBg
+        },
+        animationSpec = AospMotion.effectsFast(),
+        label = "dock_bg",
+    )
+    val indicatorWidth by animateDpAsState(
+        targetValue = when {
+            active -> 18.dp
+            running -> 6.dp
+            else -> 0.dp
+        },
+        animationSpec = AospMotion.spatialFast(),
+        label = "dock_indicator",
+    )
+
     Column(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .graphicsLayer {
-                val s = scaleProvider()
-                scaleX = s
-                scaleY = s
+                scaleX = scale
+                scaleY = scale
             }
             .clip(DockItemShape)
-            .background(if (active) tokens.chipActiveBg else tokens.chipBg)
+            .background(bgColor)
             .plasmaUnifiedPointer(
                 key = idKey,
                 cursor = PointerIcon.Hand,
@@ -423,23 +488,56 @@ private fun DockButton(
                 onContextMenu = { _, _ -> onContextMenu() },
                 onMiddleClick = onMiddleClick,
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = badge,
-            color = tokens.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 88.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            when {
+                symbolName != null -> Sym(
+                    name = symbolName,
+                    tint = if (active) tokens.accent else tokens.textPrimary,
+                    size = 18.dp,
+                    filled = active,
+                )
+                iconDrawable != null -> DrawableIcon(
+                    drawable = iconDrawable,
+                    size = 24.dp,
+                )
+                else -> Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(tokens.cardActiveBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badge.firstOrNull()?.uppercase() ?: "?",
+                        color = tokens.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            if (symbolName != null || active || hovered) {
+                Text(
+                    text = badge,
+                    color = tokens.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 84.dp),
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Box(
             modifier = Modifier
-                .size(width = if (active) 16.dp else 6.dp, height = 3.dp)
+                .size(width = indicatorWidth, height = 3.dp)
                 .clip(CircleShape)
                 .background(
                     when {
@@ -508,35 +606,46 @@ internal fun RootPlasmaLauncherSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 44.dp)
                         .clip(SearchBarShape)
                         .background(tokens.cardBg)
                         .border(1.dp, tokens.border, SearchBarShape)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.CenterStart,
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Search ${apps.size} applications…",
-                            color = tokens.textSecondary,
-                            fontSize = 13.sp,
+                    Sym(
+                        name = "search",
+                        tint = tokens.textSecondary,
+                        size = 16.dp,
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Search ${apps.size} applications…",
+                                color = tokens.textSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = TextStyle(color = tokens.textPrimary, fontSize = 13.sp),
+                            cursorBrush = SolidColor(tokens.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { filtered.firstOrNull()?.let(onLaunch) },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = TextStyle(color = tokens.textPrimary, fontSize = 13.sp),
-                        cursorBrush = SolidColor(tokens.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { filtered.firstOrNull()?.let(onLaunch) },
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
 
                 FilterPill(
@@ -565,9 +674,10 @@ internal fun RootPlasmaLauncherSheet(
                 items(items = filtered, key = { it.packageName }, contentType = { "app_tile" }) { app ->
                     val onLaunchApp = remember(app, onLaunch) { { onLaunch(app) } }
                     val onPinApp = remember(app, onPinToggle) { { _: Float, _: Float -> onPinToggle(app) } }
-                    Box(
+                    val iconDrawable = rememberAppIconDrawable(app.packageName)
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = 50.dp)
+                            .heightIn(min = 52.dp)
                             .clip(DockItemShape)
                             .background(if (app.runningTaskId >= 0) tokens.cardActiveBg else tokens.cardBg)
                             .plasmaUnifiedPointer(
@@ -576,9 +686,31 @@ internal fun RootPlasmaLauncherSheet(
                                 onPrimaryClick = onLaunchApp,
                                 onContextMenu = onPinApp,
                             )
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        if (iconDrawable != null) {
+                            DrawableIcon(
+                                drawable = iconDrawable,
+                                size = 28.dp,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.chipActiveBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = app.label.firstOrNull()?.uppercase() ?: "?",
+                                    color = tokens.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                         Text(
                             text = app.label,
                             color = tokens.textPrimary,
@@ -586,6 +718,7 @@ internal fun RootPlasmaLauncherSheet(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }

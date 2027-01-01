@@ -34,8 +34,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import moe.n4tsu.dextop.plasma.AospMotion
+import moe.n4tsu.dextop.plasma.Sym
 
 private val FocusedTitleBg = Color(0xEB1B212D)
 private val UnfocusedTitleBg = Color(0xD6141820)
@@ -78,13 +81,18 @@ internal fun RootWindowTitlebar(
     val router = remember(window.taskId) { PlasmaInputRouter() }
     val hostView = LocalView.current
     val screenLoc = remember { IntArray(2) }
+    val titleBg by animateColorAsState(
+        targetValue = if (window.focused) FocusedTitleBg else UnfocusedTitleBg,
+        animationSpec = AospMotion.effectsFast(),
+        label = "title_bg",
+    )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(32.dp)
             .clip(TitleBarShape)
-            .background(if (window.focused) FocusedTitleBg else UnfocusedTitleBg)
+            .background(titleBg)
             .border(1.dp, TitleBorder, TitleBarShape)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -223,21 +231,21 @@ internal fun RootWindowTitlebar(
         ) {
             TitleControlChip(
                 idKey = "min_${window.taskId}",
-                glyph = "–",
+                symbolName = "minimize",
                 description = "Minimize ${window.label}",
                 destructive = false,
                 onClick = onMinimize,
             )
             TitleControlChip(
                 idKey = "max_${window.taskId}",
-                glyph = if (window.maximized) "❐" else "□",
+                symbolName = if (window.maximized) "filter_none" else "crop_square",
                 description = if (window.maximized) "Restore ${window.label}" else "Maximize ${window.label}",
                 destructive = false,
                 onClick = onToggleMaximize,
             )
             TitleControlChip(
                 idKey = "close_${window.taskId}",
-                glyph = "×",
+                symbolName = "close",
                 description = "Close ${window.label}",
                 destructive = true,
                 onClick = onClose,
@@ -249,7 +257,7 @@ internal fun RootWindowTitlebar(
 @Composable
 private fun TitleControlChip(
     idKey: String,
-    glyph: String,
+    symbolName: String,
     description: String,
     destructive: Boolean,
     onClick: () -> Unit,
@@ -271,12 +279,10 @@ private fun TitleControlChip(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = glyph,
-            color = TitleText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
+        Sym(
+            name = symbolName,
+            tint = TitleText,
+            size = 14.dp,
         )
     }
 }

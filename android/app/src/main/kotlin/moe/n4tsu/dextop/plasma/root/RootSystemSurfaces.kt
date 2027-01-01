@@ -34,14 +34,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import moe.n4tsu.dextop.plasma.AospMotion
+import moe.n4tsu.dextop.plasma.Sym
 
 private val PanelOuterShape = RoundedCornerShape(26.dp)
 private val TilePillShape = RoundedCornerShape(20.dp)
@@ -87,7 +90,6 @@ internal fun RootPlasmaQsPanel(
             modifier = Modifier
                 .padding(top = metrics.topBarHeight + 8.dp, end = 12.dp, bottom = metrics.dockHeight + 8.dp)
                 .width(metrics.qsWidth)
-                .graphicsLayer {}
                 .clip(PanelOuterShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, PanelOuterShape)
@@ -325,6 +327,27 @@ private fun QsTilePairRow(
     }
 }
 
+private fun qsTileSymbol(id: String, active: Boolean): String = when (id) {
+    "wifi" -> if (active) "wifi" else "wifi_off"
+    "bluetooth" -> "bluetooth"
+    "mobile_data" -> "signal_cellular_alt"
+    "hotspot" -> "wifi_tethering"
+    "airplane" -> "airplanemode_active"
+    "dnd" -> "do_not_disturb_on"
+    "location" -> "location_on"
+    "nfc" -> "devices"
+    "battery_saver" -> "battery_saver"
+    "dark_theme" -> "dark_mode"
+    "night_light" -> "nightlight"
+    "extra_dim" -> "contrast"
+    "auto_rotate" -> "screen_rotation"
+    "auto_sync" -> "restart_alt"
+    "torch" -> "bolt"
+    "mic_privacy" -> if (active) "mic" else "mic_off"
+    "camera_privacy" -> "videocam"
+    else -> "tune"
+}
+
 @Composable
 private fun QsTilePill(
     tile: RootQsTileState,
@@ -332,14 +355,24 @@ private fun QsTilePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bg = if (tile.active) tokens.cardActiveBg else tokens.cardBg
-    val indicatorColor = if (tile.active) tokens.accent else tokens.textSecondary.copy(alpha = 0.4f)
+    val bg by animateColorAsState(
+        targetValue = if (tile.active) tokens.cardActiveBg else tokens.cardBg,
+        animationSpec = AospMotion.effectsFast(),
+        label = "qs_tile_bg",
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (tile.active) 24.dp else 14.dp,
+        animationSpec = AospMotion.spatialFast(),
+        label = "qs_tile_radius",
+    )
+    val tileShape = RoundedCornerShape(cornerRadius)
+    val iconTint = if (tile.active) tokens.accent else tokens.textSecondary
     Row(
         modifier = modifier
             .heightIn(min = 56.dp)
-            .clip(TilePillShape)
+            .clip(tileShape)
             .background(bg)
-            .border(1.dp, tokens.border.copy(alpha = if (tile.active) 0.8f else 0.35f), TilePillShape)
+            .border(1.dp, tokens.border.copy(alpha = if (tile.active) 0.8f else 0.35f), tileShape)
             .plasmaUnifiedPointer(
                 key = tile.id,
                 cursor = PointerIcon.Hand,
@@ -349,11 +382,11 @@ private fun QsTilePill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(indicatorColor),
+        Sym(
+            name = qsTileSymbol(tile.id, tile.active),
+            tint = iconTint,
+            size = 18.dp,
+            filled = tile.active,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -493,7 +526,6 @@ internal fun RootNotificationPanel(
                 .padding(top = metrics.topBarHeight + 8.dp, bottom = metrics.dockHeight + 8.dp)
                 .width(metrics.notifWidth)
                 .heightIn(min = 200.dp, max = 460.dp)
-                .graphicsLayer {}
                 .clip(PanelOuterShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, PanelOuterShape)
@@ -606,11 +638,10 @@ internal fun RootNotificationPanel(
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = "×",
-                                        color = tokens.textPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
+                                    Sym(
+                                        name = "close",
+                                        tint = tokens.textPrimary,
+                                        size = 15.dp,
                                     )
                                 }
                             }
@@ -646,11 +677,11 @@ internal fun RootHeadsUpPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(tokens.accent),
+        Sym(
+            name = "notifications",
+            tint = tokens.accent,
+            size = 16.dp,
+            filled = true,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -753,7 +784,6 @@ internal fun RootPowerMenuSheet(
             modifier = Modifier
                 .padding(top = metrics.topBarHeight + 8.dp, bottom = metrics.dockHeight + 12.dp)
                 .width(metrics.powerWidth)
-                .graphicsLayer {}
                 .clip(PanelOuterShape)
                 .background(tokens.sheetBg)
                 .border(1.dp, tokens.border, PanelOuterShape)
