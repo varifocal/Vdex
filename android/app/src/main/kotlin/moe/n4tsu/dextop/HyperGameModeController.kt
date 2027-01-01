@@ -163,6 +163,11 @@ internal object HyperGameModeController {
         SettingSpec("saved_pointer_location", "system", "pointer_location"),
         SettingSpec("saved_cached_freezer", "global", "cached_apps_freezer"),
         SettingSpec("saved_nav_gesture_while_hidden", "global", "navigation_bar_gesture_while_hidden"),
+        SettingSpec("saved_restricted_perf", "global", "restricted_device_performance"),
+        SettingSpec("saved_low_power", "global", "low_power"),
+        SettingSpec("saved_back_gesture_left", "secure", "back_gesture_inset_scale_left"),
+        SettingSpec("saved_back_gesture_right", "secure", "back_gesture_inset_scale_right"),
+        SettingSpec("saved_game_double_swipe", "secure", "game_double_swipe_enable"),
     )
 
     private val ALL_SPECS: List<SettingSpec> =
@@ -701,6 +706,9 @@ internal object HyperGameModeController {
         appendLine("settings put global policy_control immersive.full=* 2>/dev/null || true")
         appendLine("settings put global navigation_bar_gesture_hint 0 2>/dev/null || true")
         appendLine("settings put global navigation_bar_gesture_while_hidden 0 2>/dev/null || true")
+        appendLine("settings put secure back_gesture_inset_scale_left 0 2>/dev/null || true")
+        appendLine("settings put secure back_gesture_inset_scale_right 0 2>/dev/null || true")
+        appendLine("settings put secure game_double_swipe_enable 0 2>/dev/null || true")
         appendLine("settings put global navigationbar_hide_bar_enabled 1 2>/dev/null || true")
         appendLine("settings put secure hide_navigationbar_enable 3 2>/dev/null || true")
         appendLine("settings put global task_bar 0 2>/dev/null || true")
@@ -769,11 +777,14 @@ internal object HyperGameModeController {
             "(i=0; while [ \"\$i\" -lt 30 ]; do " +
                 "_gpid=\$(pidof $qTarget 2>/dev/null | awk '{print \$1}'); " +
                 "if [ -n \"\$_gpid\" ]; then " +
-                "for _cg in /dev/cpuset/top-app/cgroup.procs /sys/fs/cgroup/cpuset/top-app/cgroup.procs /sys/fs/cgroup/top-app/cgroup.procs; do " +
-                "[ -w \"\$_cg\" ] && echo \"\$_gpid\" > \"\$_cg\" 2>/dev/null && break; done; " +
+                "for _cg in /dev/cpuset/top-app/cgroup.procs /sys/fs/cgroup/cpuset/top-app/cgroup.procs /sys/fs/cgroup/top-app/cgroup.procs /dev/cpuctl/top-app/cgroup.procs; do " +
+                "[ -w \"\$_cg\" ] && echo \"\$_gpid\" > \"\$_cg\" 2>/dev/null || true; done; " +
                 "for _tid in /proc/\$_gpid/task/*; do _t=\${_tid##*/}; renice -n -15 -p \"\$_t\" 2>/dev/null || true; done; " +
                 "ionice -c 1 -n 0 -p \"\$_gpid\" 2>/dev/null || true; " +
                 "echo -500 > \"/proc/\$_gpid/oom_score_adj\" 2>/dev/null || true; " +
+                "for _p in /sys/devices/system/cpu/cpufreq/policy*; do " +
+                "_mx=\$(cat \"\$_p/cpuinfo_max_freq\" 2>/dev/null || true); " +
+                "[ -n \"\$_mx\" ] && echo \"\$_mx\" > \"\$_p/scaling_max_freq\" 2>/dev/null || true; done; " +
                 "break; fi; sleep 0.2; i=\$((i+1)); done) >/dev/null 2>&1 &",
         )
     }
@@ -833,6 +844,11 @@ internal object HyperGameModeController {
         )
         appendRestoreSetting("global", "navigation_bar_gesture_hint", snapshot["oem_global_nav_gesture_hint"].orEmpty().ifBlank { "1" })
         appendRestoreSetting("global", "navigation_bar_gesture_while_hidden", snapshot["saved_nav_gesture_while_hidden"])
+        appendRestoreSetting("secure", "back_gesture_inset_scale_left", snapshot["saved_back_gesture_left"])
+        appendRestoreSetting("secure", "back_gesture_inset_scale_right", snapshot["saved_back_gesture_right"])
+        appendRestoreSetting("secure", "game_double_swipe_enable", snapshot["saved_game_double_swipe"])
+        appendRestoreSetting("global", "restricted_device_performance", snapshot["saved_restricted_perf"])
+        appendRestoreSetting("global", "low_power", snapshot["saved_low_power"])
         appendRestoreSetting("global", "navigationbar_hide_bar_enabled", snapshot["oem_global_navbar_hide_bar"])
         appendRestoreSetting("secure", "hide_navigationbar_enable", snapshot["oem_secure_hide_navbar_enable"])
         appendRestoreSetting("global", "task_bar", snapshot["oem_global_task_bar"])

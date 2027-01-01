@@ -67,8 +67,14 @@ class HyperGameModeControllerTest {
                 __CPU__
                 /sys/devices/system/cpu/cpufreq/policy0|300000|1804800|300000|1324800|walt|walt conservative powersave performance schedutil|300000 1190400 1804800
                 /sys/devices/system/cpu/cpufreq/policy6|691200|2208000|691200|1228800|walt|walt conservative powersave performance schedutil|691200 1555200 2208000
+                __CORECTL__
+                /sys/devices/system/cpu/cpu0/core_ctl/enable=1
                 __GPU__
                 /sys/class/kgsl/kgsl-3d0/devfreq|msm-adreno-tz|msm-adreno-tz|266000000|840000000|266000000 650000000 840000000|/sys/class/kgsl/kgsl-3d0|0|0|0
+                __SCHED__
+                uclamp_min=1.00
+                latency_sensitive=0
+                walt_boost=0
                 __VM__
                 swappiness=160
                 vfs_cache_pressure=100
@@ -90,6 +96,8 @@ class HyperGameModeControllerTest {
             "saved_peak_refresh_rate" to "90.0",
             "saved_monitor_phantom_procs" to "true",
             "saved_disable_window_blurs" to "0",
+            "saved_restricted_perf" to "1,1",
+            "saved_low_power" to "0",
             "oem_global_task_bar" to "1",
             "oem_global_nav_gesture_hint" to "1",
         )
@@ -107,6 +115,14 @@ class HyperGameModeControllerTest {
         // Alarms-only DND blocks calls/alerts without muting/locking media volume!
         assertContains(engage, "cmd notification set_dnd alarms")
         assertContains(engage, "settings put global zen_mode 3")
+        // Never enable AOSP FIXED_PERFORMANCE (it caps CPU clocks to a low benchmark floor).
+        assertContains(engage, "cmd power set-fixed-performance-mode-enabled false")
+        assertFalse(engage.contains("set-fixed-performance-mode-enabled true"))
+        assertContains(engage, "settings put global restricted_device_performance 0,0")
+        assertContains(engage, "echo 0 > /sys/devices/system/cpu/cpu0/core_ctl/enable")
+        assertContains(engage, "echo 85 > /dev/cpuctl/top-app/cpu.uclamp.min")
+        assertContains(engage, "echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive")
+        assertContains(engage, "echo 2 > /proc/sys/walt/sched_boost")
         assertContains(engage, "settings put global navigation_bar_gesture_hint 0")
         assertContains(engage, "am force-stop com.android.vending")
         assertContains(engage, "am force-stop com.samsung.android.game.gos")
@@ -128,6 +144,10 @@ class HyperGameModeControllerTest {
         )
         assertContains(restore, "am force-stop com.example.game")
         assertContains(restore, "cmd power set-fixed-performance-mode-enabled false")
+        assertContains(restore, "echo 1 > /sys/devices/system/cpu/cpu0/core_ctl/enable")
+        assertContains(restore, "echo 1.00 > /dev/cpuctl/top-app/cpu.uclamp.min")
+        assertContains(restore, "echo 0 > /proc/sys/walt/sched_boost")
+        assertContains(restore, "settings put global restricted_device_performance 1,1")
         assertContains(restore, "echo walt > /sys/devices/system/cpu/cpufreq/policy6/scaling_governor")
         assertContains(restore, "echo 266000000 > /sys/class/kgsl/kgsl-3d0/devfreq/min_freq")
         assertContains(restore, "echo 160 > /proc/sys/vm/swappiness")

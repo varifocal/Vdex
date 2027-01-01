@@ -2,13 +2,16 @@ package moe.n4tsu.dextop
 
 import android.content.Context
 import android.hardware.display.DisplayManager
-import android.os.Build
 import android.view.Display
 
 /**
- * Dynamically probes real CPU cpufreq policies, GPU devfreq nodes, KGSL knobs,
- * VM swappiness, and display refresh rates from the current device and builds
- * reversible power profiles (never hardcoded to a single SoC).
+ * Dynamically probes real CPU cpufreq policies, core_ctl pausing, EAS uclamp,
+ * WALT sched_boost, GPU devfreq/KGSL nodes, VM swappiness, and display refresh
+ * rates from the current device and builds reversible power profiles.
+ *
+ * Deliberately keeps AOSP `set-fixed-performance-mode-enabled` FALSE during gaming:
+ * AOSP `Mode::FIXED_PERFORMANCE` is a benchmark repeatability mode that clamps CPU
+ * clocks DOWN to a reduced sustained ceiling instead of boosting peak performance.
  */
 internal object HyperPowerProfiles {
 
@@ -44,6 +47,10 @@ internal object HyperPowerProfiles {
     internal data class HardwareProfileSnapshot(
         val cpuPolicies: List<CpuPolicyInfo>,
         val gpuNodes: List<GpuNodeInfo>,
+        val savedCoreCtlEnable: Map<String, String>,
+        val savedTopAppUclampMin: String,
+        val savedTopAppLatencySensitive: String,
+        val savedWaltSchedBoost: String,
         val savedSwappiness: String,
         val savedVfsCachePressure: String,
         val maxPanelHz: Int,
@@ -53,12 +60,13 @@ internal object HyperPowerProfiles {
     internal data class DynamicProfile(
         val id: String,
         val title: String,
+        val shortTitle: String,
         val subtitle: String,
         val specBadge: String,
         val symbol: String,
     )
 
-    /** Reads actual CPU/GPU/VM/display capabilities in a single batched root shell call. */
+    /** Reads actual CPU/GPU/scheduler/VM/display capabilities in one batched root call. */
     fun probe(context: Context): HardwareProfileSnapshot {
         val (minHz, maxHz) = detectPanelHzRange(context)
         val probeScript = """
@@ -73,6 +81,11 @@ internal object HyperPowerProfiles {
               agov=${'$'}(cat "${'$'}p/scaling_available_governors" 2>/dev/null || true)
               afreq=${'$'}(cat "${'$'}p/scaling_available_frequencies" 2>/dev/null || true)
               printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "${'$'}p" "${'$'}cmin" "${'$'}cmax" "${'$'}smin" "${'$'}smax" "${'$'}gov" "${'$'}agov" "${'$'}afreq"
+            done
+            printf '__CORECTL__\n'
+            for cc in /sys/devices/system/cpu/cpu*/core_ctl/enable; do
+              [ -f "${'$'}cc" ] || continue
+              printf '%s=%s\n' "${'$'}cc" "${'$'}(cat "${'$'}cc" 2>/dev/null || true)"
             done
             printf '__GPU__\n'
             for g in /sys/class/kgsl/kgsl-3d0/devfreq /sys/class/misc/mali0/device/devfreq/* /sys/devices/platform/*.gpu/devfreq/* /sys/class/devfreq/*gpu*; do
@@ -93,6 +106,10 @@ internal object HyperPowerProfiles {
               fi
               printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${'$'}g" "${'$'}gov" "${'$'}agov" "${'$'}minf" "${'$'}maxf" "${'$'}afreq" "${'$'}kgsl" "${'$'}fclk" "${'$'}fbus" "${'$'}frail"
             done
+            printf '__SCHED__\n'
+            printf 'uclamp_min=%s\n' "${'$'}(cat /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true)"
+            printf 'latency_sensitive=%s\n' "${'$'}(cat /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true)"
+            printf 'walt_boost=%s\n' "${'$'}(cat /proc/sys/walt/sched_boost 2>/dev/null || true)"
             printf '__VM__\n'
             printf 'swappiness=%s\n' "${'$'}(cat /proc/sys/vm/swappiness 2>/dev/null || true)"
             printf 'vfs_cache_pressure=%s\n' "${'$'}(cat /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true)"
@@ -103,13 +120,19 @@ internal object HyperPowerProfiles {
 
     internal fun parseProbeOutput(output: String, minHz: Int, maxHz: Int): HardwareProfileSnapshot {
         val cpus = ArrayList<CpuPolicyInfo>()
+        val coreCtl = LinkedHashMap<String, String>()
         val gpus = ArrayList<GpuNodeInfo>()
+        var uclampMin = ""
+        var latencySens = ""
+        var waltBoost = ""
         var swappiness = ""
         var vfsPressure = ""
         var section = ""
         output.lineSequence().forEach { raw ->
             val line = raw.trim()
-            if (line == "__CPU__" || line == "__GPU__" || line == "__VM__") {
+            if (line == "__CPU__" || line == "__CORECTL__" || line == "__GPU__" ||
+                line == "__SCHED__" || line == "__VM__"
+            ) {
                 section = line
                 return@forEach
             }
@@ -125,6 +148,12 @@ internal object HyperPowerProfiles {
                         val sMax = p[4].toLongOrNull() ?: maxK
                         val govs = p[6].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toSet()
                         cpus.add(CpuPolicyInfo(p[0], minK, maxK, sMin, sMax, p[5].trim(), govs, freqs))
+                    }
+                }
+                "__CORECTL__" -> {
+                    val eq = line.indexOf('=')
+                    if (eq > 0 && line.startsWith("/sys/")) {
+                        coreCtl[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
                     }
                 }
                 "__GPU__" -> {
@@ -150,20 +179,36 @@ internal object HyperPowerProfiles {
                         )
                     }
                 }
+                "__SCHED__" -> {
+                    if (line.startsWith("uclamp_min=")) uclampMin = line.substringAfter('=').trim()
+                    if (line.startsWith("latency_sensitive=")) latencySens = line.substringAfter('=').trim()
+                    if (line.startsWith("walt_boost=")) waltBoost = line.substringAfter('=').trim()
+                }
                 "__VM__" -> {
                     if (line.startsWith("swappiness=")) swappiness = line.substringAfter('=').trim()
                     if (line.startsWith("vfs_cache_pressure=")) vfsPressure = line.substringAfter('=').trim()
                 }
             }
         }
-        return HardwareProfileSnapshot(cpus, gpus, swappiness, vfsPressure, maxHz, minHz)
+        return HardwareProfileSnapshot(
+            cpuPolicies = cpus,
+            gpuNodes = gpus,
+            savedCoreCtlEnable = coreCtl,
+            savedTopAppUclampMin = uclampMin,
+            savedTopAppLatencySensitive = latencySens,
+            savedWaltSchedBoost = waltBoost,
+            savedSwappiness = swappiness,
+            savedVfsCachePressure = vfsPressure,
+            maxPanelHz = maxHz,
+            minPanelHz = minHz,
+        )
     }
 
     /** Dynamically builds profile list with real CPU/GPU frequencies from [hw]. */
     fun buildDynamicProfiles(hw: HardwareProfileSnapshot): List<DynamicProfile> {
         val peakCpuMhz = (hw.cpuPolicies.maxOfOrNull { it.maxFreqKhz } ?: 0L) / 1000L
         val ecoCpuMhz = (hw.cpuPolicies.maxOfOrNull { nearestFreq(it, 0.65) } ?: 0L) / 1000L
-        val perfMinMhz = (hw.cpuPolicies.maxOfOrNull { nearestFreq(it, 0.65) } ?: 0L) / 1000L
+        val perfMinMhz = (hw.cpuPolicies.maxOfOrNull { nearestFreq(it, 0.50) } ?: 0L) / 1000L
         val gpuMaxMhz = formatGpuMhz(hw.gpuNodes.maxOfOrNull { it.savedMaxFreq } ?: 0L)
         val gpuMidMhz = formatGpuMhz(hw.gpuNodes.maxOfOrNull { nearestGpuFreq(it, 0.68) } ?: 0L)
 
@@ -172,7 +217,7 @@ internal object HyperPowerProfiles {
             append("${hw.minPanelHz}Hz")
         }
         val balSpec = buildString {
-            if (peakCpuMhz > 0) append("Stock ${hw.cpuPolicies.firstOrNull()?.savedGovernor ?: "sched"} · ")
+            if (peakCpuMhz > 0) append("Unlocked ${peakCpuMhz}MHz · ")
             append("${hw.maxPanelHz}Hz")
         }
         val perfSpec = buildString {
@@ -181,15 +226,16 @@ internal object HyperPowerProfiles {
             append(" · ${hw.maxPanelHz}Hz")
         }
         val ocSpec = buildString {
-            if (peakCpuMhz > 0) append("CPU ${peakCpuMhz}MHz Lock")
+            if (peakCpuMhz > 0) append("CPU ${peakCpuMhz}MHz")
             if (gpuMaxMhz > 0) append(" · GPU ${gpuMaxMhz}MHz")
-            append(" · ${hw.maxPanelHz}Hz")
+            append(" · All Cores · ${hw.maxPanelHz}Hz")
         }
 
         return listOf(
             DynamicProfile(
                 id = PROFILE_ECO,
                 title = "Cool / Eco",
+                shortTitle = "Eco",
                 subtitle = "Low heat, capped clocks, lower refresh",
                 specBadge = ecoSpec,
                 symbol = "battery_saver",
@@ -197,21 +243,24 @@ internal object HyperPowerProfiles {
             DynamicProfile(
                 id = PROFILE_BALANCED,
                 title = "Balanced",
-                subtitle = "Stock governors, unlocked ceiling",
+                shortTitle = "Balanced",
+                subtitle = "Unlocked ceiling with dynamic WALT/EAS scaling",
                 specBadge = balSpec,
                 symbol = "tune",
             ),
             DynamicProfile(
                 id = PROFILE_PERFORMANCE,
                 title = "Performance",
-                subtitle = "PowerHAL fixed-perf + high clock floors",
+                shortTitle = "Perf",
+                subtitle = "All cores unpaused, EAS uclamp boost, high floors",
                 specBadge = perfSpec,
                 symbol = "bolt",
             ),
             DynamicProfile(
                 id = PROFILE_OVERCLOCK,
                 title = "Max Boost",
-                subtitle = "Performance governor + peak CPU/GPU lock",
+                shortTitle = "Max",
+                subtitle = "Full clock ceiling, performance gov, peak GPU & uclamp",
                 specBadge = ocSpec,
                 symbol = "sports_esports",
             ),
@@ -225,11 +274,24 @@ internal object HyperPowerProfiles {
         sdkInt: Int,
         targetPackage: String? = null,
     ): String = buildString {
+        // Never enable AOSP FIXED_PERFORMANCE during gaming: it lowers CPU ceilings to a
+        // reduced benchmark floor on Qualcomm/Samsung PowerHAL.
+        if (sdkInt >= 30) {
+            appendLine("cmd power set-fixed-performance-mode-enabled false 2>/dev/null || true")
+        }
+        // Lift Android/OEM 70% CPU speed limiter and battery saver cap.
+        if (profileId != PROFILE_ECO) {
+            appendLine("settings put global restricted_device_performance 0,0 2>/dev/null || true")
+            appendLine("settings put global low_power 0 2>/dev/null || true")
+        }
+
         when (profileId) {
             PROFILE_ECO -> {
-                if (sdkInt >= 30) appendLine("cmd power set-fixed-performance-mode-enabled false 2>/dev/null || true")
                 if (sdkInt >= 31 && !targetPackage.isNullOrBlank()) {
                     appendLine("cmd game mode standard ${RootSuBridge.shellQuote(targetPackage)} 2>/dev/null || true")
+                }
+                for ((ccPath, saved) in hw.savedCoreCtlEnable) {
+                    if (saved.isNotEmpty()) appendLine("echo $saved > ${RootSuBridge.shellQuote(ccPath)} 2>/dev/null || true")
                 }
                 for (cpu in hw.cpuPolicies) {
                     val gov = when {
@@ -256,43 +318,54 @@ internal object HyperPowerProfiles {
                         appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_rail_on")} 2>/dev/null || true")
                     }
                 }
+                appendLine("echo 0 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+                appendLine("echo 0 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
+                appendLine("echo 0 > /proc/sys/walt/sched_boost 2>/dev/null || true")
                 appendLine("settings put system min_refresh_rate ${hw.minPanelHz} 2>/dev/null || true")
                 appendLine("settings put system peak_refresh_rate ${hw.minPanelHz} 2>/dev/null || true")
             }
 
             PROFILE_BALANCED -> {
-                if (sdkInt >= 30) appendLine("cmd power set-fixed-performance-mode-enabled false 2>/dev/null || true")
                 if (sdkInt >= 31 && !targetPackage.isNullOrBlank()) {
                     appendLine("cmd game mode standard ${RootSuBridge.shellQuote(targetPackage)} 2>/dev/null || true")
+                }
+                for (ccPath in hw.savedCoreCtlEnable.keys) {
+                    appendLine("echo 0 > ${RootSuBridge.shellQuote(ccPath)} 2>/dev/null || true")
                 }
                 for (cpu in hw.cpuPolicies) {
                     if (cpu.savedGovernor.isNotEmpty()) {
                         appendLine("echo ${RootSuBridge.shellQuote(cpu.savedGovernor)} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_governor")} 2>/dev/null || true")
                     }
-                    if (cpu.minFreqKhz > 0) appendLine("echo ${cpu.minFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                     if (cpu.maxFreqKhz > 0) appendLine("echo ${cpu.maxFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
+                    if (cpu.minFreqKhz > 0) appendLine("echo ${cpu.minFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                 }
                 for (gpu in hw.gpuNodes) {
                     if (gpu.savedGovernor.isNotEmpty()) {
                         appendLine("echo ${RootSuBridge.shellQuote(gpu.savedGovernor)} > ${RootSuBridge.shellQuote("${gpu.dir}/governor")} 2>/dev/null || true")
                     }
-                    if (gpu.savedMinFreq > 0) {
-                        appendLine("echo ${gpu.savedMinFreq} > ${RootSuBridge.shellQuote("${gpu.dir}/min_freq")} 2>/dev/null || true")
-                    }
+                    if (gpu.savedMaxFreq > 0) appendLine("echo ${gpu.savedMaxFreq} > ${RootSuBridge.shellQuote("${gpu.dir}/max_freq")} 2>/dev/null || true")
+                    if (gpu.savedMinFreq > 0) appendLine("echo ${gpu.savedMinFreq} > ${RootSuBridge.shellQuote("${gpu.dir}/min_freq")} 2>/dev/null || true")
                     gpu.kgslRoot?.let { root ->
                         appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_clk_on")} 2>/dev/null || true")
                         appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_bus_on")} 2>/dev/null || true")
                         appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_rail_on")} 2>/dev/null || true")
                     }
                 }
+                appendLine("echo 20 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+                appendLine("echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
+                appendLine("echo 0 > /proc/sys/walt/sched_boost 2>/dev/null || true")
                 appendLine("settings put system min_refresh_rate ${hw.maxPanelHz} 2>/dev/null || true")
                 appendLine("settings put system peak_refresh_rate ${hw.maxPanelHz} 2>/dev/null || true")
             }
 
             PROFILE_PERFORMANCE -> {
-                if (sdkInt >= 30) appendLine("cmd power set-fixed-performance-mode-enabled true 2>/dev/null || true")
                 if (sdkInt >= 31 && !targetPackage.isNullOrBlank()) {
                     appendLine("cmd game mode performance ${RootSuBridge.shellQuote(targetPackage)} 2>/dev/null || true")
+                }
+                // Unpause all CPU cores so the game can scale across every core.
+                appendLine("for _c in /sys/devices/system/cpu/cpu*/online; do echo 1 > \"\$_c\" 2>/dev/null || true; done")
+                for (ccPath in hw.savedCoreCtlEnable.keys) {
+                    appendLine("echo 0 > ${RootSuBridge.shellQuote(ccPath)} 2>/dev/null || true")
                 }
                 for (cpu in hw.cpuPolicies) {
                     val gov = when {
@@ -301,7 +374,7 @@ internal object HyperPowerProfiles {
                         "performance" in cpu.availableGovernors -> "performance"
                         else -> cpu.savedGovernor
                     }
-                    val floor = nearestFreq(cpu, 0.65).coerceAtLeast(cpu.minFreqKhz)
+                    val floor = nearestFreq(cpu, 0.50).coerceAtLeast(cpu.minFreqKhz)
                     if (gov.isNotEmpty()) appendLine("echo ${RootSuBridge.shellQuote(gov)} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_governor")} 2>/dev/null || true")
                     if (cpu.maxFreqKhz > 0) appendLine("echo ${cpu.maxFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
                     if (floor > 0) appendLine("echo $floor > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
@@ -316,6 +389,10 @@ internal object HyperPowerProfiles {
                         appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_rail_on")} 2>/dev/null || true")
                     }
                 }
+                appendLine("echo max > /dev/cpuctl/top-app/cpu.uclamp.max 2>/dev/null || true")
+                appendLine("echo 45 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+                appendLine("echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
+                appendLine("echo 1 > /proc/sys/walt/sched_boost 2>/dev/null || true")
                 appendLine("echo 20 > /proc/sys/vm/swappiness 2>/dev/null || true")
                 appendLine("echo 60 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true")
                 appendLine("settings put system min_refresh_rate ${hw.maxPanelHz} 2>/dev/null || true")
@@ -323,10 +400,14 @@ internal object HyperPowerProfiles {
             }
 
             else -> {
-                // PROFILE_OVERCLOCK ("Max Boost"): unlock all ceilings + performance governor + GPU peak floor.
-                if (sdkInt >= 30) appendLine("cmd power set-fixed-performance-mode-enabled true 2>/dev/null || true")
+                // PROFILE_OVERCLOCK ("Max Boost"): full unlocked clock ceiling, all cores active,
+                // performance governor, high uclamp + WALT big-core boost, peak GPU floor.
                 if (sdkInt >= 31 && !targetPackage.isNullOrBlank()) {
                     appendLine("cmd game mode performance ${RootSuBridge.shellQuote(targetPackage)} 2>/dev/null || true")
+                }
+                appendLine("for _c in /sys/devices/system/cpu/cpu*/online; do echo 1 > \"\$_c\" 2>/dev/null || true; done")
+                for (ccPath in hw.savedCoreCtlEnable.keys) {
+                    appendLine("echo 0 > ${RootSuBridge.shellQuote(ccPath)} 2>/dev/null || true")
                 }
                 for (cpu in hw.cpuPolicies) {
                     if (cpu.maxFreqKhz > 0) {
@@ -335,8 +416,9 @@ internal object HyperPowerProfiles {
                     if ("performance" in cpu.availableGovernors) {
                         appendLine("echo performance > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_governor")} 2>/dev/null || true")
                     }
-                    if (cpu.maxFreqKhz > 0) {
-                        appendLine("echo ${cpu.maxFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
+                    val highFloor = nearestFreq(cpu, 0.80).coerceAtLeast(cpu.minFreqKhz)
+                    if (highFloor > 0) {
+                        appendLine("echo $highFloor > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
                     }
                 }
                 for (gpu in hw.gpuNodes) {
@@ -350,9 +432,13 @@ internal object HyperPowerProfiles {
                     gpu.kgslRoot?.let { root ->
                         appendLine("echo 1 > ${RootSuBridge.shellQuote("$root/force_clk_on")} 2>/dev/null || true")
                         appendLine("echo 1 > ${RootSuBridge.shellQuote("$root/force_bus_on")} 2>/dev/null || true")
-                        appendLine("echo 1 > ${RootSuBridge.shellQuote("$root/force_rail_on")} 2>/dev/null || true")
+                        appendLine("echo 0 > ${RootSuBridge.shellQuote("$root/force_rail_on")} 2>/dev/null || true")
                     }
                 }
+                appendLine("echo max > /dev/cpuctl/top-app/cpu.uclamp.max 2>/dev/null || true")
+                appendLine("echo 85 > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+                appendLine("echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
+                appendLine("echo 2 > /proc/sys/walt/sched_boost 2>/dev/null || true")
                 appendLine("echo 10 > /proc/sys/vm/swappiness 2>/dev/null || true")
                 appendLine("echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true")
                 appendLine("settings put system min_refresh_rate ${hw.maxPanelHz} 2>/dev/null || true")
@@ -361,20 +447,25 @@ internal object HyperPowerProfiles {
         }
     }
 
-    /** Restores exact pre-session CPU/GPU/VM values captured in [hw]. */
+    /** Restores exact pre-session CPU/GPU/core_ctl/uclamp/WALT/VM values captured in [hw]. */
     fun buildRestoreHardwareScript(hw: HardwareProfileSnapshot, sdkInt: Int): String = buildString {
         if (sdkInt >= 30) {
             appendLine("cmd power set-fixed-performance-mode-enabled false 2>/dev/null || true")
+        }
+        for ((ccPath, saved) in hw.savedCoreCtlEnable) {
+            if (saved.isNotEmpty()) {
+                appendLine("echo ${RootSuBridge.shellQuote(saved)} > ${RootSuBridge.shellQuote(ccPath)} 2>/dev/null || true")
+            }
         }
         for (cpu in hw.cpuPolicies) {
             if (cpu.savedGovernor.isNotEmpty()) {
                 appendLine("echo ${RootSuBridge.shellQuote(cpu.savedGovernor)} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_governor")} 2>/dev/null || true")
             }
-            if (cpu.minFreqKhz > 0) {
-                appendLine("echo ${cpu.minFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
+            if (cpu.savedMinKhz > 0) {
+                appendLine("echo ${cpu.savedMinKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_min_freq")} 2>/dev/null || true")
             }
-            if (cpu.maxFreqKhz > 0) {
-                appendLine("echo ${cpu.maxFreqKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
+            if (cpu.savedMaxKhz > 0) {
+                appendLine("echo ${cpu.savedMaxKhz} > ${RootSuBridge.shellQuote("${cpu.dir}/scaling_max_freq")} 2>/dev/null || true")
             }
         }
         for (gpu in hw.gpuNodes) {
@@ -392,6 +483,15 @@ internal object HyperPowerProfiles {
             if (gpu.savedGovernor.isNotEmpty()) {
                 appendLine("echo ${RootSuBridge.shellQuote(gpu.savedGovernor)} > ${RootSuBridge.shellQuote("${gpu.dir}/governor")} 2>/dev/null || true")
             }
+        }
+        if (hw.savedTopAppUclampMin.isNotEmpty()) {
+            appendLine("echo ${RootSuBridge.shellQuote(hw.savedTopAppUclampMin)} > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true")
+        }
+        if (hw.savedTopAppLatencySensitive.isNotEmpty()) {
+            appendLine("echo ${RootSuBridge.shellQuote(hw.savedTopAppLatencySensitive)} > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true")
+        }
+        if (hw.savedWaltSchedBoost.isNotEmpty()) {
+            appendLine("echo ${RootSuBridge.shellQuote(hw.savedWaltSchedBoost)} > /proc/sys/walt/sched_boost 2>/dev/null || true")
         }
         if (hw.savedSwappiness.isNotEmpty() && hw.savedSwappiness.all(Char::isDigit)) {
             appendLine("echo ${hw.savedSwappiness} > /proc/sys/vm/swappiness 2>/dev/null || true")

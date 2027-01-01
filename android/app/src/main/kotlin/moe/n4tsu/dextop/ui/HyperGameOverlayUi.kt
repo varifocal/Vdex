@@ -8,14 +8,10 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.BatteryManager
 import android.provider.Settings
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,9 +39,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,7 +54,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +62,8 @@ import kotlinx.coroutines.withContext
 import moe.n4tsu.dextop.HyperGameModeController
 import moe.n4tsu.dextop.HyperPowerProfiles
 import moe.n4tsu.dextop.RootSuBridge
+import moe.n4tsu.dextop.plasma.AospMotion
+import moe.n4tsu.dextop.plasma.BookSlider
 import moe.n4tsu.dextop.plasma.BookTheme
 import moe.n4tsu.dextop.plasma.M3ExpressiveMotion
 import moe.n4tsu.dextop.plasma.PlasmaSystemControls
@@ -110,9 +106,12 @@ internal data class HyperOverlaySnapshot(
 )
 
 /**
- * M3 Expressive Hyper Game Quick Overlay shown ONLY on `Power + VolUp x2`.
- * Pulls all telemetry, Wi-Fi/BT/Mobile Data state, and dynamic power profiles
- * strictly on-demand when opened (zero background polling while closed).
+ * AOSP Android 16/17 QPR2 Material 3 Expressive Quick Settings overlay shown ONLY on
+ * `Power + VolUp x2`. Mirrors Plasma Desktop's `BookPanels` QS architecture:
+ * - Morphing pill (28dp) -> squircle (16dp) tiles with `M3ExpressiveMotion` springs
+ * - Native 52dp `BookSlider` pill tracks with embedded icons
+ * - `AnimatedContent` sub-pages for Wi-Fi networks & Bluetooth devices
+ * - Strictly on-demand data loading when opened (zero background polling when closed)
  */
 @Composable
 internal fun HyperGameOverlayPanel(
@@ -144,8 +143,8 @@ internal fun HyperGameOverlayPanel(
         var brightness by remember { mutableFloatStateOf(0.6f) }
         var activeProfile by remember { mutableStateOf(HyperGameModeController.currentPowerProfile) }
         var hudOn by remember { mutableStateOf(persistentHudEnabled) }
-        var expandedSection by remember { mutableStateOf<String?>(null) }
-        var toastText by remember { mutableStateOf<String?>(null) }
+        var page by remember { mutableStateOf("main") }
+        var actionNote by remember { mutableStateOf<String?>(null) }
 
         suspend fun refreshSnapshot() {
             val loaded = withContext(Dispatchers.IO) { loadOverlaySnapshot(context, audio, controls) }
@@ -163,7 +162,7 @@ internal fun HyperGameOverlayPanel(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.56f))
+                .background(Color.Black.copy(alpha = 0.52f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -173,12 +172,11 @@ internal fun HyperGameOverlayPanel(
             contentAlignment = Alignment.Center,
         ) {
             Surface(
-                shape = RoundedCornerShape(30.dp),
-                color = colors.surfaceContainerLow,
-                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
-                shadowElevation = 18.dp,
+                shape = RoundedCornerShape(32.dp),
+                color = colors.surfaceContainer,
+                shadowElevation = 20.dp,
                 modifier = Modifier
-                    .widthIn(min = 320.dp, max = 460.dp)
+                    .widthIn(min = 320.dp, max = 440.dp)
                     .heightIn(max = 680.dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -186,538 +184,145 @@ internal fun HyperGameOverlayPanel(
                         onClick = {},
                     ),
             ) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    // Header with live on-demand telemetry pills
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = gameLabel.ifBlank { "Hyper Game Mode" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val meta = snap?.let { s ->
-                                buildString {
-                                    s.cpuTempC?.let { append("${it}°C · ") }
-                                    append("${s.batteryPct}%")
-                                    if (s.charging) append("⚡")
-                                    if (s.freeRamMb > 0) append(" · ${s.freeRamMb}MB free")
-                                }
-                            } ?: "Reading system telemetry..."
-                            Text(
-                                text = meta,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(colors.surfaceContainerHigh)
-                                .clickable(onClick = onDismiss),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Sym("close", colors.onSurfaceVariant, 18.dp)
-                        }
-                    }
-
-                    // Urgent Incoming Call Banner (if phone is ringing)
-                    val curSnap = snap
-                    if (curSnap?.callRinging == true) {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color(0xFF1B5E20),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Incoming Call",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                    Text(
-                                        text = curSnap.callNumber.ifBlank { "Tap to restore Android & answer" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.85f),
-                                    )
-                                }
-                                Button(
-                                    onClick = onAttendCall,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF4CAF50),
-                                        contentColor = Color.Black,
-                                    ),
-                                    shape = RoundedCornerShape(16.dp),
-                                ) {
-                                    Text("Attend")
-                                }
-                            }
-                        }
-                    }
-
-                    if (toastText != null) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.secondaryContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = toastText!!,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
-
-                    // Connectivity + HUD QS Tile Grid (2x2 M3 Expressive pills)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OverlayQsTile(
-                                modifier = Modifier.weight(1f),
-                                title = "Wi-Fi",
-                                subtitle = when {
-                                    curSnap == null -> "..."
-                                    !curSnap.wifiEnabled -> "Off"
-                                    curSnap.wifiSsid.isNotBlank() -> curSnap.wifiSsid
-                                    else -> "Not connected"
-                                },
-                                symbol = "wifi",
-                                active = curSnap?.wifiEnabled == true,
-                                expandable = true,
-                                expanded = expandedSection == "wifi",
-                                onClick = {
-                                    val next = !(curSnap?.wifiEnabled ?: false)
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            RootSuBridge.execute("cmd", "wifi", "set-wifi-enabled", if (next) "enabled" else "disabled")
-                                        }
-                                        toastText = if (next) "Wi-Fi enabled" else "Wi-Fi disabled"
-                                        refreshSnapshot()
-                                    }
-                                },
-                                onExpand = {
-                                    expandedSection = if (expandedSection == "wifi") null else "wifi"
-                                },
-                            )
-                            OverlayQsTile(
-                                modifier = Modifier.weight(1f),
-                                title = "Bluetooth",
-                                subtitle = when {
-                                    curSnap == null -> "..."
-                                    !curSnap.btEnabled -> "Off"
-                                    else -> curSnap.btDevices.firstOrNull { it.connected }?.name ?: "On"
-                                },
-                                symbol = "bluetooth",
-                                active = curSnap?.btEnabled == true,
-                                expandable = true,
-                                expanded = expandedSection == "bt",
-                                onClick = {
-                                    val next = !(curSnap?.btEnabled ?: false)
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            RootSuBridge.execute("cmd", "bluetooth_manager", if (next) "enable" else "disable")
-                                        }
-                                        toastText = if (next) "Bluetooth enabled" else "Bluetooth disabled"
-                                        refreshSnapshot()
-                                    }
-                                },
-                                onExpand = {
-                                    expandedSection = if (expandedSection == "bt") null else "bt"
-                                },
-                            )
-                        }
-
-                        // Expandable Wi-Fi Network Picker
-                        AnimatedVisibility(
-                            visible = expandedSection == "wifi" && curSnap != null,
-                            enter = expandVertically(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING)) + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = colors.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "Saved Wi-Fi Networks",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.primary,
-                                    )
-                                    val nets = curSnap?.wifiNetworks.orEmpty()
-                                    if (nets.isEmpty()) {
-                                        Text(
-                                            text = "No saved networks found",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    } else {
-                                        nets.take(6).forEach { net ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(
-                                                        if (net.connected) colors.primaryContainer.copy(alpha = 0.45f)
-                                                        else Color.Transparent,
-                                                    )
-                                                    .clickable {
-                                                        scope.launch {
-                                                            withContext(Dispatchers.IO) {
-                                                                RootSuBridge.execute("cmd", "wifi", "connect-network", net.ssid, net.security)
-                                                            }
-                                                            toastText = "Switching Wi-Fi to ${net.ssid}..."
-                                                            refreshSnapshot()
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Text(
-                                                    text = net.ssid,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = colors.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Text(
-                                                    text = if (net.connected) "Connected" else "Connect",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (net.connected) colors.primary else colors.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Expandable Bluetooth Paired Device Picker
-                        AnimatedVisibility(
-                            visible = expandedSection == "bt" && curSnap != null,
-                            enter = expandVertically(spring(dampingRatio = M3ExpressiveMotion.DEFAULT_SPATIAL_DAMPING)) + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = colors.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "Paired Bluetooth Devices",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.primary,
-                                    )
-                                    val devs = curSnap?.btDevices.orEmpty()
-                                    if (devs.isEmpty()) {
-                                        Text(
-                                            text = "No paired devices found",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    } else {
-                                        devs.take(6).forEach { dev ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(
-                                                        if (dev.connected) colors.primaryContainer.copy(alpha = 0.45f)
-                                                        else Color.Transparent,
-                                                    )
-                                                    .clickable {
-                                                        scope.launch {
-                                                            withContext(Dispatchers.IO) {
-                                                                controls.connectBluetoothDevice(dev.address, !dev.connected)
-                                                            }
-                                                            toastText = if (dev.connected) "Disconnecting ${dev.name}" else "Connecting ${dev.name}"
-                                                            refreshSnapshot()
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Text(
-                                                    text = dev.name,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = colors.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Text(
-                                                    text = if (dev.connected) "Disconnect" else "Connect",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (dev.connected) colors.primary else colors.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OverlayQsTile(
-                                modifier = Modifier.weight(1f),
-                                title = "Mobile Data",
-                                subtitle = if (curSnap?.mobileDataEnabled == true) "Enabled" else "Off",
-                                symbol = "signal_cellular_alt",
-                                active = curSnap?.mobileDataEnabled == true,
-                                expandable = false,
-                                expanded = false,
-                                onClick = {
-                                    val next = !(curSnap?.mobileDataEnabled ?: false)
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            RootSuBridge.execute("svc", "data", if (next) "enable" else "disable")
-                                        }
-                                        toastText = if (next) "Mobile data enabled" else "Mobile data disabled"
-                                        refreshSnapshot()
-                                    }
-                                },
-                                onExpand = {},
-                            )
-                            OverlayQsTile(
-                                modifier = Modifier.weight(1f),
-                                title = "Perf HUD",
-                                subtitle = if (hudOn) "Drag pill to move" else "Off",
-                                symbol = "memory",
-                                active = hudOn,
-                                expandable = false,
-                                expanded = false,
-                                onClick = {
-                                    val next = !hudOn
-                                    hudOn = next
-                                    onTogglePersistentHud(next)
-                                    toastText = if (next) "HUD active — drag to position" else "HUD hidden"
-                                },
-                                onExpand = {},
-                            )
-                        }
-                    }
-
-                    // Media Volume (flags=0 -> ZERO SystemUI rocker!) & Brightness Sliders
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = colors.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.surfaceContainerHigh)
-                                        .clickable {
-                                            val nextMute = !mediaMuted
-                                            mediaMuted = nextMute
-                                            runCatching {
-                                                audio?.adjustStreamVolume(
-                                                    AudioManager.STREAM_MUSIC,
-                                                    if (nextMute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
-                                                    0,
-                                                )
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Sym(
-                                        if (mediaMuted || mediaVol <= 0.01f) "volume_off" else "volume_up",
-                                        colors.primary,
-                                        18.dp,
-                                    )
-                                }
-                                Slider(
-                                    value = if (mediaMuted) 0f else mediaVol,
-                                    onValueChange = { frac ->
-                                        mediaMuted = false
-                                        mediaVol = frac
-                                        runCatching {
-                                            val max = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
-                                            audio?.setStreamVolume(
-                                                AudioManager.STREAM_MUSIC,
-                                                (frac * max).roundToInt().coerceIn(0, max),
-                                                0, // No FLAG_SHOW_UI -> zero SystemUI volume rocker!
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = colors.primary,
-                                        activeTrackColor = colors.primary,
-                                    ),
-                                )
-                                Text(
-                                    text = "${((if (mediaMuted) 0f else mediaVol) * 100).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.width(34.dp),
-                                )
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Sym("brightness_high", colors.primary, 18.dp)
-                                }
-                                Slider(
-                                    value = brightness,
-                                    onValueChange = { frac ->
-                                        brightness = frac
-                                        val v = (frac * 255f).roundToInt().coerceIn(10, 255)
-                                        scope.launch(Dispatchers.IO) {
-                                            RootSuBridge.execute("settings", "put", "system", "screen_brightness_mode", "0")
-                                            RootSuBridge.execute("settings", "put", "system", "screen_brightness", v.toString())
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = colors.primary,
-                                        activeTrackColor = colors.primary,
-                                    ),
-                                )
-                                Text(
-                                    text = "${(brightness * 100).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = Modifier.width(34.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    // Dynamic Hardware Power Profiles (Overclock / Performance / Balanced / Eco)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Power Profile & Overclock",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.primary,
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
-                        val profiles = curSnap?.profiles.orEmpty()
-                        profiles.chunked(2).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                rowItems.forEach { prof ->
-                                    val selected = activeProfile == prof.id
-                                    val bg by animateColorAsState(
-                                        targetValue = if (selected) colors.primaryContainer else colors.surfaceContainer,
-                                        label = "prof-bg",
-                                    )
-                                    val fg = if (selected) colors.onPrimaryContainer else colors.onSurface
-                                    Surface(
-                                        shape = RoundedCornerShape(18.dp),
-                                        color = bg,
-                                        border = if (selected) BorderStroke(1.5.dp, colors.primary) else null,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable {
-                                                activeProfile = prof.id
-                                                scope.launch {
-                                                    withContext(Dispatchers.IO) {
-                                                        HyperGameModeController.switchPowerProfileLive(context, prof.id)
-                                                    }
-                                                    toastText = "Power profile: ${prof.title}"
-                                                }
-                                            },
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            Text(
-                                                text = prof.title,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = fg,
-                                            )
-                                            Text(
-                                                text = prof.specBadge,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = fg.copy(alpha = 0.78f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Extra Utility Pills (Free RAM, Screenshot, Screen Record)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
+                AnimatedContent(
+                    targetState = page,
+                    transitionSpec = { AospMotion.subPageTransition() },
+                    label = "hyper-qs-page",
+                ) { activePage ->
+                    when (activePage) {
+                        "wifi" -> WifiSubPage(
+                            snap = snap,
+                            onBack = { page = "main" },
+                            onToggleWifi = { next ->
                                 scope.launch {
-                                    withContext(Dispatchers.IO) { HyperGameModeController.reclaimRamNow() }
-                                    toastText = "RAM caches reclaimed"
+                                    withContext(Dispatchers.IO) {
+                                        RootSuBridge.execute("cmd", "wifi", "set-wifi-enabled", if (next) "enabled" else "disabled")
+                                    }
                                     refreshSnapshot()
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Free RAM", maxLines = 1)
-                        }
-                        FilledTonalButton(
-                            onClick = {
+                            onConnect = { net ->
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        RootSuBridge.execute("cmd", "wifi", "connect-network", net.ssid, net.security)
+                                    }
+                                    actionNote = "Connecting to ${net.ssid}"
+                                    page = "main"
+                                    refreshSnapshot()
+                                }
+                            },
+                        )
+
+                        "bluetooth" -> BluetoothSubPage(
+                            snap = snap,
+                            onBack = { page = "main" },
+                            onToggleBt = { next ->
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        RootSuBridge.execute("cmd", "bluetooth_manager", if (next) "enable" else "disable")
+                                    }
+                                    refreshSnapshot()
+                                }
+                            },
+                            onToggleDevice = { dev ->
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        controls.connectBluetoothDevice(dev.address, !dev.connected)
+                                    }
+                                    actionNote = if (dev.connected) "Disconnecting ${dev.name}" else "Connecting ${dev.name}"
+                                    page = "main"
+                                    refreshSnapshot()
+                                }
+                            },
+                        )
+
+                        else -> MainQsPage(
+                            gameLabel = gameLabel,
+                            snap = snap,
+                            mediaVol = mediaVol,
+                            mediaMuted = mediaMuted,
+                            brightness = brightness,
+                            activeProfile = activeProfile,
+                            hudOn = hudOn,
+                            actionNote = actionNote,
+                            onDismiss = onDismiss,
+                            onAttendCall = onAttendCall,
+                            onExitAndCloseGame = onExitAndCloseGame,
+                            onOpenWifiPage = { page = "wifi" },
+                            onOpenBtPage = { page = "bluetooth" },
+                            onToggleWifi = {
+                                val next = !(snap?.wifiEnabled ?: false)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        RootSuBridge.execute("cmd", "wifi", "set-wifi-enabled", if (next) "enabled" else "disabled")
+                                    }
+                                    actionNote = if (next) "Wi-Fi on" else "Wi-Fi off"
+                                    refreshSnapshot()
+                                }
+                            },
+                            onToggleBt = {
+                                val next = !(snap?.btEnabled ?: false)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        RootSuBridge.execute("cmd", "bluetooth_manager", if (next) "enable" else "disable")
+                                    }
+                                    actionNote = if (next) "Bluetooth on" else "Bluetooth off"
+                                    refreshSnapshot()
+                                }
+                            },
+                            onToggleMobileData = {
+                                val next = !(snap?.mobileDataEnabled ?: false)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        RootSuBridge.execute("svc", "data", if (next) "enable" else "disable")
+                                    }
+                                    actionNote = if (next) "Mobile data on" else "Mobile data off"
+                                    refreshSnapshot()
+                                }
+                            },
+                            onToggleHud = {
+                                val next = !hudOn
+                                hudOn = next
+                                onTogglePersistentHud(next)
+                                actionNote = if (next) "HUD unlocked — drag corner pill" else "HUD hidden"
+                            },
+                            onVolumeChange = { frac ->
+                                mediaMuted = false
+                                mediaVol = frac
+                                runCatching {
+                                    val max = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                                    audio?.setStreamVolume(
+                                        AudioManager.STREAM_MUSIC,
+                                        (frac * max).roundToInt().coerceIn(0, max),
+                                        0, // silent: zero SystemUI volume rocker popup
+                                    )
+                                }
+                            },
+                            onBrightnessChange = { frac ->
+                                brightness = frac
+                                val v = (frac * 255f).roundToInt().coerceIn(10, 255)
+                                scope.launch(Dispatchers.IO) {
+                                    RootSuBridge.execute("settings", "put", "system", "screen_brightness_mode", "0")
+                                    RootSuBridge.execute("settings", "put", "system", "screen_brightness", v.toString())
+                                }
+                            },
+                            onSelectProfile = { prof ->
+                                activeProfile = prof.id
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        HyperGameModeController.switchPowerProfileLive(context, prof.id)
+                                    }
+                                    actionNote = "${prof.title} active"
+                                }
+                            },
+                            onFreeRam = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { HyperGameModeController.reclaimRamNow() }
+                                    actionNote = "RAM caches reclaimed"
+                                    refreshSnapshot()
+                                }
+                            },
+                            onScreenshot = {
                                 onDismiss()
                                 scope.launch(Dispatchers.IO) {
                                     val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
@@ -726,49 +331,498 @@ internal fun HyperGameOverlayPanel(
                                     RootSuBridge.executeScript("sleep 0.25; mkdir -p /sdcard/Pictures/Vdex; screencap -p $path")
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Shot", maxLines = 1)
-                        }
-                        val recording = curSnap?.screenRecording == true
-                        FilledTonalButton(
-                            onClick = {
+                            onToggleRecord = {
+                                val wasRec = snap?.screenRecording == true
                                 scope.launch {
                                     withContext(Dispatchers.IO) { controls.toggleScreenRecord() }
-                                    toastText = if (recording) "Recording saved" else "Recording started"
+                                    actionNote = if (wasRec) "Recording saved" else "Recording started"
                                     refreshSnapshot()
                                 }
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (recording) "Stop Rec" else "Record", maxLines = 1)
-                        }
+                        )
                     }
+                }
+            }
+        }
+    }
+}
 
-                    // Bottom Exit / Attend Call Controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+@Composable
+private fun MainQsPage(
+    gameLabel: String,
+    snap: HyperOverlaySnapshot?,
+    mediaVol: Float,
+    mediaMuted: Boolean,
+    brightness: Float,
+    activeProfile: String,
+    hudOn: Boolean,
+    actionNote: String?,
+    onDismiss: () -> Unit,
+    onAttendCall: () -> Unit,
+    onExitAndCloseGame: () -> Unit,
+    onOpenWifiPage: () -> Unit,
+    onOpenBtPage: () -> Unit,
+    onToggleWifi: () -> Unit,
+    onToggleBt: () -> Unit,
+    onToggleMobileData: () -> Unit,
+    onToggleHud: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onBrightnessChange: (Float) -> Unit,
+    onSelectProfile: (HyperPowerProfiles.DynamicProfile) -> Unit,
+    onFreeRam: () -> Unit,
+    onScreenshot: () -> Unit,
+    onToggleRecord: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val activeProfileObj = snap?.profiles?.firstOrNull { it.id == activeProfile }
+
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Header strip with tonal telemetry pills (AOSP QS top row)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = gameLabel.ifBlank { "Hyper Game Mode" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val telemetry = snap?.let { s ->
+                    buildString {
+                        s.cpuTempC?.let { append("${it}°C") }
+                        if (isNotEmpty()) append(" · ")
+                        append("${s.batteryPct}%")
+                        if (s.charging) append("+")
+                        if (s.freeRamMb > 0) append(" · ${s.freeRamMb} MB free")
+                    }
+                } ?: "Reading telemetry..."
+                Text(
+                    text = telemetry,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceContainerHighest)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Sym("close", colors.onSurfaceVariant, 20.dp)
+            }
+        }
+
+        // Incoming Call Urgent Pill
+        if (snap?.callRinging == true) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF1B5E20))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Sym("ring_volume", Color.White, 22.dp, filled = true)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Incoming Call", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    Text(
+                        text = snap.callNumber.ifBlank { "Tap to restore Android & answer" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                }
+                Button(
+                    onClick = onAttendCall,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF66BB6A), contentColor = Color.Black),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Text("Attend")
+                }
+            }
+        }
+
+        if (actionNote != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.secondaryContainer)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Sym("info", colors.onSecondaryContainer, 16.dp, filled = true)
+                Text(actionNote, style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer)
+            }
+        }
+
+        // Native 52dp AOSP 17 QPR2 Pill Sliders (exact same BookSlider used in Plasma QS)
+        BookSlider(
+            value = if (mediaMuted) 0f else mediaVol,
+            symbol = if (mediaMuted || mediaVol <= 0.01f) "volume_off" else "volume_up",
+            onChange = onVolumeChange,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        BookSlider(
+            value = brightness,
+            symbol = "brightness_high",
+            onChange = onBrightnessChange,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        // AOSP Morphing QS Tiles (28dp pill -> 16dp squircle on active)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AospExpressiveTile(
+                modifier = Modifier.weight(1f),
+                title = "Wi-Fi",
+                subtitle = when {
+                    snap == null -> "..."
+                    !snap.wifiEnabled -> "Off"
+                    snap.wifiSsid.isNotBlank() -> snap.wifiSsid
+                    else -> "Not connected"
+                },
+                symbol = if (snap?.wifiEnabled == true) "wifi" else "wifi_off",
+                active = snap?.wifiEnabled == true,
+                dualTarget = true,
+                onIconClick = onToggleWifi,
+                onBodyClick = onOpenWifiPage,
+            )
+            AospExpressiveTile(
+                modifier = Modifier.weight(1f),
+                title = "Bluetooth",
+                subtitle = when {
+                    snap == null -> "..."
+                    !snap.btEnabled -> "Off"
+                    else -> snap.btDevices.firstOrNull { it.connected }?.name ?: "On"
+                },
+                symbol = if (snap?.btEnabled == true) "bluetooth" else "bluetooth_disabled",
+                active = snap?.btEnabled == true,
+                dualTarget = true,
+                onIconClick = onToggleBt,
+                onBodyClick = onOpenBtPage,
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AospExpressiveTile(
+                modifier = Modifier.weight(1f),
+                title = "Mobile data",
+                subtitle = if (snap?.mobileDataEnabled == true) "On" else "Off",
+                symbol = "signal_cellular_alt",
+                active = snap?.mobileDataEnabled == true,
+                dualTarget = false,
+                onIconClick = onToggleMobileData,
+                onBodyClick = onToggleMobileData,
+            )
+            AospExpressiveTile(
+                modifier = Modifier.weight(1f),
+                title = "Perf HUD",
+                subtitle = if (hudOn) "Drag pill to move" else "Off",
+                symbol = "memory",
+                active = hudOn,
+                dualTarget = false,
+                onIconClick = onToggleHud,
+                onBodyClick = onToggleHud,
+            )
+        }
+
+        // Dynamic Hardware Power Profile Row (AOSP Expressive morphing squircle pills)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(colors.surfaceContainerHigh)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Power profile", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                Text(
+                    text = activeProfileObj?.specBadge ?: "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                snap?.profiles.orEmpty().forEach { prof ->
+                    val selected = activeProfile == prof.id
+                    val corner by animateDpAsState(
+                        if (selected) 16.dp else 24.dp,
+                        spring(
+                            dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING,
+                            stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS,
+                        ),
+                        label = "prof-corner",
+                    )
+                    val bg by animateColorAsState(
+                        if (selected) colors.primary else colors.surfaceContainerHighest,
+                        spring(dampingRatio = 1f, stiffness = 1600f),
+                        label = "prof-bg",
+                    )
+                    val fg = if (selected) colors.onPrimary else colors.onSurface
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(corner))
+                            .background(bg)
+                            .clickable { onSelectProfile(prof) }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        FilledTonalButton(
-                            onClick = onAttendCall,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Return / Call", maxLines = 1)
-                        }
-                        Button(
-                            onClick = onExitAndCloseGame,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.errorContainer,
-                                contentColor = colors.onErrorContainer,
-                            ),
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Close & Exit", maxLines = 1)
+                        Sym(prof.symbol, fg, 18.dp, filled = selected)
+                        Text(prof.shortTitle, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // Quick Action Row (Free RAM, Screenshot, Screen Record)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallActionPill(
+                modifier = Modifier.weight(1f),
+                label = "Free RAM",
+                symbol = "memory",
+                active = false,
+                onClick = onFreeRam,
+            )
+            SmallActionPill(
+                modifier = Modifier.weight(1f),
+                label = "Shot",
+                symbol = "photo_camera",
+                active = false,
+                onClick = onScreenshot,
+            )
+            val rec = snap?.screenRecording == true
+            SmallActionPill(
+                modifier = Modifier.weight(1f),
+                label = if (rec) "Stop" else "Record",
+                symbol = if (rec) "videocam_off" else "videocam",
+                active = rec,
+                onClick = onToggleRecord,
+            )
+        }
+
+        // AOSP QS Footer Actions
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+                onClick = onAttendCall,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.weight(1f).height(46.dp),
+            ) {
+                Text("Return / Call", maxLines = 1)
+            }
+            Button(
+                onClick = onExitAndCloseGame,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.errorContainer,
+                    contentColor = colors.onErrorContainer,
+                ),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.weight(1f).height(46.dp),
+            ) {
+                Text("Close & Exit", maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AospExpressiveTile(
+    title: String,
+    subtitle: String,
+    symbol: String,
+    active: Boolean,
+    dualTarget: Boolean,
+    onIconClick: () -> Unit,
+    onBodyClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tileCorner by animateDpAsState(
+        if (active && !dualTarget) 16.dp else 28.dp,
+        spring(
+            dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING,
+            stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS,
+        ),
+        label = "qs-tile-corner",
+    )
+    val badgeCorner by animateDpAsState(
+        if (active) 16.dp else 28.dp,
+        spring(
+            dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING,
+            stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS,
+        ),
+        label = "qs-badge-corner",
+    )
+    val tileBg by animateColorAsState(
+        if (!dualTarget && active) colors.primary else colors.surfaceContainerHigh,
+        spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "qs-tile-bg",
+    )
+    val badgeBg by animateColorAsState(
+        when {
+            !dualTarget -> Color.Transparent
+            active -> colors.primary
+            else -> colors.surfaceContainerHighest
+        },
+        spring(dampingRatio = 1f, stiffness = 1600f),
+        label = "qs-badge-bg",
+    )
+    val iconFg = when {
+        active -> colors.onPrimary
+        else -> colors.onSurfaceVariant
+    }
+    val titleFg = if (!dualTarget && active) colors.onPrimary else colors.onSurface
+    val subFg = if (!dualTarget && active) colors.onPrimary.copy(alpha = 0.8f) else colors.onSurfaceVariant
+
+    Row(
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(tileCorner))
+            .background(tileBg)
+            .clickable(onClick = onBodyClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(badgeCorner))
+                .background(badgeBg)
+                .clickable(onClick = onIconClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Sym(symbol, iconFg, 20.dp, filled = active)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = titleFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = subFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (dualTarget) {
+            Sym("chevron_right", subFg, 16.dp)
+        }
+    }
+}
+
+@Composable
+private fun SmallActionPill(
+    label: String,
+    symbol: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val bg by animateColorAsState(
+        if (active) colors.error else colors.surfaceContainerHigh,
+        label = "small-pill-bg",
+    )
+    val fg = if (active) colors.onError else colors.onSurface
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(21.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Sym(symbol, fg, 16.dp, filled = active)
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
+    }
+}
+
+@Composable
+private fun WifiSubPage(
+    snap: HyperOverlaySnapshot?,
+    onBack: () -> Unit,
+    onToggleWifi: (Boolean) -> Unit,
+    onConnect: (OverlayWifiNetwork) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceContainerHigh)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Sym("arrow_back", colors.onSurface, 20.dp)
+            }
+            Text("Wi-Fi", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
+            Switch(checked = snap?.wifiEnabled == true, onCheckedChange = onToggleWifi)
+        }
+        val nets = snap?.wifiNetworks.orEmpty()
+        if (nets.isEmpty()) {
+            Text("No saved networks found", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                nets.take(8).forEach { net ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (net.connected) colors.primaryContainer else colors.surfaceContainerHigh)
+                            .clickable { onConnect(net) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val fg = if (net.connected) colors.onPrimaryContainer else colors.onSurface
+                        Sym("wifi", fg, 20.dp, filled = net.connected)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(net.ssid, style = MaterialTheme.typography.titleSmall, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (net.connected) "Connected" else "Tap to switch",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fg.copy(alpha = 0.78f),
+                            )
                         }
                     }
                 }
@@ -778,64 +832,64 @@ internal fun HyperGameOverlayPanel(
 }
 
 @Composable
-private fun OverlayQsTile(
-    title: String,
-    subtitle: String,
-    symbol: String,
-    active: Boolean,
-    expandable: Boolean,
-    expanded: Boolean,
-    onClick: () -> Unit,
-    onExpand: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun BluetoothSubPage(
+    snap: HyperOverlaySnapshot?,
+    onBack: () -> Unit,
+    onToggleBt: (Boolean) -> Unit,
+    onToggleDevice: (OverlayBtDevice) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val bg by animateColorAsState(
-        targetValue = if (active) colors.primaryContainer else colors.surfaceContainer,
-        label = "qs-tile-bg",
-    )
-    val fg = if (active) colors.onPrimaryContainer else colors.onSurface
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = bg,
-        modifier = modifier.height(60.dp),
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = onClick)
-                .padding(start = 12.dp, end = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Sym(symbol, fg, 20.dp, filled = active)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fg.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceContainerHigh)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Sym("arrow_back", colors.onSurface, 20.dp)
             }
-            if (expandable) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(fg.copy(alpha = 0.12f))
-                        .clickable(onClick = onExpand),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Sym(if (expanded) "expand_less" else "expand_more", fg, 16.dp)
+            Text("Bluetooth", style = MaterialTheme.typography.titleMedium, color = colors.onSurface, modifier = Modifier.weight(1f))
+            Switch(checked = snap?.btEnabled == true, onCheckedChange = onToggleBt)
+        }
+        val devs = snap?.btDevices.orEmpty()
+        if (devs.isEmpty()) {
+            Text("No paired devices found", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                devs.take(8).forEach { dev ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (dev.connected) colors.primaryContainer else colors.surfaceContainerHigh)
+                            .clickable { onToggleDevice(dev) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val fg = if (dev.connected) colors.onPrimaryContainer else colors.onSurface
+                        Sym("bluetooth", fg, 20.dp, filled = dev.connected)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(dev.name, style = MaterialTheme.typography.titleSmall, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (dev.connected) "Connected · tap to disconnect" else "Tap to connect",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fg.copy(alpha = 0.78f),
+                            )
+                        }
+                    }
                 }
             }
         }
