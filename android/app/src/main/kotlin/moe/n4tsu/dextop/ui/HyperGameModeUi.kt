@@ -58,7 +58,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.n4tsu.dextop.HyperGameModeController
-import moe.n4tsu.dextop.HyperPowerProfiles
 import moe.n4tsu.dextop.plasma.BookListItem
 import moe.n4tsu.dextop.plasma.M3ExpressiveMotion
 import moe.n4tsu.dextop.plasma.Sym
@@ -72,11 +71,11 @@ internal fun HyperGameModeRedirectCard(
     onOpen: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    SettingsGroup("SM-X216B Gaming (Root)") {
+    SettingsGroup("Gaming (Root)") {
         row { shape ->
             BookListItem(
                 title = "Hyper Game Mode",
-                summary = "Tab A9+ 5G (SM6375) · thermal-guarded OC, DDR/L3 tuning & quick overlay",
+                summary = "Single-app fullscreen lockdown, app & SystemUI culling, and quick overlay",
                 symbol = "sports_esports",
                 shape = shape,
                 onClick = onOpen,
@@ -111,27 +110,17 @@ internal fun HyperGamePage(
     val scope = rememberCoroutineScope()
 
     var config by remember { mutableStateOf(HyperGameModeController.loadConfig(context)) }
-    var profiles by remember { mutableStateOf<List<HyperPowerProfiles.DynamicProfile>>(emptyList()) }
     var selectedApp by remember { mutableStateOf<HyperGameModeController.LaunchableApp?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
     var showCullManager by remember { mutableStateOf(false) }
     var launching by remember { mutableStateOf(false) }
     var confirmLaunch by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        profiles = withContext(Dispatchers.IO) {
-            val hw = HyperGameModeController.getOrProbeHardware(context)
-            HyperPowerProfiles.buildDynamicProfiles(hw)
-        }
-    }
-
     fun updateConfig(transform: (HyperGameModeController.ConfigState) -> HyperGameModeController.ConfigState) {
         val next = transform(config)
         config = next
         HyperGameModeController.saveConfig(context, next)
     }
-
-    val activeProfileObj = profiles.firstOrNull { it.id == config.powerProfile }
 
     val heroBg by animateColorAsState(
         targetValue = if (selectedApp != null) colors.primaryContainer else colors.surfaceContainerHigh,
@@ -208,9 +197,9 @@ internal fun HyperGamePage(
                     )
                     Text(
                         text = if (app != null) {
-                            "${activeProfileObj?.title ?: config.powerProfile} · ${activeProfileObj?.specBadge ?: app.packageName}"
+                            "${config.preset.replaceFirstChar { it.uppercase() }} preset · ${app.packageName}"
                         } else {
-                            "SM-X216B (SM6375 · Adreno 619 · 90Hz) · thermal guard <85°C"
+                            "Zero-UI root lockdown · app & SystemUI culling"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = heroSubFg,
@@ -253,10 +242,10 @@ internal fun HyperGamePage(
             }
         }
 
-        // Performance & Preset group using native SegmentedChoiceCard (matches Home Shell Mode)
-        SettingsGroup("Performance & profile") {
+        // Culling Preset group using native SegmentedChoiceCard
+        SettingsGroup("Culling preset") {
             segmentedRow(
-                title = "Optimization preset",
+                title = "Background culling preset",
                 symbol = "tune",
                 options = listOf(
                     HyperGameModeController.PRESET_BALANCED to "Balanced",
@@ -270,31 +259,13 @@ internal fun HyperGamePage(
                 },
                 caption = when (config.preset) {
                     HyperGameModeController.PRESET_BALANCED ->
-                        "Stops user apps, Play Store, and OEM game/edge bloat while keeping system services intact."
+                        "Stops user apps, Play Store, and OEM game/edge overlays while keeping system services intact."
                     HyperGameModeController.PRESET_EXTREME ->
-                        "Maximum cull of every non-critical user and system package with full CPU/GPU unlock."
+                        "Maximum cull of user apps and non-critical OEM/system apps while keeping Android core safe."
                     else ->
-                        "Stops user apps, Play Store, GOS, and safe OEM/system bloat with unlocked peak clocks."
+                        "Stops user apps, Play Store, and safe OEM/system bloat while keeping core services untouched."
                 },
             )
-
-            if (profiles.isNotEmpty()) {
-                segmentedRow(
-                    title = "Hardware power profile",
-                    symbol = "bolt",
-                    options = profiles.map { it.id to it.shortTitle },
-                    selected = config.powerProfile,
-                    onSelect = { id -> updateConfig { it.copy(powerProfile = id) } },
-                    caption = activeProfileObj?.let { "${it.title} — ${it.subtitle} (${it.specBadge})" },
-                )
-            } else {
-                actionRow(
-                    title = "Hardware power profile",
-                    summary = "Probing CPU policies, core_ctl, uclamp, and GPU devfreq...",
-                    symbol = "bolt",
-                    onClick = {},
-                )
-            }
         }
 
         // Isolation, HUD & Per-App Cull Controls (native BookSwitchItem / BookListItem)
@@ -327,13 +298,13 @@ internal fun HyperGamePage(
         SettingsGroup("Hardware shortcuts") {
             actionRow(
                 title = "Power + Volume Up (2x)",
-                summary = "Opens the on-demand Quick Overlay (Wi-Fi, Bluetooth, Data, Volume, Power Profiles, Attend Call, Move HUD)",
+                summary = "Opens the on-demand Quick Overlay (Wi-Fi, Bluetooth, Data, Volume, Brightness, Attend Call, Move HUD)",
                 symbol = "tune",
                 onClick = {},
             )
             actionRow(
                 title = "Power + Volume Up + Volume Down (3x)",
-                summary = "Closes the game and restores full Android UI, DND, clocks, and background apps",
+                summary = "Closes the game and restores full Android UI, DND, and background apps",
                 symbol = "power_settings_new",
                 onClick = {},
             )
@@ -381,8 +352,7 @@ internal fun HyperGamePage(
             title = { Text("Enter Hyper Game Mode?") },
             text = {
                 Text(
-                    "Vdex will show the cleaning splash while culling UI, OEM pills, and selected background apps, " +
-                        "unlock all CPU cores and ${activeProfileObj?.title ?: config.powerProfile} clocks, " +
+                    "Vdex will show the cleaning splash while culling SystemUI, OEM pills, and selected background apps, " +
                         "mute calls (keeping media volume working), and launch ${target.label} fullscreen.\n\n" +
                         "Power + Vol Up (2x): Quick Overlay / Attend Call\n" +
                         "Power + Vol Up + Vol Down (3x): Close game & restore Android",

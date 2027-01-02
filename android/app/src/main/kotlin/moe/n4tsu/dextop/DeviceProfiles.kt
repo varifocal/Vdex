@@ -6,25 +6,23 @@ package moe.n4tsu.dextop
  */
 internal object DeviceProfiles {
     val rules: List<DesktopEnvironmentRule> = listOf(
+        // Samsung devices use standard AOSP Android Desktop / Plasma APIs rather than
+        // Samsung DeX so non-root sessions stay independent of OEM DeX firmware and
+        // remain compatible with Android 16, 17, and 18+.
         DesktopEnvironmentRule(
             "samsung_trifold",
             DeviceMatch(manufacturers = setOf("samsung"), devices = setOf("q7mq"), minSdk = 36)
-        ) {
-            DesktopEnvironmentRegistry.samsungDex(autoResizeWithHostDisplay = true)
+        ) { identity ->
+            DesktopEnvironmentRegistry.aospFreeform(identity).copy(autoResizeWithHostDisplay = true)
         },
-        // Japanese carrier variants can expose a model identifier beginning
-        // with SC, SCG, or SCV even when Build.MANUFACTURER is not reported as
-        // Samsung. Resolve those identifiers to the Samsung profile before
-        // the generic vendor rules; the prefix is intentionally limited to
-        // the model field so unrelated device codenames are not reclassified.
         DesktopEnvironmentRule(
             "samsung_carrier_model",
             DeviceMatch(modelPrefixes = setOf("scv", "scg", "sc"))
-        ) {
-            DesktopEnvironmentRegistry.samsungDex()
+        ) { identity ->
+            DesktopEnvironmentRegistry.aospFreeform(identity)
         },
-        DesktopEnvironmentRule("samsung_dex", DeviceMatch(manufacturers = setOf("samsung"))) {
-            DesktopEnvironmentRegistry.samsungDex()
+        DesktopEnvironmentRule("samsung_android_desktop", DeviceMatch(manufacturers = setOf("samsung"))) { identity ->
+            DesktopEnvironmentRegistry.aospFreeform(identity)
         },
         // Xperia Launcher starts SecondaryDisplayLauncher on the trusted
         // recording display, which pauses the mirror (verified on A401SO,

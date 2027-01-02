@@ -253,7 +253,24 @@ internal class OverlayLayer(
                 windowManager.addView(view, params)
                 attached[view] = params
             }
-        }.onFailure { Log.w(tag, "overlay ${params.title} update failed", it) }
+        }.onFailure { err ->
+            // Forward-compatible fallback for Android 16/17/18+ or non-accessibility virtual displays:
+            // if TYPE_ACCESSIBILITY_OVERLAY is rejected, retry cleanly with TYPE_APPLICATION_OVERLAY.
+            if (!attached.containsKey(view) &&
+                params.type == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            ) {
+                params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                runCatching {
+                    windowManager.addView(view, params)
+                    attached[view] = params
+                    Log.i(tag, "overlay ${params.title} fell back to TYPE_APPLICATION_OVERLAY")
+                }.onFailure { fallbackErr ->
+                    Log.w(tag, "overlay ${params.title} fallback add failed", fallbackErr)
+                }
+            } else {
+                Log.w(tag, "overlay ${params.title} update failed", err)
+            }
+        }
     }
 
     fun hide(view: View?) {

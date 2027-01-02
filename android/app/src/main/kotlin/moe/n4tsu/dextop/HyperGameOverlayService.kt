@@ -54,13 +54,6 @@ class HyperGameOverlayService : Service() {
         var isRunning: Boolean = false
             private set
 
-        @Volatile
-        private var activeInstance: HyperGameOverlayService? = null
-
-        fun stopClampGuardNow() {
-            activeInstance?.stopClampGuard()
-        }
-
         fun start(context: Context, targetPkg: String, targetLabel: String) {
             val intent = Intent(context, HyperGameOverlayService::class.java).apply {
                 putExtra(EXTRA_TARGET_PKG, targetPkg)
@@ -93,8 +86,6 @@ class HyperGameOverlayService : Service() {
 
     private var hudView: HyperGameHudView? = null
     private var hudParams: WindowManager.LayoutParams? = null
-    private var clampGuardThread: Thread? = null
-    @Volatile private var guardRunning = false
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,7 +109,6 @@ class HyperGameOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        activeInstance = this
         wm = getSystemService(WindowManager::class.java)
         startMinimalForeground()
         val filter = IntentFilter().apply {
@@ -145,53 +135,15 @@ class HyperGameOverlayService : Service() {
         } else {
             detachHud()
         }
-        startClampGuard()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
-        if (activeInstance === this) activeInstance = null
-        stopClampGuard()
         runCatching { unregisterReceiver(receiver) }
         detachOverlay()
         detachHud()
         super.onDestroy()
-    }
-
-    private fun startClampGuard() {
-        if (guardRunning) return
-        guardRunning = true
-        clampGuardThread = Thread({
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            // Initial re-check shortly after game launch to beat OEM PowerHAL/GOS launch hooks.
-            try {
-                Thread.sleep(2500L)
-            } catch (_: InterruptedException) {
-                return@Thread
-            }
-            while (guardRunning) {
-                runCatching { HyperGameModeController.runClampGuardOnce(applicationContext) }
-                try {
-                    Thread.sleep(1500L)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
-        }, "VdexHyperClampGuard").apply {
-            isDaemon = true
-            start()
-        }
-    }
-
-    private fun stopClampGuard() {
-        guardRunning = false
-        val t = clampGuardThread
-        clampGuardThread = null
-        t?.interrupt()
-        if (t != null && t !== Thread.currentThread()) {
-            runCatching { t.join(250L) }
-        }
     }
 
     private fun startMinimalForeground() {

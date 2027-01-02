@@ -59,8 +59,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import moe.n4tsu.dextop.HyperGameModeController
-import moe.n4tsu.dextop.HyperPowerProfiles
 import moe.n4tsu.dextop.RootSuBridge
 import moe.n4tsu.dextop.plasma.AospMotion
 import moe.n4tsu.dextop.plasma.BookSlider
@@ -84,12 +82,6 @@ internal data class OverlayBtDevice(
 )
 
 internal data class HyperOverlaySnapshot(
-    val dieTempC: Int,
-    val skinTempC: Int,
-    val battTempC: Int,
-    val thermalTier: HyperPowerProfiles.ThermalTier,
-    val thermalLatched: Boolean,
-    val overclockOn: Boolean,
     val batteryPct: Int,
     val charging: Boolean,
     val freeRamMb: Int,
@@ -102,8 +94,6 @@ internal data class HyperOverlaySnapshot(
     val btEnabled: Boolean,
     val btDevices: List<OverlayBtDevice>,
     val mobileDataEnabled: Boolean,
-    val profiles: List<HyperPowerProfiles.DynamicProfile>,
-    val activeProfileId: String,
     val mediaVolFraction: Float,
     val mediaMuted: Boolean,
     val brightnessFraction: Float,
@@ -146,10 +136,6 @@ internal fun HyperGameOverlayPanel(
         var mediaVol by remember { mutableFloatStateOf(0.5f) }
         var mediaMuted by remember { mutableStateOf(false) }
         var brightness by remember { mutableFloatStateOf(0.6f) }
-        var activeProfile by remember { mutableStateOf(HyperGameModeController.currentPowerProfile) }
-        var overclockOn by remember {
-            mutableStateOf(HyperGameModeController.currentPowerProfile == HyperPowerProfiles.PROFILE_OVERCLOCK)
-        }
         var hudOn by remember { mutableStateOf(persistentHudEnabled) }
         var page by remember { mutableStateOf("main") }
         var actionNote by remember { mutableStateOf<String?>(null) }
@@ -160,8 +146,6 @@ internal fun HyperGameOverlayPanel(
             mediaVol = loaded.mediaVolFraction
             mediaMuted = loaded.mediaMuted
             brightness = loaded.brightnessFraction
-            activeProfile = loaded.activeProfileId
-            overclockOn = loaded.overclockOn
         }
 
         LaunchedEffect(Unit) {
@@ -251,8 +235,6 @@ internal fun HyperGameOverlayPanel(
                             mediaVol = mediaVol,
                             mediaMuted = mediaMuted,
                             brightness = brightness,
-                            activeProfile = activeProfile,
-                            overclockOn = overclockOn,
                             hudOn = hudOn,
                             actionNote = actionNote,
                             onDismiss = onDismiss,
@@ -316,36 +298,6 @@ internal fun HyperGameOverlayPanel(
                                     RootSuBridge.execute("settings", "put", "system", "screen_brightness", v.toString())
                                 }
                             },
-                            onSelectProfile = { prof ->
-                                activeProfile = prof.id
-                                overclockOn = prof.id == HyperPowerProfiles.PROFILE_OVERCLOCK
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        HyperGameModeController.switchPowerProfileLive(context, prof.id)
-                                    }
-                                    actionNote = "${prof.title} active"
-                                    refreshSnapshot()
-                                }
-                            },
-                            onToggleOverclock = {
-                                val wantOn = !overclockOn
-                                scope.launch {
-                                    val (nowOn, msg) = withContext(Dispatchers.IO) {
-                                        HyperGameModeController.toggleOverclockLive(context, wantOn)
-                                    }
-                                    overclockOn = nowOn
-                                    activeProfile = HyperGameModeController.currentPowerProfile
-                                    actionNote = msg
-                                    refreshSnapshot()
-                                }
-                            },
-                            onFreeRam = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { HyperGameModeController.reclaimRamNow() }
-                                    actionNote = "RAM caches reclaimed"
-                                    refreshSnapshot()
-                                }
-                            },
                             onScreenshot = {
                                 onDismiss()
                                 scope.launch(Dispatchers.IO) {
@@ -378,8 +330,6 @@ private fun MainQsPage(
     mediaVol: Float,
     mediaMuted: Boolean,
     brightness: Float,
-    activeProfile: String,
-    overclockOn: Boolean,
     hudOn: Boolean,
     actionNote: String?,
     onDismiss: () -> Unit,
@@ -393,14 +343,10 @@ private fun MainQsPage(
     onToggleHud: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onBrightnessChange: (Float) -> Unit,
-    onSelectProfile: (HyperPowerProfiles.DynamicProfile) -> Unit,
-    onToggleOverclock: () -> Unit,
-    onFreeRam: () -> Unit,
     onScreenshot: () -> Unit,
     onToggleRecord: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val activeProfileObj = snap?.profiles?.firstOrNull { it.id == activeProfile }
 
     Column(
         modifier = Modifier
@@ -424,17 +370,11 @@ private fun MainQsPage(
                 )
                 val telemetry = snap?.let { s ->
                     buildString {
-                        if (s.dieTempC > 0) append("Die ${s.dieTempC}°C")
-                        if (s.skinTempC > 0) {
-                            if (isNotEmpty()) append(" · ")
-                            append("Skin ${s.skinTempC}°C")
-                        }
-                        if (isNotEmpty()) append(" · ")
-                        append("${s.batteryPct}%")
+                        append("Battery ${s.batteryPct}%")
                         if (s.charging) append("+")
-                        if (s.freeRamMb > 0) append(" · ${s.freeRamMb} MB")
+                        if (s.freeRamMb > 0) append(" · ${s.freeRamMb} MB free")
                     }
-                } ?: "Reading SM-X216B telemetry..."
+                } ?: "Loading controls..."
                 Text(
                     text = telemetry,
                     style = MaterialTheme.typography.bodySmall,
@@ -568,167 +508,11 @@ private fun MainQsPage(
             )
         }
 
-        // Dedicated SM-X216B Thermal-Guarded Overclock Button
-        val tier = snap?.thermalTier ?: HyperPowerProfiles.ThermalTier.NOMINAL
-        val thermalSteppedDown = tier != HyperPowerProfiles.ThermalTier.NOMINAL
-        val ocCorner by animateDpAsState(
-            targetValue = if (overclockOn) 18.dp else 28.dp,
-            animationSpec = spring(
-                dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING,
-                stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS,
-            ),
-            label = "oc-corner",
-        )
-        val ocBg by animateColorAsState(
-            targetValue = when {
-                thermalSteppedDown -> colors.errorContainer
-                overclockOn -> colors.tertiaryContainer
-                else -> colors.surfaceContainerHigh
-            },
-            animationSpec = spring(dampingRatio = 1f, stiffness = 1400f),
-            label = "oc-bg",
-        )
-        val ocFg = when {
-            thermalSteppedDown -> colors.onErrorContainer
-            overclockOn -> colors.onTertiaryContainer
-            else -> colors.onSurface
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(ocCorner))
-                .background(ocBg)
-                .clickable(onClick = onToggleOverclock)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            thermalSteppedDown -> colors.error
-                            overclockOn -> colors.tertiary
-                            else -> colors.surfaceContainerHighest
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Sym(
-                    name = if (thermalSteppedDown) "shield" else "bolt",
-                    tint = when {
-                        thermalSteppedDown -> colors.onError
-                        overclockOn -> colors.onTertiary
-                        else -> colors.onSurface
-                    },
-                    size = 20.dp,
-                    filled = overclockOn || thermalSteppedDown,
-                )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = when {
-                        thermalSteppedDown -> "Overclock · ${tier.label}"
-                        overclockOn -> "SM-X216B Overclock · Active"
-                        else -> "SM-X216B Overclock · Off"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ocFg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val tempSummary = snap?.let { s ->
-                    val battStr = if (s.battTempC > 0) " · Batt ${s.battTempC}°C" else ""
-                    if (thermalSteppedDown) {
-                        "Clocks lowered safely · Die ${s.dieTempC}°C / Frame ${s.skinTempC}°C$battStr"
-                    } else if (overclockOn) {
-                        "2.21GHz + 840MHz + DDR 2.09G · Guard ${HyperPowerProfiles.DIE_WARN_C}-${HyperPowerProfiles.DIE_LIMIT_C}°C"
-                    } else {
-                        "Tap to unlock peak SM6375 clocks · auto step-down at ${HyperPowerProfiles.DIE_WARN_C}-${HyperPowerProfiles.DIE_LIMIT_C}°C"
-                    }
-                } ?: "Closed-loop thermal protection (80-85°C die / 45°C batt)"
-                Text(
-                    text = tempSummary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ocFg.copy(alpha = 0.82f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Switch(checked = overclockOn, onCheckedChange = { onToggleOverclock() })
-        }
-
-        // Dynamic Hardware Power Profile Row (AOSP Expressive morphing squircle pills)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(colors.surfaceContainerHigh)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Power profile", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-                Text(
-                    text = activeProfileObj?.specBadge ?: "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                snap?.profiles.orEmpty().forEach { prof ->
-                    val selected = activeProfile == prof.id
-                    val corner by animateDpAsState(
-                        if (selected) 16.dp else 24.dp,
-                        spring(
-                            dampingRatio = M3ExpressiveMotion.FAST_SPATIAL_DAMPING,
-                            stiffness = M3ExpressiveMotion.FAST_SPATIAL_STIFFNESS,
-                        ),
-                        label = "prof-corner",
-                    )
-                    val bg by animateColorAsState(
-                        if (selected) colors.primary else colors.surfaceContainerHighest,
-                        spring(dampingRatio = 1f, stiffness = 1600f),
-                        label = "prof-bg",
-                    )
-                    val fg = if (selected) colors.onPrimary else colors.onSurface
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(corner))
-                            .background(bg)
-                            .clickable { onSelectProfile(prof) }
-                            .padding(vertical = 10.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Sym(prof.symbol, fg, 18.dp, filled = selected)
-                        Text(prof.shortTitle, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1)
-                    }
-                }
-            }
-        }
-
-        // Quick Action Row (Free RAM, Screenshot, Screen Record)
+        // Quick Action Row (Screenshot, Screen Record)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallActionPill(
                 modifier = Modifier.weight(1f),
-                label = "Free RAM",
-                symbol = "memory",
-                active = false,
-                onClick = onFreeRam,
-            )
-            SmallActionPill(
-                modifier = Modifier.weight(1f),
-                label = "Shot",
+                label = "Screenshot",
                 symbol = "photo_camera",
                 active = false,
                 onClick = onScreenshot,
@@ -736,7 +520,7 @@ private fun MainQsPage(
             val rec = snap?.screenRecording == true
             SmallActionPill(
                 modifier = Modifier.weight(1f),
-                label = if (rec) "Stop" else "Record",
+                label = if (rec) "Stop Rec" else "Record",
                 symbol = if (rec) "videocam_off" else "videocam",
                 active = rec,
                 onClick = onToggleRecord,
@@ -1023,12 +807,6 @@ private fun loadOverlaySnapshot(
     audio: AudioManager?,
     controls: PlasmaSystemControls,
 ): HyperOverlaySnapshot {
-    val hw = HyperGameModeController.getOrProbeHardware(context)
-    val profiles = HyperPowerProfiles.buildDynamicProfiles(hw)
-
-    val thermalNow = HyperPowerProfiles.readSmX216bThermals()
-    val thermalState = HyperGameModeController.thermalStatus
-
     val batchScript = """
         printf '__MEM__\n'
         head -n 3 /proc/meminfo 2>/dev/null || true
@@ -1126,12 +904,6 @@ private fun loadOverlaySnapshot(
     }.getOrDefault(150)
 
     return HyperOverlaySnapshot(
-        dieTempC = thermalNow.dieC.takeIf { it > 0 } ?: thermalState.dieC,
-        skinTempC = thermalNow.skinC.takeIf { it > 0 } ?: thermalState.skinC,
-        battTempC = thermalNow.battC.takeIf { it > 0 } ?: thermalState.battC,
-        thermalTier = thermalState.tier,
-        thermalLatched = thermalState.thermalLatched,
-        overclockOn = HyperGameModeController.currentPowerProfile == HyperPowerProfiles.PROFILE_OVERCLOCK,
         batteryPct = battPct,
         charging = charging,
         freeRamMb = (memAvailKb / 1024L).toInt(),
@@ -1144,8 +916,6 @@ private fun loadOverlaySnapshot(
         btEnabled = btEnabled,
         btDevices = btDevices,
         mobileDataEnabled = mobileData,
-        profiles = profiles,
-        activeProfileId = HyperGameModeController.currentPowerProfile,
         mediaVolFraction = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f),
         mediaMuted = muted,
         brightnessFraction = (curBright.toFloat() / 255f).coerceIn(0.05f, 1f),

@@ -1076,7 +1076,7 @@ open class MainActivity : ComponentActivity() {
                     "about" -> VdexAboutContent(this@MainActivity) { url ->
                         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                     }
-                    "hyper_game" -> if (suModeEnabled && rootGranted && HyperGameModeController.isDeviceSupported()) {
+                    "hyper_game" -> if (suModeEnabled && rootGranted) {
                         moe.n4tsu.dextop.ui.HyperGamePage(
                             context = this@MainActivity,
                             onBack = { activeTab = "advanced" },

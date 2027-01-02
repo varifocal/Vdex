@@ -66,19 +66,12 @@ internal class AppCatalog(private val context: Context) {
                 Intent.FLAG_ACTIVITY_NO_ANIMATION
         )
         val options = ActivityOptions.makeCustomAnimation(context, 0, 0).setLaunchDisplayId(displayId)
-        // Older releases need an explicit freeform launch hint; newer releases
-        // select their window presentation through the system desktop stack.
-        // Samsung DeX does not manage Dextop's display, so it needs the hint too (#21).
-        val environment = DesktopEnvironmentRegistry.current()
-        if (environment.startupMode == DesktopStartupMode.COMPAT_WINDOWING ||
-            environment.id == "samsung_dex"
-        ) {
-            runCatching {
-                ActivityOptions::class.java.getMethod(
-                    "setLaunchWindowingMode",
-                    Int::class.javaPrimitiveType
-                ).invoke(options, 5)
-            }
+        // Request freeform windowing via standard Android ActivityOptions across AOSP desktop sessions.
+        runCatching {
+            ActivityOptions::class.java.getMethod(
+                "setLaunchWindowingMode",
+                Int::class.javaPrimitiveType
+            ).invoke(options, 5)
         }
         if (bounds != null) options.launchBounds = bounds
         context.startActivity(intent, options.toBundle())

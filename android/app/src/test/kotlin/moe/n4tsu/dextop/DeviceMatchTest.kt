@@ -29,12 +29,20 @@ class DeviceMatchTest {
         }
     }
 
-    @Test fun galaxyStartsOnDeXWithHighRefresh() {
-        val galaxy = DeviceIdentity("samsung", "samsung", "SM-S942Z", "m1q", "m1q", "samsung/m1q/build", 37)
-        val profile = DesktopEnvironmentRegistry.resolve(galaxy)
-        assertEquals("dextop_book", profile.defaultWindowManager)
-        assertTrue(profile.directPlasmaDisplay)
-        assertTrue(profile.maxRateApplicationDisplays)
+    @Test fun galaxyUsesPureAndroidDesktopWithoutSamsungDexAcrossAndroid16Through18() {
+        for (sdk in listOf(35, 36, 37, 38)) {
+            val galaxy = DeviceIdentity("samsung", "samsung", "SM-S942Z", "m1q", "m1q", "samsung/m1q/build", sdk)
+            val profile = DesktopEnvironmentRegistry.resolve(galaxy)
+            assertEquals("android_freeform", profile.id)
+            assertFalse(profile.platformManaged)
+            assertTrue(profile.configureFreeformWindowing)
+            assertEquals("dextop_book", profile.defaultWindowManager)
+            assertTrue(profile.directPlasmaDisplay)
+            assertTrue(profile.fullscreenApplicationDisplays)
+            assertTrue(profile.passivePlasmaShellFocus)
+            assertTrue(profile.maxRateApplicationDisplays)
+            assertFalse(profile.privateApplicationDisplays)
+        }
     }
 
     @Test fun bookIsTheDefaultOnXperiaAndOtherDevices() {
@@ -89,42 +97,47 @@ class DeviceMatchTest {
         assertEquals("window_manager", environment.mirrorStrategies.first())
     }
 
-    @Test fun modernPixelProfileForcesWindowingFlagsOnVirtualDisplay() {
-        val environment = DesktopEnvironmentRegistry.resolve(pixel.copy(sdk = 37))
-        assertEquals(DesktopStartupMode.SYSTEM_MANAGED, environment.startupMode)
-        assertFalse(environment.configureFreeformWindowing)
-        assertEquals("virtual_display", environment.mirrorStrategies.first())
-        assertEquals("1", environment.temporaryGlobalSettings["force_resizable_activities"])
-        assertEquals("1", environment.temporaryGlobalSettings["force_desktop_mode_on_external_displays"])
-        assertEquals(null, environment.temporaryGlobalSettings["override_desktop_experience_features"])
-        assertEquals(null, environment.temporaryGlobalSettings["override_desktop_mode_features"])
-        assertEquals(null, environment.temporaryGlobalSettings["enable_non_resizable_multi_window"])
-        assertEquals(null, environment.temporaryGlobalSettings["force_desktop_mode_on_secondary_displays"])
-        assertEquals(null, environment.temporaryGlobalSettings["enable_freeform_support"])
+    @Test fun modernPixelProfileUsesStandardAndroidDesktopAcrossAndroid17And18() {
+        for (sdk in listOf(37, 38)) {
+            val environment = DesktopEnvironmentRegistry.resolve(pixel.copy(sdk = sdk))
+            assertEquals("pixel_android", environment.id)
+            assertEquals(DesktopStartupMode.SYSTEM_MANAGED, environment.startupMode)
+            assertTrue(environment.configureFreeformWindowing)
+            assertTrue(environment.directPlasmaDisplay)
+            assertTrue(environment.fullscreenApplicationDisplays)
+            assertTrue(environment.passivePlasmaShellFocus)
+            assertTrue(environment.maxRateApplicationDisplays)
+            assertEquals("virtual_display", environment.mirrorStrategies.first())
+            assertEquals("1", environment.temporaryGlobalSettings["force_resizable_activities"])
+            assertEquals("1", environment.temporaryGlobalSettings["enable_freeform_support"])
+            assertEquals("1", environment.temporaryGlobalSettings["force_desktop_mode_on_external_displays"])
+        }
     }
 
-    @Test fun galaxyTriFoldUsesNarrowAutoResizeProfile() {
+    @Test fun galaxyTriFoldUsesNarrowAutoResizeAndroidDesktopProfile() {
         val triFold = DeviceIdentity(
             "samsung", "samsung", "SM-F968N", "q7mq", "q7mqksx",
             "samsung/q7mqksx/q7mq:16/build", 36
         )
         val environment = DesktopEnvironmentRegistry.resolve(triFold)
-        assertEquals("samsung_dex", environment.id)
+        assertEquals("android_freeform", environment.id)
+        assertFalse(environment.platformManaged)
         assertTrue(environment.autoResizeWithHostDisplay)
 
         val fold7 = triFold.copy(model = "SM-F966Q", device = "q7q", product = "q7qjpnw")
         assertFalse(DesktopEnvironmentRegistry.resolve(fold7).autoResizeWithHostDisplay)
     }
 
-    @Test fun regionalSamsungCarrierModelPrefixesUseSamsungProfile() {
+    @Test fun regionalSamsungCarrierModelPrefixesUseAndroidDesktopProfile() {
         listOf("SC-56F", "SCG39", "SCV46").forEach { model ->
             val identity = DeviceIdentity(
                 "unknown", "unknown", model, model, model,
                 "unknown/$model/build", 36
             )
             val environment = DesktopEnvironmentRegistry.resolve(identity)
-            assertEquals("samsung_dex", environment.id)
-            assertTrue(environment.platformManaged)
+            assertEquals("android_freeform", environment.id)
+            assertFalse(environment.platformManaged)
+            assertTrue(environment.directPlasmaDisplay)
         }
     }
 }

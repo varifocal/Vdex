@@ -193,53 +193,45 @@ internal object DesktopEnvironmentRegistry {
         mirrorStrategies = listOf("window_manager", "surface_control", "virtual_display")
     )
 
-    internal fun samsungDex(autoResizeWithHostDisplay: Boolean = false) = DesktopEnvironment(
-        "samsung_dex", "Samsung DeX", true, emptyMap(), false,
-        DesktopStartupMode.OEM_MANAGED, DisplayChromeMode.HIDDEN,
-        autoResizeWithHostDisplay = autoResizeWithHostDisplay,
-        defaultWindowManager = "dextop_book",
-        maxRateApplicationDisplays = true,
-        directPlasmaDisplay = true,
-    )
+    internal fun samsungDex(autoResizeWithHostDisplay: Boolean = false) =
+        aospFreeform(DeviceIdentity.current()).copy(
+            autoResizeWithHostDisplay = autoResizeWithHostDisplay,
+        )
 
     internal fun aospFreeform(identity: DeviceIdentity): DesktopEnvironment {
         val platformNative = identity.sdk >= 36
         val settings: Map<String, String?> = if (platformNative) {
-            // Let the current Android desktop stack choose its own windowing
-            // configuration for the newer, purely cosmetic toggles.
-            // SessionJournal preserves every displaced value.
-            //
-            // force_resizable_activities and force_desktop_mode_on_external_displays
-            // are the exception: Dextop's default mirror strategy targets a
-            // DisplayManager *virtual* display (see DesktopEnvironment.mirrorStrategies),
-            // not a genuine connected external display, and ActivityTaskManager still
-            // silently rejects launching non-resizable phone activities onto it on
-            // SDK 36+ unless these two are forced. Leaving them null let them sit at
-            // their OS default of disabled, so the app drawer closed without ever
-            // launching anything. See #17.
+            // Standard AOSP Android Desktop flags for Android 16 / 17 / 18+.
+            // SessionJournal preserves and restores every displaced value.
             AndroidDesktopOverrides.modernKeys.associateWithTo(linkedMapOf()) { key ->
-                if (key == "force_resizable_activities" ||
-                    key == "force_desktop_mode_on_external_displays"
-                ) {
-                    "1"
-                } else {
-                    null
+                when (key) {
+                    "force_resizable_activities",
+                    "enable_freeform_support",
+                    "force_desktop_mode_on_external_displays" -> "1"
+                    else -> null
                 }
             }
         } else {
             AndroidDesktopOverrides.compatibilityValues
         }
         return DesktopEnvironment(
-            "android_freeform", NativeStrings.text("nativeAndroidDesktopFreeform"),
-            false,
-            settings,
-            configureFreeformWindowing = !platformNative,
+            id = "android_freeform",
+            displayName = NativeStrings.text("nativeAndroidDesktopFreeform"),
+            platformManaged = false,
+            temporaryGlobalSettings = settings,
+            configureFreeformWindowing = true,
             startupMode = if (platformNative) {
                 DesktopStartupMode.SYSTEM_MANAGED
             } else {
                 DesktopStartupMode.COMPAT_WINDOWING
             },
-            displayChromeMode = DisplayChromeMode.VISIBLE
+            displayChromeMode = DisplayChromeMode.VISIBLE,
+            defaultWindowManager = "dextop_book",
+            untrustedMirrorDisplay = true,
+            fullscreenApplicationDisplays = true,
+            passivePlasmaShellFocus = true,
+            maxRateApplicationDisplays = true,
+            directPlasmaDisplay = true,
         )
     }
 }

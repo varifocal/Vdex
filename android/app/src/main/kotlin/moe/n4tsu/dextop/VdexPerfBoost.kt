@@ -97,16 +97,36 @@ internal object VdexPerfBoost {
                             .putBoolean(KEY_ENGAGED, true)
                             .apply()
                     }
-                    // 1. Clear any leftover fixed-performance benchmark clock cap or GameManager/GOS override.
+                    // 1. Clear any leftover fixed-performance benchmark clock cap or GameManager override.
                     privileged.execute("cmd", "power", "set-fixed-performance-mode-enabled", "false")
                     privileged.execute("cmd", "game", "reset", appCtx.packageName)
-                    // 2. Trim hidden OEM launcher/Edge Panel GPU caches.
-                    privileged.execute("am", "send-trim-memory", "com.sec.android.app.launcher", "COMPLETE")
-                    privileged.execute("am", "send-trim-memory", "com.samsung.android.app.cocktailbarservice", "COMPLETE")
-                    privileged.execute("am", "send-trim-memory", "com.android.launcher3", "COMPLETE")
-                    // 4. Stop hidden One UI behind the virtual display from burning GPU blur fill-rate.
+                    // 2. Auto-grant standard non-root desktop permissions via Shizuku so Android Desktop
+                    //    settings, clipboard sync, and overlay fallback work seamlessly on Android 13-18+.
+                    privileged.execute("pm", "grant", appCtx.packageName, "android.permission.WRITE_SECURE_SETTINGS")
+                    privileged.execute("appops", "set", appCtx.packageName, "SYSTEM_ALERT_WINDOW", "allow")
+                    privileged.execute("appops", "set", appCtx.packageName, "READ_CLIPBOARD_IN_BACKGROUND", "allow")
+                    // 3. Trim the device's actual default Home launcher GPU cache dynamically (not OEM-hardcoded).
+                    val defaultHomePkg = runCatching {
+                        val homeIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                            .addCategory(android.content.Intent.CATEGORY_HOME)
+                        appCtx.packageManager.resolveActivity(homeIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                            ?.activityInfo?.packageName
+                    }.getOrNull()
+                    val trimTargets = linkedSetOf(
+                        "com.android.launcher3",
+                        "com.google.android.apps.nexuslauncher",
+                        "com.sec.android.app.launcher",
+                        "com.samsung.android.app.cocktailbarservice",
+                    )
+                    if (!defaultHomePkg.isNullOrBlank() && defaultHomePkg != appCtx.packageName) {
+                        trimTargets.add(defaultHomePkg)
+                    }
+                    trimTargets.forEach { pkg ->
+                        privileged.execute("am", "send-trim-memory", pkg, "COMPLETE")
+                    }
+                    // 4. Stop hidden background system UI behind the virtual display from burning GPU blur fill-rate.
                     privileged.execute("settings", "put", "global", "disable_window_blurs", "1")
-                    // 5. Enforce adaptive tablet/multi-window layouts & keep unfocused freeform apps active.
+                    // 5. Enforce standard AOSP Android Desktop multi-window & freeform flags.
                     privileged.execute("settings", "put", "global", "force_resizable_activities", "1")
                     privileged.execute("settings", "put", "global", "enable_non_resizable_multi_window", "1")
                     privileged.execute("settings", "put", "global", "enable_freeform_support", "1")
@@ -114,7 +134,7 @@ internal object VdexPerfBoost {
                         engagedDisplayId = mainDisplayId
                         privileged.execute("wm", "set-ignore-orientation-request", "-d", mainDisplayId.toString(), "true")
                     }
-                    Log.i(TAG, "Vdex game-mode performance boost & OEM UI trimmer engaged (display=$mainDisplayId)")
+                    Log.i(TAG, "Vdex non-root Android Desktop boost & launcher trimmer engaged (display=$mainDisplayId)")
                 }
 
                 // 6. One-time per-build ART AOT compilation of Vdex itself (if not already compiled during setup/start).

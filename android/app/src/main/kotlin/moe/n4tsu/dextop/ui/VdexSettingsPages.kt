@@ -467,9 +467,9 @@ internal fun VdexHomePage(
                     wmMode == WindowManagerSelection.DEXTOP_NATIVE ->
                         "Uses Android's own freeform windows with the Vdex dock on top. Expect quirks."
                     wmMode == WindowManagerSelection.SYSTEM ->
-                        "Lets Samsung DeX or stock Android handle windows."
+                        "Lets standard Android Desktop handle windows (no Samsung DeX required)."
                     else ->
-                        "The sweet spot: each app gets its own 90 Hz virtual display and Vdex chrome."
+                        "The sweet spot: each app runs in a full-rate Android VirtualDisplay with Vdex Plasma chrome and IME/touch fixes."
                 },
             )
         }
@@ -1174,7 +1174,7 @@ internal fun ExtrasSettingsPage(
     var samsungDesktop by remember(revision) { mutableStateOf(fPrefs.getBoolean("flutter.experimental_samsung_desktop_settings", false)) }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (suActive && moe.n4tsu.dextop.HyperGameModeController.isDeviceSupported()) {
+        if (suActive) {
             HyperGameModeRedirectCard(onOpen = onOpenHyperGame)
         }
         SettingsGroup("Foldables & odd toggles") {
@@ -1191,9 +1191,11 @@ internal fun ExtrasSettingsPage(
                 forceLaptop = it
                 fPrefs.editBool("flutter.experimental_force_laptop_mode", it)
             }
-            switchRow("Samsung desktop tweaks", "Experimental Samsung DeX hooks", "settings", samsungDesktop) {
-                samsungDesktop = it
-                fPrefs.editBool("flutter.experimental_samsung_desktop_settings", it)
+            if (suActive) {
+                switchRow("Samsung desktop tweaks", "Experimental root-only Samsung desktop hooks", "settings", samsungDesktop) {
+                    samsungDesktop = it
+                    fPrefs.editBool("flutter.experimental_samsung_desktop_settings", it)
+                }
             }
         }
 

@@ -727,15 +727,16 @@ internal abstract class CompositedWindowShell(
     override fun start() {
         if (running) return
         running = true
-        if (applicationOverlay && !Settings.canDrawOverlays(service)) {
-            // The privileged shell may grant Dextop's own overlay app-op.
+        if (!Settings.canDrawOverlays(service)) {
+            // Grant overlay app-op via Shizuku or Root so TYPE_APPLICATION_OVERLAY fallback always works.
             host.privilegedCommand("appops", "set", service.packageName, "SYSTEM_ALERT_WINDOW", "allow")
             host.log("Plasma v2 overlay permission granted=${Settings.canDrawOverlays(service)}")
         }
-        // Allow DexBook to observe clipboard copies made inside unfocused app windows on Android 10-16.
+        // Allow DexBook to observe clipboard copies made inside unfocused app windows on Android 10-18+.
         runCatching {
             host.privilegedCommand("appops", "set", service.packageName, "READ_CLIPBOARD_IN_BACKGROUND", "allow")
         }
+        VdexAssetCache.prewarmSymbols()
         appRepository.refresh { bookUi?.notifyAppsChanged(); invalidateDesktopPanel(); if (autoMode) autoUi?.refreshPage() }
         if (!autoMode) ensureDefaults()
         buildRoot()
@@ -1113,9 +1114,9 @@ internal abstract class CompositedWindowShell(
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         val component = intent.component ?: intent.resolveActivity(service.packageManager)
         val canUsePrivilegedAmStart = component != null && intent.data == null && intent.extras == null
-        fun runPrivilegedStart(): Boolean {
-            if (component == null) return false
-            val args = ArrayList<String>(14).apply {
+        fun buildPrivilegedStartArgs(): Array<String>? {
+            if (component == null) return null
+            return ArrayList<String>(14).apply {
                 add("am"); add("start")
                 add("--user"); add("current")
                 add("--display"); add(targetDisplay.toString())
@@ -1131,37 +1132,51 @@ internal abstract class CompositedWindowShell(
                 }
                 add("-n"); add(component.flattenToShortString())
                 add("-f"); add(intent.flags.toString())
-            }
-            return host.privilegedExecute(*args.toTypedArray())
+            }.toTypedArray()
         }
-        if (moe.n4tsu.dextop.RootSuBridge.isSuModeActive() && canUsePrivilegedAmStart) {
-            // Root am start bypasses Android 14-16 background activity launch restrictions
-            // which otherwise silently drop service.startActivity() without throwing.
-            runPrivilegedStart()
-            return
+        fun runPrivilegedStart(): Boolean {
+            val args = buildPrivilegedStartArgs() ?: return false
+            return host.privilegedExecute(*args)
         }
-        val options = ActivityOptions.makeCustomAnimation(service, 0, 0).setLaunchDisplayId(targetDisplay)
-        if (android.os.Build.VERSION.SDK_INT >= 34) {
-            runCatching {
-                options.setPendingIntentBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
-                )
-            }
-        }
-        val direct = runCatching { service.startActivity(intent, options.toBundle()) }
-        if (direct.isFailure) {
-            runPrivilegedStart()
-            host.log("Plasma v2 direct launch refused (${direct.exceptionOrNull()?.message}); used privileged launch")
-            return
-        }
-        if (window != null && component != null) {
-            handler.postDelayed({
-                if (running && !window.closing && !window.hadTask && window.displayId == targetDisplay) {
-                    host.log("Plasma v2 direct launch produced no task on display=$targetDisplay; retrying privileged am start")
-                    runPrivilegedStart()
+        fun launchDirect() {
+            val options = ActivityOptions.makeCustomAnimation(service, 0, 0).setLaunchDisplayId(targetDisplay)
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                runCatching {
+                    options.setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                    )
                 }
-            }, LAUNCH_FALLBACK_CHECK_MS)
+            }
+            val direct = runCatching { service.startActivity(intent, options.toBundle()) }
+            if (direct.isFailure) {
+                runPrivilegedStart()
+                host.log("Plasma v2 direct launch refused (${direct.exceptionOrNull()?.message}); used privileged launch")
+                return
+            }
+            if (window != null && component != null) {
+                handler.postDelayed({
+                    if (running && !window.closing && !window.hadTask && window.displayId == targetDisplay) {
+                        host.log("Plasma v2 direct launch produced no task on display=$targetDisplay; retrying privileged am start")
+                        runPrivilegedStart()
+                    }
+                }, LAUNCH_FALLBACK_CHECK_MS)
+            }
         }
+        if (canUsePrivilegedAmStart) {
+            // Both Root (uid 0) and Non-Root Shizuku (uid 2000) bypass Android 14-18+
+            // background activity launch (BAL) silent drops via `am start --display`.
+            val args = buildPrivilegedStartArgs()
+            if (args != null) {
+                wmExecutor.execute {
+                    val out = runCatching { host.privilegedCommand(*args) }.getOrNull()
+                    if (out == null || out.contains("Error:", ignoreCase = true) || out.contains("Exception", ignoreCase = true)) {
+                        handler.post { if (running) launchDirect() }
+                    }
+                }
+                return
+            }
+        }
+        launchDirect()
     }
 
     private val pollRunnable = object : Runnable {

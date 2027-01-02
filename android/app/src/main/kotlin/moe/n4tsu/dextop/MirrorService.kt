@@ -3633,7 +3633,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         VdexRootOptimizer.engageDisplay0(
             context = this,
             selection = selection,
-            isSamsung = desktopEnvironment.id == "samsung_dex",
+            isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true),
             requestedDensityDpi = density,
             stockDensityDpi = stockDensity,
         )
@@ -3743,7 +3743,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                     VdexRootOptimizer.engageDisplay0(
                         context = this,
                         selection = moe.n4tsu.dextop.plasma.WindowManagerSelection.SYSTEM,
-                        isSamsung = desktopEnvironment.id == "samsung_dex",
+                        isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true),
                         requestedDensityDpi = density,
                         stockDensityDpi = resources.displayMetrics.densityDpi,
                     )
@@ -3760,7 +3760,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             VdexRootOptimizer.engageDisplay0(
                 context = this,
                 selection = selection,
-                isSamsung = desktopEnvironment.id == "samsung_dex",
+                isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true),
                 requestedDensityDpi = density,
                 stockDensityDpi = resources.displayMetrics.densityDpi,
             )
@@ -3790,13 +3790,16 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
                 )
                 else -> moe.n4tsu.dextop.plasma.BookShell(
                     this, targetDisplayId, targetWidth, targetHeight, density, plasmaHost,
-                    fullscreenAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.fullscreenApplicationDisplays,
-                    // Passive shell focus keeps Display 0's overlay FLAG_NOT_FOCUSABLE while typing in
-                    // app windows so touching the soft keyboard never steals focus and closes the IME.
-                    passiveShellFocus = if (rootNativeDisplay0Session) true else desktopEnvironment.passivePlasmaShellFocus,
-                    maxRateAppDisplays = if (rootNativeDisplay0Session) true else desktopEnvironment.maxRateApplicationDisplays,
+                    // Apply all Root Plasma upgrades uniformly to Non-Root (Shizuku) BookShell too:
+                    // - fullscreenAppDisplays: apps fill their Plasma window cleanly (no cropped mini-frames)
+                    // - passiveShellFocus: touching app text fields never steals focus or closes the IME
+                    // - maxRateAppDisplays: full 90/120 Hz refresh on every Plasma app window
+                    // - public app displays (privateAppDisplays=false): Gboard/IME renders inside windows
+                    fullscreenAppDisplays = true,
+                    passiveShellFocus = true,
+                    maxRateAppDisplays = true,
                     applicationOverlay = if (rootNativeDisplay0Session) false else (desktopEnvironment.plasmaApplicationOverlay && phoneOwnedDisplay == null),
-                    privateAppDisplays = if (rootNativeDisplay0Session) false else desktopEnvironment.privateApplicationDisplays,
+                    privateAppDisplays = false,
                 )
             }).also {
                 plasmaShell = it
@@ -3890,11 +3893,12 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     /**
-     * Samsung DeX does not manage Dextop's display, so with the system window manager
-     * its launcher opens every app fullscreen there (#21). Moves them into windows.
+     * Enforces freeform windowing on non-Plasma Android Desktop sessions where the
+     * system launcher opens tasks fullscreen on the secondary display.
      */
     private fun startSystemFreeform(force: Boolean = false) {
-        if ((!force && desktopEnvironment.id != "samsung_dex") || targetDisplayId < 0) return
+        if (targetDisplayId < 0) return
+        if (!force && rootNativeDisplay0Session) return
         val current = systemFreeform
         if (current != null && current.displayId == targetDisplayId) return
         current?.stop()
@@ -13619,9 +13623,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             return
         }
         runCatching {
-            // Samsung DeX on One UI 8 requires should_show_system_decorations at
-            // display creation so WallpaperManager binds ImageWallpaper on displayAdded.
-            val effectiveDecorations = decorations || desktopEnvironment.id == "samsung_dex"
+            val effectiveDecorations = decorations
             if (effectiveDecorations) showSystemDecorations = true
             displayBackend.requestDisplay(
                 targetWidth,
@@ -14011,39 +14013,29 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     }
 
     private fun launchHome(): Boolean {
-        val intent = if (desktopEnvironment.id == "samsung_dex") {
-            Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_SECONDARY_HOME)
-                .setComponent(
-                    ComponentName(
-                        "com.sec.android.app.launcher",
-                        "com.honeyspace.dexservice.SecondaryLauncher"
-                    )
-                )
-        } else {
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Pure standard Android Desktop HOME launch (never relies on Samsung DeX SecondaryLauncher).
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_HOME)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val options = ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId)
         val direct = runCatching { startActivity(intent, options.toBundle()) }
-        if (direct.isFailure && intent.component != null && privilegedAccess.isAvailable()) {
-            val component = intent.component!!.flattenToShortString()
-            val category = if (desktopEnvironment.id == "samsung_dex") {
-                Intent.CATEGORY_SECONDARY_HOME
-            } else {
-                Intent.CATEGORY_HOME
+        if (direct.isFailure && privilegedAccess.isAvailable()) {
+            val args = ArrayList<String>(10).apply {
+                add("am"); add("start")
+                add("--user"); add("current")
+                add("--display"); add(targetDisplayId.toString())
+                add("-a"); add(Intent.ACTION_MAIN)
+                add("-c"); add(Intent.CATEGORY_HOME)
+                intent.component?.let {
+                    add("-n"); add(it.flattenToShortString())
+                }
             }
-            val result = privilegedAccess.execute(
-                "am", "start",
-                "--display", targetDisplayId.toString(),
-                "-a", Intent.ACTION_MAIN,
-                "-c", category,
-                "-n", component,
-            )
+            val result = privilegedAccess.execute(*args.toTypedArray())
             if (result.succeeded) {
                 OperationLog.i(
                     this,
                     "DesktopHome",
-                    "HOME launched through privileged fallback display=$targetDisplayId component=$component"
+                    "HOME launched through privileged Android Desktop fallback display=$targetDisplayId"
                 )
                 Log.i(logTag, "home launched through privileged fallback display=$targetDisplayId")
                 return true
@@ -14087,14 +14079,6 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
     private fun shouldUsePersistedSystemDecorations(): Boolean {
         if (!desktopEnvironment.platformManaged) return false
         val preferences = getSharedPreferences("dextop_home_launch_recovery", MODE_PRIVATE)
-        if (desktopEnvironment.id == "samsung_dex") {
-            // Samsung's SECONDARY_HOME can be launched explicitly on an
-            // undecorated display. Old builds persisted decorations after the
-            // generic HOME intent was rejected; keeping that workaround would
-            // recreate the redundant Android NavigationBar forever.
-            preferences.edit().remove("firmware_fingerprint").apply()
-            return false
-        }
         val stored = preferences.getString("firmware_fingerprint", null) ?: return false
         if (stored == firmwareIdentity()) return true
         // Firmware changed. Remove the old workaround so this build gets a
