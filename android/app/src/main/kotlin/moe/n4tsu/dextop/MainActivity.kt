@@ -535,6 +535,7 @@ open class MainActivity : ComponentActivity() {
     private fun probeRootAsync(silent: Boolean = false, enableOnGrant: Boolean = false) {
         bgExecutor.execute {
             val res = RootSuBridge.probeRoot()
+            var binderReady = false
             if (res.rootGranted && (enableOnGrant || RootSuBridge.isSuModeEnabled(this))) {
                 RootSuBridge.setSuModeEnabled(this, true)
                 if (!hasGrantedPermission(Manifest.permission.WRITE_SECURE_SETTINGS)) {
@@ -551,7 +552,7 @@ open class MainActivity : ComponentActivity() {
                 if (!isAccessibilityServiceEnabled()) {
                     grantSecureSettingsBlocking()
                 }
-                moe.n4tsu.dextop.privilege.RootBinderClient.ensureConnected(this, timeoutMs = 4_000L)
+                binderReady = moe.n4tsu.dextop.privilege.RootBinderClient.ensureConnected(this, timeoutMs = 4_000L) != null
             }
             runOnUiThread {
                 rootGranted = res.rootGranted
@@ -559,7 +560,11 @@ open class MainActivity : ComponentActivity() {
                     if (res.rootGranted) {
                         RootSuBridge.setSuModeEnabled(this, true)
                         suModeEnabled = true
-                        statusMessage = "Root (SU) mode enabled. Built-in root binder active (no Shizuku needed)."
+                        statusMessage = if (binderReady) {
+                            "Root (SU) mode enabled. Built-in root binder active (no Shizuku needed)."
+                        } else {
+                            "Root (SU) mode enabled (uid 0). Root binder will retry on desktop launch."
+                        }
                     } else {
                         RootSuBridge.setSuModeEnabled(this, false)
                         suModeEnabled = false

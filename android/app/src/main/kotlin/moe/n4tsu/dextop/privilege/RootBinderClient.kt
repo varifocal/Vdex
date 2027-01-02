@@ -23,9 +23,13 @@ import java.util.concurrent.TimeUnit
 internal object RootBinderClient {
     private const val TAG = "VdexRootBinderClient"
 
-    private val lock = Any()
+    /** Serializes spawn attempts; never acquired by [onServerAttached] or [deathRecipient]. */
+    private val connectLock = Any()
+
+    /** Protects [proxyBinder], [pendingToken], and [pendingLatch] for brief in-memory updates only. */
+    private val stateLock = Any()
     private val random = SecureRandom()
-    private val clientDeathToken = Binder()
+    private val clientDeathToken by lazy { Binder() }
 
     @Volatile
     private var appContext: Context? = null
@@ -41,7 +45,7 @@ internal object RootBinderClient {
 
     private val deathRecipient = IBinder.DeathRecipient {
         Log.w(TAG, "uid-0 root binder server died; clearing cached proxy")
-        synchronized(lock) {
+        synchronized(stateLock) {
             proxyBinder = null
         }
     }
@@ -56,7 +60,7 @@ internal object RootBinderClient {
     fun onServerAttached(token: String?, binder: IBinder?): Bundle? {
         if (token.isNullOrBlank() || binder == null || !binder.isBinderAlive) return null
         val latchToRelease: CountDownLatch?
-        synchronized(lock) {
+        synchronized(stateLock) {
             val expected = pendingToken ?: return null
             val matches = MessageDigest.isEqual(
                 expected.toByteArray(Charsets.UTF_8),
@@ -70,11 +74,38 @@ internal object RootBinderClient {
             proxyBinder = binder
             pendingToken = null
             latchToRelease = pendingLatch
+            pendingLatch = null
             runCatching { binder.linkToDeath(deathRecipient, 0) }
         }
         latchToRelease?.countDown()
         return Bundle().apply {
             putBinder(RootBinderProtocol.EXTRA_CLIENT_TOKEN, clientDeathToken)
+        }
+    }
+
+    /**
+     * Test hook for verifying concurrent [connectLock] + [stateLock] handshake without spawning `su`.
+     */
+    internal fun awaitPendingAttachForTest(
+        token: String,
+        timeoutMs: Long,
+        onArmed: () -> Unit,
+    ): IBinder? = synchronized(connectLock) {
+        val latch = CountDownLatch(1)
+        synchronized(stateLock) {
+            proxyBinder = null
+            pendingToken = token
+            pendingLatch = latch
+        }
+        onArmed()
+        val attached = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        synchronized(stateLock) {
+            if (pendingLatch === latch) {
+                pendingLatch = null
+                pendingToken = null
+            }
+            if (!attached) return@synchronized null
+            proxyBinder?.takeIf { it.isBinderAlive }
         }
     }
 
@@ -90,13 +121,15 @@ internal object RootBinderClient {
             if (!RootSuBridge.isRootGranted() && !RootSuBridge.probeRoot().rootGranted) return null
         }
 
-        synchronized(lock) {
+        synchronized(connectLock) {
             proxyBinder?.takeIf { it.isBinderAlive }?.let { return it }
 
             val token = generateToken()
             val latch = CountDownLatch(1)
-            pendingToken = token
-            pendingLatch = latch
+            synchronized(stateLock) {
+                pendingToken = token
+                pendingLatch = latch
+            }
 
             val authority = "${ctx.packageName}${RootBinderProtocol.PROVIDER_SUFFIX}"
             val launchScript = buildLaunchScript(ctx, authority, token)
@@ -106,13 +139,17 @@ internal object RootBinderClient {
             }
 
             val attached = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-            pendingLatch = null
-            if (!attached) {
-                pendingToken = null
-                Log.w(TAG, "timed out waiting ${timeoutMs}ms for uid-0 RootBinderServer attach")
-                return null
+            synchronized(stateLock) {
+                if (pendingLatch === latch) {
+                    pendingLatch = null
+                    pendingToken = null
+                }
+                if (!attached) {
+                    Log.w(TAG, "timed out waiting ${timeoutMs}ms for uid-0 RootBinderServer attach")
+                    return null
+                }
+                return proxyBinder?.takeIf { it.isBinderAlive }
             }
-            return proxyBinder?.takeIf { it.isBinderAlive }
         }
     }
 
