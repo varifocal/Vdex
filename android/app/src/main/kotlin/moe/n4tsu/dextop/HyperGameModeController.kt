@@ -797,9 +797,8 @@ internal object HyperGameModeController {
             appendLine("am start -a android.intent.action.MAIN -c android.intent.category.HOME --display 0 2>/dev/null || true")
         }
         // Keep parameter referenced so restore call sites stay symmetric.
-        if (!demotedHomePkg.isNullOrBlank()) {
-            Log.d(TAG, "restored session with home=$demotedHomePkg")
-        }
+        @Suppress("UNUSED_EXPRESSION")
+        demotedHomePkg
     }
 
     private fun verifyPanicDaemonAlive(): Boolean {

@@ -166,7 +166,7 @@ internal class OverlayLayer(
         touchable: Boolean = true,
         focusable: Boolean = false,
         watchOutside: Boolean = false,
-        title: String = "Dextop Plasma",
+        title: String = "Vdex Plasma",
         secure: Boolean = false,
         opaque: Boolean = false,
     ) {

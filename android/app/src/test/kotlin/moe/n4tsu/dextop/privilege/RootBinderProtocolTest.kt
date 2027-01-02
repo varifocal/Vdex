@@ -19,4 +19,15 @@ class RootBinderProtocolTest {
         assertTrue(codes.all { it > android.os.IBinder.FIRST_CALL_TRANSACTION })
         assertFalse(RootBinderProtocol.PROVIDER_SUFFIX.isBlank())
     }
+
+    @Test
+    fun rootBinderServerAllowsOnlyRootAndBoundClientUid() {
+        val appUid = 10350
+        assertTrue(RootBinderServer.isCallerAllowed(callingUid = 0, allowedUid = appUid))
+        assertTrue(RootBinderServer.isCallerAllowed(callingUid = appUid, allowedUid = appUid))
+        assertFalse(RootBinderServer.isCallerAllowed(callingUid = 10351, allowedUid = appUid))
+        assertFalse(RootBinderServer.isCallerAllowed(callingUid = 2000, allowedUid = appUid))
+        assertFalse(RootBinderServer.isCallerAllowed(callingUid = appUid, allowedUid = -1))
+        assertTrue(RootBinderServer.isCallerAllowed(callingUid = 0, allowedUid = -1))
+    }
 }

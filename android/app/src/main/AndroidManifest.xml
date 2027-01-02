@@ -4,6 +4,8 @@
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="moe.shizuku.manager" />
         <package android:name="com.samsung.android.smartmirroring" />
+        <package android:name="moe.n4tsu.dextop.cardex" />
+        <package android:name="moe.n4tsu.dextop.cardex.driving" />
     </queries>
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -26,9 +28,6 @@
     <uses-permission android:name="roro.stellar.manager.permission.API_V23" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.REORDER_TASKS" />
-    <permission
-        android:name="moe.n4tsu.dextop.permission.CARDEX_RELAY"
-        android:protectionLevel="signature" />
     <application
         android:label="@string/app_name"
         android:allowBackup="false"
@@ -157,6 +156,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Hyper Game Mode hardware-triggered quick overlay and optional performance HUD" />
         </service>
+        <!-- Exported for Car Companion apps signed with separate Play keys; every message is
+             verified by CardCompanionCallerVerifier against :protocol SHA-256 certificate pins. -->
+        <service
+            android:name=".CardexRelayService"
+            android:exported="true" />
         <service
             android:name=".DextopDisplayTileService"
             android:exported="true"

@@ -7915,7 +7915,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         val previous = clipboard.primaryClip
         val fallbackText = value + if (shouldAppendLaptopSwipeSpace()) " " else ""
-        clipboard.setPrimaryClip(ClipData.newPlainText("Dextop swipe", fallbackText))
+        clipboard.setPrimaryClip(ClipData.newPlainText("Vdex swipe", fallbackText))
         val pasted = focused?.performAction(AccessibilityNodeInfo.ACTION_PASTE) == true
         focused?.recycle()
         laptopSwipeHandler.postDelayed({
@@ -7954,7 +7954,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
         if (!laptopKeyboard.ready || value.isEmpty()) return false
         val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         val previous = clipboard.primaryClip
-        clipboard.setPrimaryClip(ClipData.newPlainText("Dextop swipe", value))
+        clipboard.setPrimaryClip(ClipData.newPlainText("Vdex swipe", value))
 
         val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
         val results = booleanArrayOf(
@@ -11921,7 +11921,7 @@ class MirrorService : AccessibilityService(), SurfaceHolder.Callback {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            title = "Dextop Car Companion cursor"
+            title = "Vdex Car Companion cursor"
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0
             setFitInsetsIgnoringVisibility(true)

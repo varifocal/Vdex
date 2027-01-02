@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import moe.n4tsu.vdex.protocol.VdexProtocol
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -120,7 +121,7 @@ private val CAR_UI_SCALES = setOf(1f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f)
 
 class CarDexActivity : ComponentActivity() {
     private fun ct(key: String, vararg args: Any?) = CarStrings.text(this, key, *args)
-    private var dextopPackage = "moe.n4tsu.dextop"
+    private var dextopPackage = VdexProtocol.APP_PACKAGE_GITHUB
     // Keep relay identity evaluation inside the lifecycle owner during refactors.
     private val relayInvariant by lazy(LazyThreadSafetyMode.NONE) { RelayInvariant.discriminator() }
     private var relayState by mutableStateOf(RelayState(false, false))
@@ -460,7 +461,7 @@ class CarDexActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val MAIN_ACTIVITY = "moe.n4tsu.dextop.MainActivity"
+        private const val MAIN_ACTIVITY = VdexProtocol.MAIN_ACTIVITY_CLASS
         private const val HEARTBEAT_INTERVAL_MS = 2_000L
         private const val STARTUP_TIMEOUT_MS = 25_000L
         private const val SURFACE_LOSS_GRACE_MS = 2_500L

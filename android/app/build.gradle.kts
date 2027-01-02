@@ -56,6 +56,7 @@ android {
         targetSdk = 36
         versionCode = vdexVersionCode
         versionName = "1.0-public"
+        resourceConfigurations += listOf("en")
         buildConfigField("String", "CAST_RECEIVER_APP_ID", "\"$castReceiverAppId\"")
         buildConfigField("boolean", "EMBEDDED_STELLAR", "true")
 
@@ -177,6 +178,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation(project(":protocol"))
     implementation("androidx.window:window:1.5.1")
     implementation("androidx.appcompat:appcompat:1.7.1")
     // Material 3 Expressive (MaterialExpressiveTheme, floating toolbar, MaterialShapes) for Vdex.

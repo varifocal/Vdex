@@ -1292,12 +1292,6 @@ internal class AndroidAutoMirrorController(
             trackpadY / sourceHeight,
             pulse = true,
         )
-        MirrorService.updateCarCompanionCursor(
-            sourceDisplayId,
-            trackpadX / sourceWidth,
-            trackpadY / sourceHeight,
-            pulse = true,
-        )
         val downTime = android.os.SystemClock.uptimeMillis()
         listOf(
             MotionEvent.ACTION_DOWN to MotionEvent.BUTTON_PRIMARY,
@@ -1364,7 +1358,7 @@ internal class AndroidAutoMirrorController(
             OperationLog.w(
                 context,
                 "AndroidAuto",
-                "Dextop Auto source is unavailable; phone display fallback disabled",
+                "Vdex Auto source is unavailable; phone display fallback disabled",
                 null
             )
             return null
@@ -1381,7 +1375,7 @@ internal class AndroidAutoMirrorController(
                 OperationLog.w(
                     context,
                     "AndroidAuto",
-                    "Dextop Auto source id=$preferred is not an overlay display type=$type",
+                    "Vdex Auto source id=$preferred is not an overlay display type=$type",
                     null
                 )
                 return null

@@ -6,8 +6,8 @@ import java.util.concurrent.Executor
 
 /**
  * Coordinates Vdex Book's Gaming Mode: saves and disables Android system animations,
- * trims cached background processes, and requests Android Game Mode + fixed performance
- * clocks via Shizuku, with crash-safe persistent restoration.
+ * trims cached background processes, and requests Android Game Mode (`performance`)
+ * via privileged shell, with crash-safe persistent restoration.
  */
 internal class GamingModeController(
     private val context: Context,
@@ -90,7 +90,8 @@ internal class GamingModeController(
                 runCatching { command(arrayOf("am", "kill-all")) }
             }
             if (boostClocks) {
-                runCatching { command(arrayOf("cmd", "power", "set-fixed-performance-mode-enabled", "true")) }
+                // Never enable fixed-performance mode: on Qualcomm/Samsung PowerHALs it clamps
+                // peak CPU clocks down to a lower benchmark ceiling instead of boosting.
                 if (SAFE_PKG_REGEX.matches(packageName)) {
                     runCatching { command(arrayOf("cmd", "game", "mode", "performance", packageName)) }
                 }

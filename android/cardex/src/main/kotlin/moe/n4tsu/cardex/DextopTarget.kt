@@ -3,12 +3,12 @@ package moe.n4tsu.cardex
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import moe.n4tsu.vdex.protocol.VdexProtocol
 import java.security.MessageDigest
 
 /** Package IDs differ by distribution; component class names stay in the original namespace. */
 internal object DextopTarget {
-    private val packages = listOf("moe.n4tsu.gpdextop", "moe.n4tsu.dextop")
-    private const val RELAY = "moe.n4tsu.dextop.CardexRelayService"
+    private val packages = VdexProtocol.APP_PACKAGES
 
     fun isInstalled(pm: PackageManager): Boolean = packages.any {
         runCatching { pm.getPackageInfo(it, 0) }.isSuccess
@@ -36,5 +36,6 @@ internal object DextopTarget {
         return available.firstOrNull(hasRelay) ?: available.firstOrNull()
     }
 
-    fun relayIntent(packageName: String) = Intent().setComponent(ComponentName(packageName, RELAY))
+    fun relayIntent(packageName: String) =
+        Intent().setComponent(ComponentName(packageName, VdexProtocol.RELAY_SERVICE_CLASS))
 }

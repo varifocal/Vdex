@@ -40,7 +40,7 @@ internal object AutoVirtualDevice {
             val manager = privileged.service("virtualdevice", "android.companion.virtual.IVirtualDeviceManager")
             val params = Class.forName("android.companion.virtual.VirtualDeviceParams\$Builder")
                 .getConstructor().newInstance().let { builder ->
-                    builder.javaClass.getMethod("setName", String::class.java).invoke(builder, "Dextop Auto")
+                    builder.javaClass.getMethod("setName", String::class.java).invoke(builder, "Vdex Auto")
                     builder.javaClass.getMethod("setLockState", Int::class.javaPrimitiveType)
                         .invoke(builder, LOCK_STATE_ALWAYS_UNLOCKED)
                     builder.javaClass.getMethod("build").invoke(builder)

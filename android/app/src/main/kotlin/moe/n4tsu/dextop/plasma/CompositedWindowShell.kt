@@ -4555,7 +4555,7 @@ internal abstract class CompositedWindowShell(
     }
 
     override fun copyToClipboard(text: String) {
-        runCatching { service.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Dextop", text)) }
+        runCatching { service.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Vdex", text)) }
         bookUi?.showClipboardToast(text)
     }
 

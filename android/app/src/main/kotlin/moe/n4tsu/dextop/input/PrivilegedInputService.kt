@@ -1,6 +1,8 @@
 package moe.n4tsu.dextop.input
 
+import android.os.Binder
 import android.os.IBinder
+import android.os.Parcel
 import android.system.Os
 import android.util.Log
 import androidx.annotation.Keep
@@ -32,7 +34,21 @@ class PrivilegedInputService : IPrivilegedInputService.Stub() {
 
     private val running = AtomicBoolean(false)
     @Volatile
+    internal var allowedCallerUid: Int = -1
+    @Volatile
     private var callback: IPrivilegedInputCallback? = null
+
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        val expected = allowedCallerUid
+        if (expected >= 0) {
+            val caller = Binder.getCallingUid()
+            if (caller != 0 && caller != expected) {
+                Log.w(TAG, "rejected input transaction code=$code from unauthorized uid=$caller (expected $expected)")
+                throw SecurityException("Unauthorized PrivilegedInputService caller uid=$caller")
+            }
+        }
+        return super.onTransact(code, data, reply, flags)
+    }
     private val callbackDeath = IBinder.DeathRecipient {
         Log.w(TAG, "client callback binder died; releasing native input engine")
         callback = null

@@ -1,28 +1,25 @@
 package moe.n4tsu.cardex
 
 import android.content.Context
-import java.util.Properties
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Properties
 
-/** Shared translated text for the phone UI, Parking and Driving. */
+/** English UI text for the Vdex Car Companion phone UI, Parking, and Driving modes. */
 internal object CarStrings {
-    private val tables = ConcurrentHashMap<String, Map<String, String>>()
-
-    private fun table(locale: String): Map<String, String> = tables.getOrPut(locale) {
+    private val englishTable: Map<String, String> by lazy {
         val properties = Properties()
-        CarStrings::class.java.getResourceAsStream("/moe/n4tsu/dextop/l10n/inline_$locale.properties")
+        CarStrings::class.java.getResourceAsStream("/moe/n4tsu/dextop/l10n/inline_en.properties")
             ?.bufferedReader(Charsets.UTF_8)?.use { properties.load(it) }
         properties.stringPropertyNames().associateWith { properties.getProperty(it) }
     }
 
-    fun text(context: Context, key: String, vararg args: Any?): String {
-        return text(context.resources.configuration.locales[0], key, *args)
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun text(context: Context, key: String, vararg args: Any?): String =
+        text(Locale.ENGLISH, key, *args)
 
+    @Suppress("UNUSED_PARAMETER")
     fun text(locale: Locale, key: String, vararg args: Any?): String {
-        val regional = if (locale.country.isBlank()) locale.language else "${locale.language}_${locale.country}"
-        val template = table(regional)[key] ?: table(locale.language)[key] ?: table("en")[key] ?: key
+        val template = englishTable[key] ?: key
         return Regex("\\{(\\d+)\\}").replace(template) { match ->
             args.getOrNull(match.groupValues[1].toInt())?.toString() ?: match.value
         }

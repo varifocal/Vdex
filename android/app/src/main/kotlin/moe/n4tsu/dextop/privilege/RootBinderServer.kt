@@ -28,8 +28,22 @@ object RootBinderServer {
     @Volatile
     private var inputService: PrivilegedInputService? = null
 
-    private val proxyBinder = object : Binder() {
+    @Volatile
+    private var allowedClientUid: Int = -1
+
+    internal fun isCallerAllowed(callingUid: Int, allowedUid: Int): Boolean {
+        if (callingUid == 0) return true
+        return allowedUid >= 0 && callingUid == allowedUid
+    }
+
+    private val proxyBinder: Binder by lazy {
+        object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            val callerUid = Binder.getCallingUid()
+            if (!isCallerAllowed(callerUid, allowedClientUid)) {
+                Log.w(TAG, "rejected transaction code=$code from unauthorized uid=$callerUid (expected $allowedClientUid)")
+                throw SecurityException("Unauthorized RootBinderServer caller uid=$callerUid")
+            }
             return when (code) {
                 RootBinderProtocol.CODE_TRANSACT_REMOTE -> {
                     val target = data.readStrongBinder() ?: return false
@@ -69,7 +83,9 @@ object RootBinderServer {
 
                 RootBinderProtocol.CODE_GET_INPUT_SERVICE -> {
                     val svc = synchronized(RootBinderServer) {
-                        inputService ?: runCatching { PrivilegedInputService() }
+                        inputService ?: runCatching {
+                            PrivilegedInputService().apply { allowedCallerUid = allowedClientUid }
+                        }
                             .onFailure { Log.e(TAG, "PrivilegedInputService init failed", it) }
                             .getOrNull()
                             ?.also { inputService = it }
@@ -90,16 +106,23 @@ object RootBinderServer {
             }
         }
     }
+    }
 
     @JvmStatic
     fun main(args: Array<String>) {
         if (args.size < 2) {
-            System.err.println("usage: RootBinderServer <authority> <token> [package]")
+            System.err.println("usage: RootBinderServer <authority> <token> [package] [allowedUid]")
             exitProcess(2)
         }
         val authority = args[0]
         val token = args[1]
         val targetPackage = args.getOrNull(2).orEmpty()
+        allowedClientUid = args.getOrNull(3)?.toIntOrNull()?.takeIf { it >= 0 }
+            ?: resolvePackageUid(targetPackage)
+        if (allowedClientUid < 0) {
+            System.err.println("RootBinderServer: could not determine allowed client UID for $targetPackage")
+            exitProcess(2)
+        }
 
         @Suppress("DEPRECATION")
         Looper.prepareMainLooper()
@@ -119,8 +142,31 @@ object RootBinderServer {
             exitProcess(0)
         }
 
-        Log.i(TAG, "attached uid=${Process.myUid()} pid=${Process.myPid()} authority=$authority")
+        Log.i(TAG, "attached uid=${Process.myUid()} pid=${Process.myPid()} allowedUid=$allowedClientUid authority=$authority")
         Looper.loop()
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun resolvePackageUid(packageName: String): Int {
+        if (packageName.isBlank()) return -1
+        val pmBinder = getSystemService("package") ?: return -1
+        val pm = runCatching {
+            Class.forName("android.content.pm.IPackageManager\$Stub")
+                .getMethod("asInterface", IBinder::class.java)
+                .invoke(null, pmBinder)
+        }.getOrNull() ?: return -1
+        for (method in pm.javaClass.methods.filter { it.name == "getPackageUid" }) {
+            val types = method.parameterTypes
+            val uid = when {
+                types.size == 3 && types[0] == String::class.java && types[1] == Long::class.javaPrimitiveType ->
+                    runCatching { method.invoke(pm, packageName, 0L, 0) as? Int }.getOrNull()
+                types.size == 3 && types[0] == String::class.java && types[1] == Int::class.javaPrimitiveType ->
+                    runCatching { method.invoke(pm, packageName, 0, 0) as? Int }.getOrNull()
+                else -> null
+            }
+            if (uid != null && uid >= 0) return uid
+        }
+        return -1
     }
 
     @SuppressLint("PrivateApi")

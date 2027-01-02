@@ -476,7 +476,7 @@ internal class VirtualDisplayPlatform private constructor(
         configureBeforePublish: (Int) -> Unit = {},
         /** Keep FLAG_PUBLIC without decorations, so accessibility services can add overlays. */
         publicDisplay: Boolean = false,
-        name: String = "Dextop Auto",
+        name: String = "Vdex Auto",
         /** Stays usable while the phone is locked, like Android Auto's own display. */
         alwaysUnlocked: Boolean = false,
         /** An IVirtualDevice (see [AutoVirtualDevice]) that owns the display, or null. */

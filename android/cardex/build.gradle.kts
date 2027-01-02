@@ -48,6 +48,7 @@ android {
         targetSdk = 36
         versionCode = 8
         versionName = "2.1.0"
+        resourceConfigurations += listOf("en")
     }
 
     buildFeatures {
@@ -84,6 +85,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":protocol"))
     implementation("androidx.car.app:app:1.7.0")
     implementation(platform("androidx.compose:compose-bom:2025.08.01"))
     implementation("androidx.activity:activity-compose:1.10.1")

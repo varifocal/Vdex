@@ -1,29 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Generated from the shared UI catalogs. -->
 <resources>
-    <string name="app_name" formatted="false">"Dextop Car Companion"</string>
-    <string name="opening_dextop" formatted="false">"Opening Dextop…"</string>
-    <string name="relay_description" formatted="false">"Dextop Car Companion connects Android Auto to Dextop."</string>
-    <string name="dextop_required" formatted="false">"Dextop is not installed or its signature does not match Dextop Car Companion."</string>
-    <string name="open_again" formatted="false">"Open Dextop"</string>
-    <string name="ready" formatted="false">"Dextop Car Companion is ready"</string>
-    <string name="not_ready" formatted="false">"Dextop connection is unavailable"</string>
+    <string name="app_name" formatted="false">"Vdex Car Companion"</string>
+    <string name="opening_dextop" formatted="false">"Opening Vdex…"</string>
+    <string name="relay_description" formatted="false">"Vdex Car Companion connects Android Auto to Vdex."</string>
+    <string name="dextop_required" formatted="false">"Vdex is not installed or its signature does not match Vdex Car Companion."</string>
+    <string name="open_again" formatted="false">"Open Vdex"</string>
+    <string name="ready" formatted="false">"Vdex Car Companion is ready"</string>
+    <string name="not_ready" formatted="false">"Vdex connection is unavailable"</string>
     <string name="start" formatted="false">"Start"</string>
-    <string name="open_phone" formatted="false">"Start Dextop"</string>
-    <string name="guide_title" formatted="false">"Start Dextop in Android Auto"</string>
-    <string name="guide_description" formatted="false">"This recording shows the Android Auto display. Follow it on the car display to start Dextop."</string>
+    <string name="open_phone" formatted="false">"Start Vdex"</string>
+    <string name="guide_title" formatted="false">"Start Vdex in Android Auto"</string>
+    <string name="guide_description" formatted="false">"This recording shows the Android Auto display. Follow it on the car display to start Vdex."</string>
     <string name="connection" formatted="false">"Connection"</string>
-    <string name="dextop_installed" formatted="false">"Dextop installed"</string>
-    <string name="dextop_missing" formatted="false">"Dextop is required"</string>
+    <string name="dextop_installed" formatted="false">"Vdex installed"</string>
+    <string name="dextop_missing" formatted="false">"Vdex is required"</string>
     <string name="signature_verified" formatted="false">"Secure relay available"</string>
-    <string name="signature_mismatch" formatted="false">"Update Dextop to a version that supports this companion"</string>
+    <string name="signature_mismatch" formatted="false">"Update Vdex to a version that supports this companion"</string>
     <string name="auto_mode" formatted="false">"Android Auto display"</string>
     <string name="phone_mode" formatted="false">"Phone companion"</string>
     <string name="android_auto_connected" formatted="false">"Android Auto connected"</string>
     <string name="android_auto_disconnected" formatted="false">"Android Auto not connected"</string>
     <string name="automotive_connected" formatted="false">"Android Automotive OS connected"</string>
     <string name="parked_note" formatted="false">"The desktop is available while the vehicle is parked."</string>
-    <string name="starting" formatted="false">"Starting Dextop…"</string>
+    <string name="starting" formatted="false">"Starting Vdex…"</string>
     <string name="stop" formatted="false">"Stop"</string>
     <string name="controls" formatted="false">"Controls"</string>
     <string name="auto_controls" formatted="false">"Auto controls"</string>
@@ -39,6 +38,6 @@
     <string name="no_workspaces" formatted="false">"No saved workspaces"</string>
     <string name="display_scale" formatted="false">"Display scale"</string>
     <string name="display_scale_description" formatted="false">"Reduce item size for a better fit on compact in-car displays."</string>
-    <string name="companion_parking_name" formatted="false">"Dextop・Parking"</string>
-    <string name="companion_driving_name" formatted="false">"Dextop・Driving"</string>
+    <string name="companion_parking_name" formatted="false">"Vdex・Parking"</string>
+    <string name="companion_driving_name" formatted="false">"Vdex・Driving"</string>
 </resources>

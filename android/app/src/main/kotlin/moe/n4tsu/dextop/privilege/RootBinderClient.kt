@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Parcel
+import android.os.Process
 import android.util.Log
 import moe.n4tsu.dextop.RootSuBridge
 import java.io.File
@@ -54,22 +55,24 @@ internal object RootBinderClient {
     /** Called by [moe.n4tsu.dextop.RootBinderProvider] when uid 0 attaches its proxy binder. */
     fun onServerAttached(token: String?, binder: IBinder?): Bundle? {
         if (token.isNullOrBlank() || binder == null || !binder.isBinderAlive) return null
-        val expected = pendingToken ?: return null
-        val matches = MessageDigest.isEqual(
-            expected.toByteArray(Charsets.UTF_8),
-            token.toByteArray(Charsets.UTF_8),
-        )
-        if (!matches) {
-            Log.w(TAG, "rejected root binder attach: token mismatch")
-            return null
-        }
+        val latchToRelease: CountDownLatch?
         synchronized(lock) {
+            val expected = pendingToken ?: return null
+            val matches = MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8),
+                token.toByteArray(Charsets.UTF_8),
+            )
+            if (!matches) {
+                Log.w(TAG, "rejected root binder attach: token mismatch")
+                return null
+            }
             proxyBinder?.let { old -> runCatching { old.unlinkToDeath(deathRecipient, 0) } }
             proxyBinder = binder
             pendingToken = null
+            latchToRelease = pendingLatch
             runCatching { binder.linkToDeath(deathRecipient, 0) }
         }
-        pendingLatch?.countDown()
+        latchToRelease?.countDown()
         return Bundle().apply {
             putBinder(RootBinderProtocol.EXTRA_CLIENT_TOKEN, clientDeathToken)
         }
@@ -200,6 +203,7 @@ internal object RootBinderClient {
         val qAuth = RootSuBridge.shellQuote(authority)
         val qToken = RootSuBridge.shellQuote(token)
         val qPkg = RootSuBridge.shellQuote(context.packageName)
+        val allowedUid = Process.myUid()
         val propArg = if (!nativeLibProp.isNullOrBlank()) {
             " -Dmoe.n4tsu.dextop.embedded_input_library=${RootSuBridge.shellQuote(nativeLibProp)}"
         } else {
@@ -209,7 +213,7 @@ internal object RootBinderClient {
         val logPath = RootBinderProtocol.LOG_PATH
         val cmd = "CLASSPATH=$qApk $appProcess$propArg /system/bin " +
             "--nice-name=vdex_root_binder " +
-            "moe.n4tsu.dextop.privilege.RootBinderServer $qAuth $qToken $qPkg"
+            "moe.n4tsu.dextop.privilege.RootBinderServer $qAuth $qToken $qPkg $allowedUid"
         return buildString {
             appendLine("mkdir -p $logDir && chown 0:0 $logDir && chmod 700 $logDir")
             appendLine(

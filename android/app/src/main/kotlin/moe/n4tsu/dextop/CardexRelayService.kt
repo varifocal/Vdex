@@ -17,6 +17,7 @@ import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.Surface
 import android.view.Display
+import moe.n4tsu.vdex.protocol.VdexProtocol
 import kotlin.math.roundToInt
 
 /** Certificate-verified in-process renderer for the Car Companion parked activity. */
@@ -160,7 +161,7 @@ class CardexRelayService : Service() {
                 MirrorService.releaseCarPan()
                 gracefulStopRequested = message.data.getBoolean(KEY_GRACEFUL, true)
                 if (!gracefulStopRequested) {
-                    CardexRecoveryReceiver.markInterrupted(this, "Dextop Car Companion activity interrupted")
+                    CardexRecoveryReceiver.markInterrupted(this, "Vdex Car Companion activity interrupted")
                 }
                 stopRelay()
             }
@@ -563,9 +564,9 @@ class CardexRelayService : Service() {
             return
         }
         OperationLog.w(this, "CarCompanion",
-            if (restart) "$reason; restarting Dextop Auto ($dextopRestarts)" else "$reason; falling back to the stable overlay display", null)
+            if (restart) "$reason; restarting Vdex Auto ($dextopRestarts)" else "$reason; falling back to the stable overlay display", null)
         sendStatus(STATUS_STARTING,
-            if (restart) "$reason\nStarting Dextop Auto again…" else "$reason\nFalling back to the stable display method…")
+            if (restart) "$reason\nStarting Vdex Auto again…" else "$reason\nFalling back to the stable display method…")
         controller?.stop()
         controller = null
         MirrorService.stopActive()
@@ -619,7 +620,7 @@ class CardexRelayService : Service() {
                         AndroidAutoMirrorController(this, AndroidAutoMirrorActivity.SOURCE_AUTO).also {
                             controller = it
                             it.selectSourceDisplay(displayId)
-                            it.attach(nextSurface, nextWidth, nextHeight, "Dextop Car Companion legacy overlay")
+                            it.attach(nextSurface, nextWidth, nextHeight, "Vdex Car Companion legacy overlay")
                         }
                     }.onSuccess { sendStatus(STATUS_RUNNING) }
                         .onFailure(::sendError)
@@ -848,8 +849,8 @@ class CardexRelayService : Service() {
     private fun updateClientMode(uid: Int) {
         val packages = packageManager.getPackagesForUid(uid).orEmpty()
         activeClientMode = when {
-            packages.any { it.endsWith(".driving") } -> "Driving"
-            packages.any { it == "moe.n4tsu.dextop.cardex" } -> "Parking"
+            packages.any { it == VdexProtocol.COMPANION_PACKAGE_DRIVING || it.endsWith(".driving") } -> "Driving"
+            packages.any { it == VdexProtocol.COMPANION_PACKAGE_PARKING } -> "Parking"
             else -> activeClientMode
         }
     }

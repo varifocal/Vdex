@@ -39,7 +39,7 @@ class GamingModeControllerTest {
         assertTrue(commands.contains("settings put global transition_animation_scale 0"))
         assertTrue(commands.contains("settings put global animator_duration_scale 0"))
         assertTrue(commands.contains("am kill-all"))
-        assertTrue(commands.contains("cmd power set-fixed-performance-mode-enabled true"))
+        assertFalse(commands.contains("cmd power set-fixed-performance-mode-enabled true"))
         assertTrue(commands.contains("cmd game mode performance com.example.game"))
 
         commands.clear()
